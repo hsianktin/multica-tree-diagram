@@ -46,10 +46,17 @@ Both modes use real agents on connected runtimes, with shared project context, p
 
 Every project has a dedicated **Coordination** tab with two complementary views. The topology shows who is interacting with whom and where a handoff is stuck. The timeline shows when requests, decisions and work happened.
 
-| **Development · manager-centric topology** | **Research · tree-centric topology** |
-| :--- | :--- |
-| [![Development coordination view showing a project manager connected to issue conversations](docs/assets/workspace-edition/topology-development.png)](docs/assets/workspace-edition/topology-development.png) | [![Research coordination view overlaying interaction paths onto the project research tree](docs/assets/workspace-edition/topology-research.png)](docs/assets/workspace-edition/topology-research.png) |
-| Follow delegated work and review requests across the issue network. | Follow conversations along the research hierarchy, with interaction paths overlaid directly on its nodes. |
+#### Development · Manager-centric topology
+
+![Development coordination view showing a project manager connected to issue conversations](docs/assets/workspace-edition/development-coordination.png)
+
+Follow delegated work and review requests across the issue network.
+
+#### Research · Tree-centric topology
+
+![Research coordination view overlaying interaction paths onto the project research tree](docs/assets/workspace-edition/research-coordination.png)
+
+Follow conversations along the research hierarchy, with interaction paths overlaid directly on its nodes.
 
 Select an interaction to inspect the original record and its state. Filter for open exchanges when you want to find blocked or unanswered requests, or show all exchanges to understand the project’s coordination history. Both screenshots show the running application with a matched synthetic fixture of six conversations and five exchanges.
 

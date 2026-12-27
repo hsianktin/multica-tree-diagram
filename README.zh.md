@@ -46,10 +46,17 @@ Tree Diagram 在上游 Multica 的 Issue 和 Agent 基础上，进一步支持 *
 
 每个项目都有独立的 **Coordination** 顶层页面。Topology 展示不同对话之间的交互关系与停滞位置，Timeline 展示请求、决策和运行在时间上的联系。
 
-| **Development — Manager 中心拓扑** | **Research — 研究树交互拓扑** |
-| :--- | :--- |
-| [![以项目 Manager 为中心的 Issue 协作拓扑](docs/assets/workspace-edition/topology-development.png)](docs/assets/workspace-edition/topology-development.png) | [![研究节点树上叠加的 Agent 交互路径](docs/assets/workspace-edition/topology-research.png)](docs/assets/workspace-edition/topology-research.png) |
-| 追踪 Manager 的派发、Issue 之间的交接与审核。 | 在研究树的节点上直接查看不同分支及上级之间的交互关系。 |
+#### Development · Manager 中心拓扑
+
+![以项目 Manager 为中心的 Issue 协作拓扑](docs/assets/workspace-edition/development-coordination.png)
+
+追踪 Manager 的派发、Issue 之间的交接与审核。
+
+#### Research · 研究树交互拓扑
+
+![研究节点树上叠加的 Agent 交互路径](docs/assets/workspace-edition/research-coordination.png)
+
+在研究树的节点上直接查看不同分支及上级之间的交互关系。
 
 选择交互记录即可查看其来源与状态。既能过滤待处理的问题，也能展示完整的往来记录以理解项目协调过程。两张截图均为实际应用，使用规模相同的演示数据（六个对话、五条交互）。
 
