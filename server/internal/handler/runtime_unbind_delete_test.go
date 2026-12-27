@@ -12,14 +12,6 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-type recordingRuntimeGoneNotifier struct {
-	runtimeIDs []string
-}
-
-func (n *recordingRuntimeGoneNotifier) NotifyRuntimeGone(runtimeID string) {
-	n.runtimeIDs = append(n.runtimeIDs, runtimeID)
-}
-
 // parseExpectedActiveAgentIDs is the cascade endpoint's input validator.
 // Empty list is a valid plan ("no active agents" — cascade just deletes the
 // runtime); malformed UUIDs must surface as 400 so a bug in the front-end
@@ -243,14 +235,14 @@ func TestRuntimeDeleteLockBlocksConcurrentAgentBinding(t *testing.T) {
 	if _, err := bindTx.Exec(ctx, `SET LOCAL lock_timeout = '50ms'`); err != nil {
 		t.Fatalf("set lock timeout: %v", err)
 	}
-	// Agent create and update lock the runtime with
-	// LockAgentRuntimeForAccessChange before they write agent.runtime_id. No
-	// foreign key checks the binding any more (MUL-11577), so that lock is what
-	// keeps a bind out of a runtime delete.
-	if _, err := testHandler.Queries.WithTx(bindTx).LockAgentRuntimeForAccessChange(
-		ctx,
-		parseUUID(runtimeID),
-	); err == nil {
+	if _, err := bindTx.Exec(ctx, `
+		INSERT INTO agent (
+			workspace_id, name, description, runtime_mode, runtime_config,
+			runtime_id, visibility, max_concurrent_tasks, owner_id
+		)
+		VALUES ($1, 'concurrent bind probe', '', 'cloud', '{}'::jsonb,
+			$2, 'workspace', 1, $3)
+	`, testWorkspaceID, runtimeID, testUserID); err == nil {
 		t.Fatal("agent bind unexpectedly bypassed the runtime delete lock")
 	}
 }
@@ -343,10 +335,7 @@ func TestDeleteAgentRuntime_OrphanedProfileAllowsDirectDelete(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := newRequest("DELETE", "/api/runtimes/"+runtimeID, nil)
 	req = withURLParam(req, "runtimeId", runtimeID)
-	notifier := &recordingRuntimeGoneNotifier{}
-	h := *testHandler
-	h.DaemonRuntimeGone = notifier
-	h.DeleteAgentRuntime(w, req)
+	testHandler.DeleteAgentRuntime(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
@@ -357,9 +346,6 @@ func TestDeleteAgentRuntime_OrphanedProfileAllowsDirectDelete(t *testing.T) {
 	}
 	if rtRows != 0 {
 		t.Fatalf("expected orphaned custom runtime instance to be deleted, count=%d", rtRows)
-	}
-	if len(notifier.runtimeIDs) != 1 || notifier.runtimeIDs[0] != runtimeID {
-		t.Fatalf("runtime-gone notifications = %v, want [%s]", notifier.runtimeIDs, runtimeID)
 	}
 }
 
@@ -380,10 +366,7 @@ func TestUnbindAgentsAndDeleteRuntime_HappyPath(t *testing.T) {
 	req := newRequest("POST", "/api/runtimes/"+runtimeID+"/unbind-agents-and-delete",
 		map[string]any{"expected_active_agent_ids": []string{agentID}})
 	req = withURLParam(req, "runtimeId", runtimeID)
-	notifier := &recordingRuntimeGoneNotifier{}
-	h := *testHandler
-	h.DaemonRuntimeGone = notifier
-	h.UnbindAgentsAndDeleteRuntime(w, req)
+	testHandler.UnbindAgentsAndDeleteRuntime(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
@@ -437,9 +420,6 @@ func TestUnbindAgentsAndDeleteRuntime_HappyPath(t *testing.T) {
 	// archive-and-delete contract.
 	if body.AgentsArchived != 1 {
 		t.Fatalf("agents_archived mirror = %d, want 1", body.AgentsArchived)
-	}
-	if len(notifier.runtimeIDs) != 1 || notifier.runtimeIDs[0] != runtimeID {
-		t.Fatalf("runtime-gone notifications = %v, want [%s]", notifier.runtimeIDs, runtimeID)
 	}
 }
 
@@ -578,8 +558,8 @@ func createCascadeFixtureRuntime(t *testing.T, ctx context.Context, name string)
 		// Best-effort cleanup. The cascade endpoint deletes the runtime;
 		// these statements only matter when the test failed before the
 		// cascade ran.
-		testPool.Exec(context.Background(), testutil.DeleteAgentsWhere("runtime_id = $1"), runtimeID)
-		testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, runtimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent WHERE runtime_id = $1`, runtimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 	})
 	return runtimeID
 }
@@ -609,11 +589,10 @@ func createProfileBackedRuntime(t *testing.T, ctx context.Context, name string) 
 	`, testWorkspaceID, "daemon-"+profileID, name, name+" device", testUserID, profileID).Scan(&runtimeID); err != nil {
 		t.Fatalf("insert profile-backed runtime: %v", err)
 	}
-	dbfx.Exec(t, `UPDATE runtime_profile SET daemon_id = $2 WHERE id = $1`, profileID, "daemon-"+profileID)
 
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteAgentsWhere("runtime_id = $1"), runtimeID)
-		testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, runtimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent WHERE runtime_id = $1`, runtimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 		testPool.Exec(context.Background(), `DELETE FROM runtime_profile WHERE id = $1`, profileID)
 	})
 	return runtimeID, profileID
@@ -633,7 +612,7 @@ func createCascadeFixtureAgent(t *testing.T, ctx context.Context, runtimeID, nam
 		t.Fatalf("insert cascade fixture agent: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteAgentByID, agentID)
+		testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, agentID)
 	})
 	return agentID
 }

@@ -33,7 +33,6 @@ import { useScrollToTopOnChange } from "@/lib/use-scroll-to-top-on-change";
 import { THEME } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
-import { useT } from "@/lib/i18n";
 
 const AVATAR_SIZE = 36;
 
@@ -66,7 +65,6 @@ function isRowSelected(value: AssigneeValue, row: Row): boolean {
 
 export function AssigneePickerBody({ value, query, onChange }: Props) {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const { t } = useT("issues");
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const { data: squads = [] } = useQuery(squadListOptions(wsId));
@@ -186,7 +184,7 @@ export function AssigneePickerBody({ value, query, onChange }: Props) {
           )}
           <Text className="flex-1 text-base text-foreground">
             {item.kind === "unassigned"
-              ? t("picker.unassigned")
+              ? "Unassigned"
               : item.kind === "member"
                 ? item.member.name
                 : item.kind === "agent"
@@ -199,15 +197,11 @@ export function AssigneePickerBody({ value, query, onChange }: Props) {
               the same row. Members carry no tag (they're the default actor). */}
           {item.kind === "agent" ? (
             <Text className="text-sm text-muted-foreground">
-              {isAgentRuntimeBound(item.agent)
-                ? t("picker.agent")
-                : t("picker.needs_runtime")}
+              {isAgentRuntimeBound(item.agent) ? "Agent" : "Needs runtime"}
             </Text>
           ) : item.kind === "squad" ? (
             <Text className="text-sm text-muted-foreground">
-              {needsRuntime
-                ? t("picker.leader_needs_runtime")
-                : t("picker.squad")}
+              {needsRuntime ? "Leader needs runtime" : "Squad"}
             </Text>
           ) : null}
           {isSelected(item) ? (
@@ -218,9 +212,7 @@ export function AssigneePickerBody({ value, query, onChange }: Props) {
       }}
       ListEmptyComponent={
         <View className="px-3 py-8 items-center">
-          <Text className="text-sm text-muted-foreground">
-            {t("picker.no_matches")}
-          </Text>
+          <Text className="text-sm text-muted-foreground">No matches.</Text>
         </View>
       }
     />

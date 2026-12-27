@@ -83,14 +83,14 @@ func TestRelativeWorkDir(t *testing.T) {
 		},
 		{
 			name:     "local_directory path under /Users home is stripped",
-			workDir:  "/Users/df007df/repos/foo",
+			workDir:  "/Users/example/repos/foo",
 			wsID:     wsID,
 			taskID:   taskID,
 			expected: "repos/foo",
 		},
 		{
 			name:     "local_directory deep path under home keeps full remainder",
-			workDir:  "/Users/df007df/code/work/projects/multica/foo",
+			workDir:  "/Users/example/code/work/projects/multica/foo",
 			wsID:     wsID,
 			taskID:   taskID,
 			expected: "code/work/projects/multica/foo",

@@ -21,11 +21,9 @@ import { useChatSessionPickerStore } from "@/data/stores/chat-session-picker-sto
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { cn } from "@/lib/utils";
 import { chatSessionDisplayTitle } from "@/lib/chat-session-title";
-import { useT } from "@/lib/i18n";
 
 export default function ChatSessionsRoute() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const { t } = useT("chat");
   const { data: sessions = [] } = useQuery(chatSessionsOptions(wsId));
   const activeSessionId = useChatSessionPickerStore((s) => s.activeSessionId);
   const requestSelect = useChatSessionPickerStore((s) => s.requestSelect);
@@ -33,12 +31,12 @@ export default function ChatSessionsRoute() {
 
   const confirmDelete = (session: ChatSession) => {
     Alert.alert(
-      t("alerts.delete_title"),
-      chatSessionDisplayTitle(session.title, t),
+      "Delete this chat?",
+      chatSessionDisplayTitle(session.title),
       [
-        { text: t("common:actions.cancel"), style: "cancel" },
+        { text: "Cancel", style: "cancel" },
         {
-          text: t("alerts.delete_confirm"),
+          text: "Delete",
           style: "destructive",
           onPress: () => {
             deleteSession.mutate(session.id);
@@ -57,15 +55,13 @@ export default function ChatSessionsRoute() {
   return (
     <View className="flex-1">
       <View className="px-4 pt-4 pb-3">
-        <Text className="text-base font-semibold text-foreground">
-          {t("sessions.title")}
-        </Text>
+        <Text className="text-base font-semibold text-foreground">Chats</Text>
       </View>
-      <ScrollView className="flex-1">
+      <ScrollView className="flex-1" showsVerticalScrollIndicator={false}>
         {sessions.length === 0 ? (
           <View className="px-4 py-8">
             <Text className="text-sm text-muted-foreground text-center">
-              {t("sessions.empty")}
+              No chats yet.
             </Text>
           </View>
         ) : (
@@ -105,11 +101,11 @@ export default function ChatSessionsRoute() {
                     )}
                     numberOfLines={1}
                   >
-                    {chatSessionDisplayTitle(session.title, t)}
+                    {chatSessionDisplayTitle(session.title)}
                   </Text>
                   {archived ? (
                     <Text className="text-xs text-muted-foreground mt-0.5">
-                      {t("sessions.archived")}
+                      archived
                     </Text>
                   ) : null}
                 </View>

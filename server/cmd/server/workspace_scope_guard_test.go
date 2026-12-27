@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -36,7 +35,7 @@ func TestWorkspaceScopeGuard(t *testing.T) {
 
 	t.Run("DeleteIssue", func(t *testing.T) {
 		id := seedIssue(t, ctx)
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, util.UUIDToString(id)) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, util.UUIDToString(id)) })
 
 		if err := queries.DeleteIssue(ctx, db.DeleteIssueParams{ID: id, WorkspaceID: wsB}); err != nil {
 			t.Fatalf("cross-workspace DeleteIssue: expected nil error (no-op), got %v", err)
@@ -46,15 +45,13 @@ func TestWorkspaceScopeGuard(t *testing.T) {
 
 	t.Run("DeleteComment", func(t *testing.T) {
 		issueID := seedIssue(t, ctx)
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, util.UUIDToString(issueID)) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, util.UUIDToString(issueID)) })
 		id := seedComment(t, ctx, issueID)
 		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM comment WHERE id = $1`, util.UUIDToString(id)) })
 
-		if _, err := queries.DeleteLeafComment(ctx, db.DeleteLeafCommentParams{ID: id, WorkspaceID: wsB}); !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("cross-workspace DeleteLeafComment: expected pgx.ErrNoRows, got %v", err)
-		}
-		if _, err := queries.TombstoneComment(ctx, db.TombstoneCommentParams{ID: id, WorkspaceID: wsB}); !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("cross-workspace TombstoneComment: expected pgx.ErrNoRows, got %v", err)
+		deleted, err := queries.DeleteComment(ctx, db.DeleteCommentParams{ID: id, WorkspaceID: wsB})
+		if err != nil || deleted.Changed {
+			t.Fatalf("cross-workspace DeleteComment = (%+v, %v), want unchanged result", deleted, err)
 		}
 		assertRowExists(t, ctx, "comment", id)
 	})
@@ -71,7 +68,7 @@ func TestWorkspaceScopeGuard(t *testing.T) {
 
 	t.Run("DeleteSkill", func(t *testing.T) {
 		id := seedSkill(t, ctx)
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteSkillByID, util.UUIDToString(id)) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM skill WHERE id = $1`, util.UUIDToString(id)) })
 
 		if err := queries.DeleteSkill(ctx, db.DeleteSkillParams{ID: id, WorkspaceID: wsB}); err != nil {
 			t.Fatalf("cross-workspace DeleteSkill: expected nil error (no-op), got %v", err)
@@ -81,7 +78,7 @@ func TestWorkspaceScopeGuard(t *testing.T) {
 
 	t.Run("DeleteChatSession", func(t *testing.T) {
 		id := seedChatSession(t, ctx)
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteChatSessionByID, util.UUIDToString(id)) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM chat_session WHERE id = $1`, util.UUIDToString(id)) })
 
 		if err := queries.DeleteChatSession(ctx, db.DeleteChatSessionParams{ID: id, WorkspaceID: wsB}); err != nil {
 			t.Fatalf("cross-workspace DeleteChatSession: expected nil error (no-op), got %v", err)
@@ -91,7 +88,7 @@ func TestWorkspaceScopeGuard(t *testing.T) {
 
 	t.Run("UpdateIssueStatus", func(t *testing.T) {
 		id := seedIssue(t, ctx)
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, util.UUIDToString(id)) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, util.UUIDToString(id)) })
 
 		_, err := queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{
 			ID:          id,
@@ -117,7 +114,7 @@ func TestWorkspaceScopeGuard(t *testing.T) {
 	// proves the in-workspace path still mutates.
 	t.Run("InWorkspaceCallsStillWork", func(t *testing.T) {
 		id := seedIssue(t, ctx)
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, util.UUIDToString(id)) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, util.UUIDToString(id)) })
 
 		if err := queries.DeleteIssue(ctx, db.DeleteIssueParams{ID: id, WorkspaceID: wsA}); err != nil {
 			t.Fatalf("in-workspace DeleteIssue: %v", err)

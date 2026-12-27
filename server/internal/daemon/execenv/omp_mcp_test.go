@@ -14,8 +14,8 @@ func TestPrepareOmpMcpConfigUsesProviderNamespace(t *testing.T) {
 	manifest := &sidecarManifest{}
 	raw := json.RawMessage(`{"mcpServers":{"fetch":{"command":"uvx"}}}`)
 
-	if err := prepareOmpMcpConfig(workDir, "omp", raw, manifest); err != nil {
-		t.Fatalf("prepareOmpMcpConfig: %v", err)
+	if err := preparePiMcpConfig(workDir, "omp", raw, manifest); err != nil {
+		t.Fatalf("preparePiMcpConfig: %v", err)
 	}
 	path := filepath.Join(workDir, ".omp", "mcp.json")
 	data, err := os.ReadFile(path)
@@ -30,6 +30,24 @@ func TestPrepareOmpMcpConfigUsesProviderNamespace(t *testing.T) {
 	}
 }
 
+func TestPreparePiMcpConfigUsesProviderNamespace(t *testing.T) {
+	workDir := t.TempDir()
+	manifest := &sidecarManifest{}
+	raw := json.RawMessage(`{"mcpServers":{"search":{"url":"https://example.test/mcp"}}}`)
+
+	if err := preparePiMcpConfig(workDir, "pi", raw, manifest); err != nil {
+		t.Fatalf("preparePiMcpConfig: %v", err)
+	}
+	path := filepath.Join(workDir, ".pi", "mcp.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(raw) || !containsPath(manifest.Files, path) {
+		t.Fatalf("config = %s, manifest = %#v", data, manifest)
+	}
+}
+
 func TestPrepareOmpMcpConfigRefusesExistingManagedPath(t *testing.T) {
 	workDir := t.TempDir()
 	path := filepath.Join(workDir, ".omp", "mcp.json")
@@ -41,7 +59,7 @@ func TestPrepareOmpMcpConfigRefusesExistingManagedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := prepareOmpMcpConfig(workDir, "omp", json.RawMessage(`{"mcpServers":{"managed":{}}}`), &sidecarManifest{})
+	err := preparePiMcpConfig(workDir, "omp", json.RawMessage(`{"mcpServers":{"managed":{}}}`), &sidecarManifest{})
 	if err == nil || !strings.Contains(err.Error(), "would overwrite") {
 		t.Fatalf("error = %v, want overwrite error", err)
 	}
@@ -58,7 +76,7 @@ func TestPrepareOmpMcpConfigCleanupRemovesManagedFiles(t *testing.T) {
 	workDir := t.TempDir()
 	envRoot := t.TempDir()
 	manifest := &sidecarManifest{}
-	if err := prepareOmpMcpConfig(workDir, "omp", json.RawMessage(`{"mcpServers":{"fetch":{}}}`), manifest); err != nil {
+	if err := preparePiMcpConfig(workDir, "omp", json.RawMessage(`{"mcpServers":{"fetch":{}}}`), manifest); err != nil {
 		t.Fatal(err)
 	}
 	if err := writeSidecarManifest(envRoot, manifest); err != nil {

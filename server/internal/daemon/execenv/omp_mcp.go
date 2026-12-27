@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 )
 
-func prepareOmpMcpConfig(workDir, provider string, raw json.RawMessage, manifest *sidecarManifest) error {
-	if provider != "omp" {
+// preparePiMcpConfig materializes managed MCP assignments in the
+// project-local path read by current Pi and Oh-My-Pi releases.
+func preparePiMcpConfig(workDir, provider string, raw json.RawMessage, manifest *sidecarManifest) error {
+	if provider != "pi" && provider != "omp" {
 		return nil
 	}
 	trimmed := bytes.TrimSpace(raw)

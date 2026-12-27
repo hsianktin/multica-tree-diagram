@@ -3,42 +3,30 @@
 import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Issue, Project } from "@multica/core/types";
+import { ALL_STATUSES } from "@multica/core/issues/config";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { childIssueProgressOptions } from "@multica/core/issues/queries";
-import { issueSurfaceGanttOptions } from "@multica/core/issues/surface/repository";
+import {
+  issueSurfaceGanttOptions,
+  issueSurfaceGraphOptions,
+  issueSurfaceWorkspaceGraphOptions,
+} from "@multica/core/issues/surface/repository";
 import type { IssueSurfaceQueryPlan } from "@multica/core/issues/surface/query-plan";
-import type { WorkspaceIssueActorKind } from "@multica/core/issues/surface/scope";
-import {
-  filterDependencyState,
-  type FilterDependencySource,
-  type FilterDependencyState,
-} from "@multica/core/issues/surface/filter-dependency";
-import type { IssueStatus, ProjectStatus, PropertyFilterValue } from "@multica/core/types";
+import type { IssueStatus, IssueStatusCategory } from "@multica/core/types";
+import { dateOnlyToLocalDate } from "@multica/core/issues/date";
+import type { IssueDateFilter } from "@multica/core/issues/stores/view-store";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
-import {
-  advancedFilterUsesField,
-  statusColumnFilter,
-  type AdvancedFilterGroup,
-  type DueDateFilter,
-} from "@multica/core/issues/stores/filter-tree";
-import { useColumnWorkflow, workflowColumns } from "../utils/workflow-columns";
-import { issueBehavesAsAny, statusColumnKeys, visibleStatusKeys } from "@multica/core/issues";
-import type {
-  IssueRelationFilter,
-  NegatableFilterDimension,
-} from "@multica/core/issues/stores/view-store";
+import { issueBehavesAsAny, statusFilterColumns } from "@multica/core/issues";
 import {
   applyIssueFilters,
   type IssueFilterState,
   type IssueFilters,
-  type IssueRelationContext,
 } from "../utils/filter";
 import type { ChildProgress } from "../components/list-row";
 import type {
   IssueStatusBranches,
   IssueStatusPagination,
 } from "./use-issue-status-branches";
-import type { IssueFlatListBranches } from "./use-issue-flat-list";
 import type { IssueGroupBranches } from "./use-issue-group-branches";
 
 const EMPTY_ISSUES: Issue[] = [];
@@ -66,7 +54,49 @@ function ganttCanvasRows(issues: Issue[], showCompleted: boolean): Issue[] {
   if (showCompleted) return dated;
   // By CATEGORY: a custom status in done/cancelled is completed work, and
   // "show completed" has to hide it too. (MUL-6243)
-  return dated.filter((i) => !issueBehavesAsAny(i, ["done", "closed"]));
+  return dated.filter((i) => !issueBehavesAsAny(i, ["done", "cancelled"]));
+}
+
+/** Project Home supplies Graph's complete project snapshot; compile the two
+ * surface predicates that are normally owned by the paged server query here. */
+function graphProjectionRows(
+  issues: Issue[],
+  queryPlan: IssueSurfaceQueryPlan,
+  dateFilter: IssueDateFilter | null,
+  search: string,
+): Issue[] {
+  const allowedAssigneeTypes = queryPlan.queryFilter.assignee_types;
+  const normalizedSearch = search.trim().toLocaleLowerCase();
+  const rawFrom = dateFilter ? dateOnlyToLocalDate(dateFilter.from) : null;
+  const rawTo = dateFilter ? dateOnlyToLocalDate(dateFilter.to) : null;
+  const start = rawFrom && rawTo ? (rawFrom <= rawTo ? rawFrom : rawTo) : null;
+  const endSource =
+    rawFrom && rawTo ? (rawFrom <= rawTo ? rawTo : rawFrom) : null;
+  const end = endSource ? new Date(endSource) : null;
+  end?.setDate(end.getDate() + 1);
+
+  return issues.filter((issue) => {
+    if (
+      allowedAssigneeTypes &&
+      (!issue.assignee_type ||
+        !allowedAssigneeTypes.includes(issue.assignee_type))
+    ) {
+      return false;
+    }
+    if (
+      normalizedSearch &&
+      !`${issue.identifier} ${issue.title}`
+        .toLocaleLowerCase()
+        .includes(normalizedSearch)
+    ) {
+      return false;
+    }
+    if (dateFilter && start && end) {
+      const timestamp = new Date(issue[dateFilter.field]);
+      if (timestamp < start || timestamp >= end) return false;
+    }
+    return true;
+  });
 }
 
 export interface IssueSurfaceData {
@@ -80,12 +110,12 @@ export interface IssueSurfaceData {
   ganttWorkingScopeIssues: Issue[] | undefined;
   filteredGanttIssues: Issue[];
   ganttIssues: Issue[];
-  visibleStatuses: IssueStatus[];
-  columnStatuses: IssueStatus[];
+  visibleStatuses: IssueStatusCategory[];
+  hiddenStatuses: IssueStatusCategory[];
   statusPagination: IssueStatusPagination;
   activeFilters: Omit<IssueFilters, "statusFilters">;
   childProgressMap: Map<string, ChildProgress>;
-  projectMap: Map<string, Project> | undefined;
+  projectMap: Map<string, Project>;
   resolveTableExportLookups: (needs: {
     projects: boolean;
     childProgress: boolean;
@@ -94,14 +124,16 @@ export interface IssueSurfaceData {
     childProgressMap: Map<string, ChildProgress>;
   }>;
   isLoading: boolean;
-  /** The project list behind a project-status filter this surface applies
-   *  itself. */
-  projectCatalogDependency: FilterDependencyState;
-  /** The viewer's subscriptions / agents behind a relation filter this
-   *  surface applies itself. */
-  relationDependency: FilterDependencyState;
-  /** Revalidating current data or showing a previous query as a placeholder.
-   *  Drives the deferred header indicator independently of empty state. */
+  /**
+   * The catalog request a CUSTOM status filter depends on failed. The filter
+   * cannot be honoured without it, so the surface shows a retryable error
+   * rather than an unexplained empty board. (MUL-6243)
+   */
+  isStatusCatalogError: boolean;
+  /** The window's data is being revalidated while the previous snapshot is
+   *  shown as a placeholder (sort/date change, or any grouped-board filter
+   *  change). Drives the header's deferred refresh indicator — content stays
+   *  put, so this is NOT a loading state. */
   isRefreshing: boolean;
   isEmpty: boolean;
 }
@@ -111,37 +143,27 @@ export function useIssueSurfaceData({
   queryPlan,
   projectId,
   usesGantt,
+  usesGraph,
+  graphDateFilter,
+  graphSearch,
   usesTable,
   serverStatusBranches,
-  flatListBranches,
   serverGroupBranches,
   ganttShowCompleted,
-  assigneeTypeFilter,
   statusFilters,
-  hiddenStatusKeys,
-  statusDependency,
+  hiddenStatusCategories,
+  statusFilterPending,
+  statusFilterError,
   priorityFilters,
   assigneeFilters,
   includeNoAssignee,
   agentRunningFilter,
-  agentIdleFilter,
-  activeIssueIDs,
-  unreadFilter,
   creatorFilters,
   projectFilters,
   includeNoProject,
-  projectStatusFilters,
   labelFilters,
-  relationFilters,
-  relationContext,
-  relationSources,
-  dueDateFilters,
-  advancedFilter,
-  today,
-  negatedFilters,
   propertyFilters,
   workingIssueIDs,
-  unreadIssueIDs,
   showSubIssues,
   loadProjects,
 }: {
@@ -149,47 +171,32 @@ export function useIssueSurfaceData({
   queryPlan: IssueSurfaceQueryPlan;
   projectId?: string;
   usesGantt: boolean;
+  usesGraph: boolean;
+  graphDateFilter: IssueDateFilter | null;
+  graphSearch: string;
   usesTable: boolean;
   serverStatusBranches: IssueStatusBranches;
-  flatListBranches: IssueFlatListBranches;
   serverGroupBranches: IssueGroupBranches;
   /** Gantt's "show completed" display toggle. The canvas hides done/cancelled
    *  rows without it, so the working scope has to honour it too. */
   ganttShowCompleted: boolean;
-  assigneeTypeFilter: WorkspaceIssueActorKind;
   statusFilters: IssueStatus[];
-  hiddenStatusKeys: IssueStatus[];
-  /** The status catalog the columns and a custom status filter route through. */
-  statusDependency: FilterDependencyState;
+  hiddenStatusCategories: IssueStatusCategory[];
+  /** A custom status filter is waiting on the catalog — hold loading. */
+  statusFilterPending: boolean;
+  /** The catalog failed, so a custom status filter cannot be honoured. */
+  statusFilterError: boolean;
   priorityFilters: IssueFilterState["priorityFilters"];
   assigneeFilters: IssueFilterState["assigneeFilters"];
   includeNoAssignee: boolean;
   agentRunningFilter: boolean;
-  agentIdleFilter: boolean;
-  activeIssueIDs: ReadonlySet<string> | undefined;
-  unreadFilter: boolean;
   creatorFilters: IssueFilterState["creatorFilters"];
   projectFilters: string[];
   includeNoProject: boolean;
-  projectStatusFilters: ProjectStatus[];
   labelFilters: string[];
-  relationFilters: IssueRelationFilter[];
-  relationContext: IssueRelationContext | undefined;
-  /** What the active relation values read: the viewer's agents and squads
-   *  for "my_agents", their subscriptions for "subscribed". */
-  relationSources: readonly (FilterDependencySource | false)[];
-  dueDateFilters: DueDateFilter[];
-  /** The scoped, pruned rule tree. */
-  advancedFilter: AdvancedFilterGroup | null;
-  /** Set when due-date buckets are in play. */
-  today: string | undefined;
-  /** Negations that change the result (`effectiveNegatedFilters`). */
-  negatedFilters: NegatableFilterDimension[];
-  propertyFilters: Record<string, PropertyFilterValue[]>;
+  propertyFilters: Record<string, string[]>;
   /** Distinct running-task issue ids projected by `/api/working-agents`. */
   workingIssueIDs: ReadonlySet<string>;
-  /** The viewer's unread issue ids, plus those kept on screen after reading. */
-  unreadIssueIDs: ReadonlySet<string>;
   showSubIssues: boolean;
   loadProjects: boolean;
 }): IssueSurfaceData {
@@ -197,73 +204,42 @@ export function useIssueSurfaceData({
     ...issueSurfaceGanttOptions(wsId, projectId ?? "", queryPlan),
     enabled: usesGantt,
   });
-  const projectsQuery = useQuery({
-    ...projectListOptions(wsId),
-    enabled: loadProjects,
+  const projectGraphQuery = useQuery({
+    ...issueSurfaceGraphOptions(wsId, projectId ?? ""),
+    enabled: usesGraph && !!projectId,
   });
-  const { data: projectData, refetch: refetchProjects } = projectsQuery;
-  const projects = projectData ?? EMPTY_PROJECTS;
-  const projectMap = useMemo(
-    () => new Map(projects.map((project) => [project.id, project])),
-    [projects],
-  );
-  // Keyed off `projectData`, NOT `projects`: the latter falls back to
-  // EMPTY_PROJECTS while the query is loading or failed, which would build a
-  // defined-but-empty map. `applyIssueFilters` treats a defined map as
-  // authoritative, so that map would drop every issue and blank the board.
-  // `undefined` is the honest answer until the catalog actually arrives, and
-  // it makes the predicate a no-op.
-  const projectStatusById = useMemo(
-    () =>
-      projectData
-        ? new Map(projectData.map((project) => [project.id, project.status]))
-        : undefined,
-    [projectData],
-  );
-  // Only where this surface applies a predicate itself does it wait on that
-  // predicate's data. Table, flat list, and server-status branches filter server-side.
-  const usesClientPredicates =
-    !usesTable && (usesGantt || (!serverStatusBranches.enabled && !flatListBranches.enabled));
-  const projectCatalogDependency = filterDependencyState(
-    usesClientPredicates &&
-      (projectStatusFilters.length > 0 || advancedFilterUsesField(advancedFilter, "projectStatus")),
-    [projectsQuery],
-  );
-  const relationDependency = filterDependencyState(usesClientPredicates, relationSources);
-
+  const workspaceGraphQuery = useQuery({
+    ...issueSurfaceWorkspaceGraphOptions(wsId),
+    enabled: usesGraph && !projectId,
+  });
+  const graphIssuesQuery = projectId ? projectGraphQuery : workspaceGraphQuery;
   const workingFilterContext = useMemo(
-    () => ({
-      runningIssueIds: workingIssueIDs,
-      activeIssueIds: activeIssueIDs,
-      unreadIssueIds: unreadIssueIDs,
-      projectStatusById,
-      relation: relationContext,
-      today,
-    }),
-    [activeIssueIDs, projectStatusById, relationContext, today, unreadIssueIDs, workingIssueIDs],
+    () => ({ runningIssueIds: workingIssueIDs }),
+    [workingIssueIDs],
   );
   const bucketedIssues = serverStatusBranches.enabled
     ? serverStatusBranches.issues
-    : flatListBranches.enabled
-      ? flatListBranches.issues
-      : serverGroupBranches.enabled
-        ? serverGroupBranches.issues
-        : EMPTY_ISSUES;
+    : serverGroupBranches.enabled
+      ? serverGroupBranches.issues
+      : EMPTY_ISSUES;
 
-  // Status branches already reflect the visible category set chosen by the
-  // controller. Cancelled is hidden for a new view, but remains a first-class
-  // branch once the user restores it or selects it explicitly in a status
-  // filter; no client-only exclusion happens here.
+  // `cancelled` is a first-class default status (MUL-4290): it is fetched into
+  // the cache like every other status and flows straight through to list /
+  // board / swimlane columns, header facet counts, batch selection, and the
+  // isEmpty check. The status filter narrows this set like any other status —
+  // it no longer unlocks an otherwise-hidden bucket.
   const ganttIssues = ganttIssuesQuery.data ?? EMPTY_ISSUES;
-  const surfaceIssues = usesGantt
-    ? ganttIssues
+  const graphIssues = graphIssuesQuery.data ?? EMPTY_ISSUES;
+  const surfaceIssues = usesGraph
+    ? graphIssues
+    : usesGantt
+      ? ganttIssues
     : usesTable
       ? EMPTY_ISSUES
       : bucketedIssues;
 
   const baseFilterState = useMemo<IssueFilterState>(
     () => ({
-      assigneeTypeFilter,
       statusFilters,
       priorityFilters,
       assigneeFilters,
@@ -271,55 +247,47 @@ export function useIssueSurfaceData({
       creatorFilters,
       projectFilters,
       includeNoProject,
-      projectStatusFilters,
       labelFilters,
-      relationFilters,
-      dueDateFilters,
-      advancedFilter,
-      negatedFilters,
       propertyFilters,
       workingOnly: agentRunningFilter,
-      idleOnly: agentIdleFilter,
-      unreadOnly: unreadFilter,
       showSubIssues,
     }),
     [
-      advancedFilter,
       assigneeFilters,
-      assigneeTypeFilter,
       agentRunningFilter,
-      agentIdleFilter,
-      unreadFilter,
       creatorFilters,
-      dueDateFilters,
       includeNoAssignee,
       includeNoProject,
       labelFilters,
-      negatedFilters,
       priorityFilters,
       projectFilters,
-      projectStatusFilters,
       propertyFilters,
-      relationFilters,
       showSubIssues,
       statusFilters,
     ],
   );
 
   const issues = useMemo(
-    () =>
-      serverStatusBranches.enabled || flatListBranches.enabled
+    () => {
+      const filtered = serverStatusBranches.enabled
         ? surfaceIssues
         : applyIssueFilters(
             surfaceIssues,
             baseFilterState,
             workingFilterContext,
-          ),
+          );
+      return usesGraph
+        ? graphProjectionRows(filtered, queryPlan, graphDateFilter, graphSearch)
+        : filtered;
+    },
     [
       baseFilterState,
-      flatListBranches.enabled,
+      graphDateFilter,
+      graphSearch,
+      queryPlan,
       serverStatusBranches.enabled,
       surfaceIssues,
+      usesGraph,
       workingFilterContext,
     ],
   );
@@ -360,7 +328,6 @@ export function useIssueSurfaceData({
     () => ({
       ...baseFilterState,
       workingOnly: true,
-      idleOnly: false,
     }),
     [baseFilterState],
   );
@@ -397,6 +364,18 @@ export function useIssueSurfaceData({
     refetch: refetchChildProgress,
   } = useQuery(childIssueProgressOptions(wsId));
   const childProgressMap = childProgressData ?? EMPTY_CHILD_PROGRESS;
+  const {
+    data: projectData,
+    refetch: refetchProjects,
+  } = useQuery({
+    ...projectListOptions(wsId),
+    enabled: loadProjects,
+  });
+  const projects = projectData ?? EMPTY_PROJECTS;
+  const projectMap = useMemo(
+    () => new Map(projects.map((project) => [project.id, project])),
+    [projects],
+  );
   const resolveTableExportLookups = useCallback(
     async (needs: { projects: boolean; childProgress: boolean }) => {
       const [projectResult, progressResult] = await Promise.all([
@@ -430,120 +409,88 @@ export function useIssueSurfaceData({
   );
 
   const catalog = useIssueStatuses(wsId);
-  // Columns follow the project's workflow, or Default outside a project.
-  // (MUL-7420)
-  const statusNegated = negatedFilters.includes("status");
-  const columnStatus = useMemo(
-    () => statusColumnFilter(statusFilters, statusNegated, advancedFilter, hiddenStatusKeys),
-    [advancedFilter, hiddenStatusKeys, statusFilters, statusNegated],
-  );
-  const { workflow: projectWorkflow } = useColumnWorkflow(
-    wsId,
-    projectId,
-    columnStatus.statuses.length > 0 && !columnStatus.negated,
-  );
-  const { workflow: scopeWorkflow } = useColumnWorkflow(wsId, projectId, false);
 
-  const visibleStatuses = useMemo<IssueStatus[]>(() => {
-    // An explicit exact-key filter wins over hidden column preferences.
-    return workflowColumns(
-      visibleStatusKeys(
-        columnStatus.statuses,
-        columnStatus.hiddenStatuses,
-        catalog,
-        columnStatus.negated,
-      ),
-      projectWorkflow,
+  const visibleStatuses = useMemo<IssueStatusCategory[]>(() => {
+    // Board columns are CATEGORIES, not status keys — adding a custom status
+    // must never add a column. Two independent things narrow them: hidden
+    // columns (display state) and the status filter, which is expressed in
+    // concrete KEYS and so has to be mapped back to the columns those keys land
+    // in. Default view shows every category, `cancelled` last (its canonical
+    // position in ALL_STATUSES). (MUL-6243)
+    const resolved =
+      statusFilters.length > 0 ? statusFilterColumns(statusFilters, catalog) : null;
+    // Pending/error contribute no narrowing here; the surface's loading and
+    // error states (statusFilterPending / statusFilterError) are what stop it
+    // rendering as though the empty result were the answer.
+    const selected = resolved?.state === "resolved" ? resolved.columns : null;
+    return ALL_STATUSES.filter(
+      (s) =>
+        !hiddenStatusCategories.includes(s) &&
+        (selected === null || selected.has(s)),
     );
-  }, [columnStatus, catalog, projectWorkflow]);
+  }, [statusFilters, hiddenStatusCategories, catalog]);
 
-  // The columns Display can show or hide: this surface's workflow steps, or
-  // the whole catalog without a workflow. A status filter does not change
-  // them, since it overrides hidden columns rather than replacing them.
-  const columnStatuses = useMemo<IssueStatus[]>(
-    () => workflowColumns(statusColumnKeys(catalog), scopeWorkflow),
-    [catalog, scopeWorkflow],
+  // Hidden columns are the lifecycle statuses not currently visible, so
+  // `cancelled` participates in the board show/hide controls exactly like the
+  // rest of the statuses.
+  const hiddenStatuses = useMemo<IssueStatusCategory[]>(
+    () => ALL_STATUSES.filter((s) => !visibleStatuses.includes(s)),
+    [visibleStatuses],
   );
 
   const activeFilters = useMemo(
     () => ({
-      assigneeTypeFilter,
       priorityFilters,
       assigneeFilters,
       includeNoAssignee,
       agentRunningFilter,
       runningIssueIds: workingIssueIDs,
-      agentIdleFilter,
-      activeIssueIds: activeIssueIDs,
-      unreadFilter,
-      unreadIssueIds: unreadIssueIDs,
       creatorFilters,
       projectFilters,
       includeNoProject,
-      projectStatusFilters,
-      projectStatusById,
       labelFilters,
-      relationFilters,
-      relationContext,
-      dueDateFilters,
-      advancedFilter,
-      today,
-      negatedFilters,
       propertyFilters,
       showSubIssues,
     }),
     [
-      advancedFilter,
       assigneeFilters,
-      assigneeTypeFilter,
       agentRunningFilter,
       creatorFilters,
-      agentIdleFilter,
-      activeIssueIDs,
-      dueDateFilters,
       includeNoAssignee,
       includeNoProject,
       labelFilters,
-      negatedFilters,
       propertyFilters,
       priorityFilters,
       projectFilters,
-      projectStatusById,
-      projectStatusFilters,
-      relationContext,
-      relationFilters,
       showSubIssues,
-      today,
-      unreadFilter,
-      unreadIssueIDs,
       workingIssueIDs,
     ],
   );
 
+  // `statusFilterPending` holds the surface in loading while a CUSTOM status
+  // filter waits for the catalog to say which column it belongs to. Without it
+  // the surface reported "loaded, zero results" — an empty board with no
+  // spinner — for the whole cold-load window. (MUL-6243)
   const isLoading =
-    statusDependency.pending ||
-    projectCatalogDependency.pending ||
-    relationDependency.pending ||
+    statusFilterPending ||
     (serverGroupBranches.enabled
       ? serverGroupBranches.isLoading
-      : usesGantt
-        ? ganttIssuesQuery.isLoading
-        : flatListBranches.enabled
-          ? flatListBranches.isLoading
-          : serverStatusBranches.enabled
-            ? serverStatusBranches.isLoading
-            : false);
+      : usesGraph
+        ? graphIssuesQuery.isLoading
+        : usesGantt
+          ? ganttIssuesQuery.isLoading
+        : serverStatusBranches.enabled
+          ? serverStatusBranches.isLoading
+          : false);
 
   // Placeholder-backed revalidation of the ACTIVE query only. First loads are
   // isLoading (no previous data to place-hold); gantt has no placeholder
   // phase (its key carries no sort/filter).
   const isRefreshing = serverGroupBranches.enabled
     ? serverGroupBranches.isRefreshing
-    : flatListBranches.enabled
-      ? flatListBranches.isRefreshing
-      : serverStatusBranches.enabled
-        ? serverStatusBranches.isRefreshing
-        : false;
+    : serverStatusBranches.enabled
+      ? serverStatusBranches.isRefreshing
+      : false;
 
   return {
     surfaceIssues,
@@ -554,43 +501,34 @@ export function useIssueSurfaceData({
     filteredGanttIssues,
     ganttIssues,
     visibleStatuses,
-    columnStatuses,
+    hiddenStatuses,
     statusPagination: serverStatusBranches.pagination,
     activeFilters,
     childProgressMap,
-    projectMap: projectsQuery.isLoading ? undefined : projectMap,
+    projectMap,
     resolveTableExportLookups,
     isLoading,
     isRefreshing,
-    // A background refresh retains the current total. A previous query's
-    // placeholder can keep rows visible but cannot establish emptiness.
     // isEmpty asserts "this window has no issues". The board/list/swimlane
     // data IS the full window, so an empty result proves it. The gantt query
     // is a scheduled-only PROJECTION — an empty subset cannot prove the
     // window is empty, so never claim it (same "uncertain → don't assert"
     // rule as surface membership). GanttView renders its own accurate
-    // "no scheduled issues" empty state instead of the generic create-issue
-    // one. Table owns its own branch-level loading, empty and retry states,
-    // so this shared legacy surface projection never asserts Table empty.
+    // "no scheduled issues" state; Graph owns its filtered/no-relationship
+    // states. Table owns its branch-level loading, empty and retry states, so
+    // this shared legacy surface projection never asserts those modes empty.
     isEmpty:
       !isLoading &&
-      !statusDependency.error &&
-      !projectCatalogDependency.error &&
-      !relationDependency.error &&
+      !statusFilterError &&
       !usesGantt &&
+      !usesGraph &&
       !usesTable &&
       (serverStatusBranches.enabled
         ? serverStatusBranches.isTotalKnown &&
           serverStatusBranches.total === 0
-        : flatListBranches.enabled
-          ? flatListBranches.isTotalKnown &&
-            flatListBranches.total === 0 &&
-            (visibleStatuses.length > 0 || statusFilters.length > 0 || advancedFilter !== null)
-          : serverGroupBranches.enabled &&
-            !serverGroupBranches.isError &&
-            serverGroupBranches.isTotalKnown &&
-            serverGroupBranches.total === 0),
-    projectCatalogDependency,
-    relationDependency,
+        : serverGroupBranches.enabled &&
+          !serverGroupBranches.isError &&
+          serverGroupBranches.total === 0),
+    isStatusCatalogError: statusFilterError,
   };
 }

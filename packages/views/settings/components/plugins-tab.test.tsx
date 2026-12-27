@@ -21,14 +21,11 @@ const data = vi.hoisted(() => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-  queryOptions: <T,>(options: T) => options,
   // Two queries reach this tab: what is installed, and what has been published.
   // They are told apart by the query key so a test can have one without the
   // other — which is the normal state right after a publish.
   useQuery: (options: { queryKey?: readonly unknown[] }) =>
-    options?.queryKey?.includes("members")
-      ? { data: [], isLoading: false, isError: false }
-      : options?.queryKey?.[1] === "packages"
+    options?.queryKey?.[1] === "packages"
       ? { data: data.packages, isLoading: false, isError: false }
       : { data: data.installed, isLoading: false, isError: false },
 }));
@@ -152,7 +149,7 @@ describe("PluginsTab", () => {
 
     // The raw scope strings are the trust model, so they must be on screen
     // verbatim alongside their plain-language meaning.
-    await screen.findByText("This plugin requests the following access");
+    await screen.findByText("This Plugin is asking for the following access");
     expect(screen.getByText("issues:read")).toBeInTheDocument();
     expect(screen.getByText("comments:write")).toBeInTheDocument();
     expect(screen.getByText("net:example.com")).toBeInTheDocument();
@@ -245,7 +242,7 @@ describe("PluginsTab", () => {
     data.installed.plugins = [INSTALLATION];
     render(<PluginsTab />, { wrapper: Wrapper });
 
-    expect(screen.getByText("View only")).toBeInTheDocument();
+    expect(screen.getByText("Read-only access")).toBeInTheDocument();
     // The whole publish-and-install section is admin-only.
     expect(screen.queryByRole("button", { name: "Upload package" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Review and install" })).not.toBeInTheDocument();

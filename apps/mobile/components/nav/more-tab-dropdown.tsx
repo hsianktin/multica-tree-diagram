@@ -22,7 +22,7 @@
  * the More cell and stripping the label. The Option B pattern here
  * leaves the real tab button entirely alone.
  *
- * Visual conventions inside the popover:
+ * Visual conventions inside the popover (apps/mobile/CLAUDE.md):
  *   - All glyphs are SF Symbols rendered via expo-image (`sf:` source),
  *     so they share the visual language of the bottom tab bar icons.
  *   - All colours route through THEME tokens (foreground /
@@ -54,11 +54,9 @@ import { WorkspaceAvatar } from "@/components/workspace/workspace-avatar";
 import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useT } from "@/lib/i18n";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 import { cn } from "@/lib/utils";
-import { resolveAttachmentUrl } from "@/lib/attachment-url";
 
 // iOS bottom tab bar default height (above safe-area). React Navigation
 // doesn't expose this as a layout constant, but the value is stable
@@ -68,7 +66,7 @@ import { resolveAttachmentUrl } from "@/lib/attachment-url";
 const TAB_BAR_HEIGHT = 49;
 
 interface NavItem {
-  labelKey: "more_menu.pinned" | "more_menu.issues" | "more_menu.projects";
+  label: string;
   /** SF Symbol name, rendered via expo-image `source: "sf:<name>"`. */
   icon: string;
   /** Path under /:slug/ — final href is `/${slug}${path}`. */
@@ -76,9 +74,9 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { labelKey: "more_menu.pinned", icon: "pin", path: "/more/pins" },
-  { labelKey: "more_menu.issues", icon: "list.bullet", path: "/more/issues" },
-  { labelKey: "more_menu.projects", icon: "square.stack", path: "/more/projects" },
+  { label: "Pinned", icon: "pin", path: "/more/pins" },
+  { label: "Issues", icon: "list.bullet", path: "/more/issues" },
+  { label: "Projects", icon: "square.stack", path: "/more/projects" },
 ];
 
 export function MoreTabDropdownAnchor({
@@ -91,8 +89,7 @@ export function MoreTabDropdownAnchor({
   const user = useAuthStore((s) => s.user);
   const pathname = usePathname();
   const { colorScheme } = useColorScheme();
-  const { t } = useT("navigation");
-  const theme = THEME[colorScheme];
+  const t = THEME[colorScheme];
   const currentWorkspace = useCurrentWorkspace(slug);
 
   const isActive = (path: string) => {
@@ -135,7 +132,7 @@ export function MoreTabDropdownAnchor({
           <UserCard
             user={user}
             onPress={() => slug && router.push(`/${slug}/more/settings`)}
-            chevronTint={theme.mutedForeground}
+            chevronTint={t.mutedForeground}
           />
 
           <DropdownMenuSeparator />
@@ -146,7 +143,7 @@ export function MoreTabDropdownAnchor({
             onPress={() =>
               slug && router.push(`/${slug}/switch-workspace`)
             }
-            chevronTint={theme.mutedForeground}
+            chevronTint={t.mutedForeground}
           />
 
           <DropdownMenuSeparator />
@@ -155,7 +152,7 @@ export function MoreTabDropdownAnchor({
             <DropdownMenuItem
               key={item.path}
               onPress={() => slug && router.push(`/${slug}${item.path}`)}
-              accessibilityLabel={t(item.labelKey)}
+              accessibilityLabel={item.label}
               className={cn(
                 "h-9 gap-3",
                 isActive(item.path) && "bg-secondary",
@@ -163,10 +160,10 @@ export function MoreTabDropdownAnchor({
             >
               <ExpoImage
                 source={`sf:${item.icon}`}
-                tintColor={theme.foreground}
+                tintColor={t.foreground}
                 style={{ width: 18, height: 18 }}
               />
-              <Text className="text-sm text-foreground">{t(item.labelKey)}</Text>
+              <Text className="text-sm text-foreground">{item.label}</Text>
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
@@ -191,17 +188,15 @@ function UserCard({
   chevronTint: string;
 }) {
   const initial = (user?.name ?? user?.email ?? "U").charAt(0).toUpperCase();
-  const avatarUrl = resolveAttachmentUrl(user?.avatar_url);
-  const { t } = useT("navigation");
   return (
     <DropdownMenuItem
       onPress={onPress}
       className="h-12 gap-3"
-      accessibilityLabel={t("more_menu.account_settings")}
+      accessibilityLabel="Account settings"
     >
-      {avatarUrl ? (
+      {user?.avatar_url ? (
         <Image
-          source={{ uri: avatarUrl }}
+          source={{ uri: user.avatar_url }}
           className="size-8 rounded-full bg-muted"
         />
       ) : (
@@ -262,7 +257,6 @@ function WorkspaceCard({
   onPress: () => void;
   chevronTint: string;
 }) {
-  const { t } = useT("navigation");
   const { data } = useQuery(workspaceListOptions());
   const canSwitch = (data?.length ?? 0) > 1;
 
@@ -272,13 +266,11 @@ function WorkspaceCard({
       disabled={!canSwitch}
       className="h-12 gap-3"
       accessibilityLabel={
-        canSwitch
-          ? t("settings:workspace.switch")
-          : currentWorkspaceName ?? t("settings:account.workspace")
+        canSwitch ? "Switch workspace" : currentWorkspaceName ?? "Workspace"
       }
     >
       <WorkspaceAvatar
-        name={currentWorkspaceName ?? t("settings:account.workspace")}
+        name={currentWorkspaceName ?? "Workspace"}
         avatarUrl={currentWorkspaceAvatarUrl}
         size={32}
       />
@@ -287,7 +279,7 @@ function WorkspaceCard({
           className="text-sm font-medium text-foreground"
           numberOfLines={1}
         >
-          {currentWorkspaceName ?? t("settings:account.workspace")}
+          {currentWorkspaceName ?? "Workspace"}
         </Text>
       </View>
       {canSwitch ? (

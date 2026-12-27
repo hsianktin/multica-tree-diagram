@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { restartProjectTreeRead } from "../projects/queries";
 import type { WSEventType } from "../types";
-import { useWS, type WSStatus } from "./provider";
+import { useWS } from "./provider";
 
 type EventHandler = (payload: unknown, actorId?: string, actorType?: string) => void;
 
@@ -32,8 +34,42 @@ export function useWSReconnect(callback: () => void) {
   }, [callback, onReconnect]);
 }
 
-/** Live connection state of the workspace WebSocket. */
-export function useWSStatus(): WSStatus {
-  const { subscribeStatus, getStatus } = useWS();
-  return useSyncExternalStore(subscribeStatus, getStatus, () => "offline");
+/**
+ * Hook that keeps this connection subscribed to a server scope room while
+ * mounted, e.g. ("project", projectId) for the proposition tree's Active
+ * Front. The client re-joins the room after every reconnect.
+ *
+ * `onActive` runs whenever the server confirms the subscription: on mount
+ * (including a remount after the scope was released) and after every
+ * reconnect. Scoped events were not delivered while the room was not joined,
+ * so a cached snapshot of the scope must be refetched there.
+ */
+export function useWSScope(scope: string, id: string | null | undefined, onActive?: () => void) {
+  const { subscribeScope } = useWS();
+  const onActiveRef = useRef(onActive);
+  onActiveRef.current = onActive;
+
+  useEffect(() => {
+    if (!id) return;
+    return subscribeScope(scope, id, () => onActiveRef.current?.());
+  }, [scope, id, subscribeScope]);
+}
+
+/**
+ * Keeps an open proposition tree live: joins the project's scope room, which
+ * carries tree.front.updated, and refetches the tree whenever the server
+ * confirms the room (on every mount and reconnect). The cached tree, or a
+ * first read still in flight, may predate Front changes made while this
+ * client held no room, such as runs that expired before the room was joined;
+ * either way the confirmation starts a fresh read, and a read begun earlier
+ * never settles. An event that lands during that read restarts it
+ * (applyTreeFrontUpdatedToCache), so an older snapshot never overwrites a
+ * newer event.
+ */
+export function useProjectTreeScope(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  const reconcile = useCallback(() => {
+    void restartProjectTreeRead(qc, wsId, projectId);
+  }, [qc, wsId, projectId]);
+  useWSScope("project", projectId, reconcile);
 }

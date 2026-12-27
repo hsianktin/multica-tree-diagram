@@ -18,7 +18,6 @@ import { Text } from "@/components/ui/text";
 import { Markdown } from "@/lib/markdown";
 import { issueAttachmentsOptions } from "@/data/queries/issues";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useT } from "@/lib/i18n";
 
 export function IssueDescription({
   issueId,
@@ -27,7 +26,6 @@ export function IssueDescription({
   issueId: string;
   description: string | null;
 }) {
-  const { t } = useT("issues");
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const { data: attachments } = useQuery(
     issueAttachmentsOptions(wsId, issueId),
@@ -37,7 +35,7 @@ export function IssueDescription({
     return (
       <View className="px-4 pb-4">
         <Text className="text-sm text-muted-foreground italic">
-          {t("detail.no_description")}
+          No description.
         </Text>
       </View>
     );

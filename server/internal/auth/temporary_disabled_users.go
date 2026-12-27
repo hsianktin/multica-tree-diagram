@@ -2,6 +2,7 @@ package auth
 
 import (
 	"errors"
+	"os"
 	"strings"
 )
 
@@ -9,16 +10,19 @@ const TemporarilyDisabledUserError = "account disabled"
 
 var ErrTemporarilyDisabledUser = errors.New(TemporarilyDisabledUserError)
 
-// Temporary emergency denylist. Remove this once account suspension is
-// persisted and enforced from the user model.
-var temporarilyDisabledUserIDs = map[string]struct{}{
-	"514492f7-b30f-4147-bd33-c0e8ce5d6d4f": {},
-	"1d542296-17c6-484a-9914-dcee589be116": {},
-}
-
-var temporarilyDisabledUserEmails = map[string]struct{}{
-	"pdzzer68@embassybase.com": {},
-	"gtwtrox@mowan666.com":     {},
+// Emergency restrictions belong to the operator. All authentication
+// transports use the same comparison, including existing session checks.
+func listed(key, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	for item := range strings.SplitSeq(os.Getenv(key), ",") {
+		if strings.EqualFold(strings.TrimSpace(item), value) {
+			return true
+		}
+	}
+	return false
 }
 
 func IsTemporarilyDisabledUser(userID, email string) bool {
@@ -26,19 +30,9 @@ func IsTemporarilyDisabledUser(userID, email string) bool {
 }
 
 func IsTemporarilyDisabledUserID(userID string) bool {
-	userID = strings.ToLower(strings.TrimSpace(userID))
-	if userID == "" {
-		return false
-	}
-	_, ok := temporarilyDisabledUserIDs[userID]
-	return ok
+	return listed("MULTICA_DISABLED_USER_IDS", userID)
 }
 
 func IsTemporarilyDisabledUserEmail(email string) bool {
-	email = strings.ToLower(strings.TrimSpace(email))
-	if email == "" {
-		return false
-	}
-	_, ok := temporarilyDisabledUserEmails[email]
-	return ok
+	return listed("MULTICA_DISABLED_USER_EMAILS", email)
 }

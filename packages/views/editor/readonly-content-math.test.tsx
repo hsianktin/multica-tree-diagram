@@ -3,28 +3,19 @@ import { render } from "@testing-library/react";
 import { Markdown } from "@multica/ui/markdown";
 import { ReadonlyContent } from "./readonly-content";
 
-// Prose with two dollar amounts and `~` (approximately) markers. With
-// remark-math's default single-dollar parsing, everything between the two
-// `$` signs is swallowed into a KaTeX inline-math span and rendered in an
-// italic math font, with `~` treated as a TeX non-breaking space.
-const FINANCE_TEXT =
-  "Revenue ≈ $120/mo gross (~$85 net of fees), 12 active subscriptions";
+const INLINE_MATH = "The area is $A = \\pi r^2$ and the radius is $r$.";
 
-describe("dollar amounts in markdown", () => {
-  it("Markdown renders $ amounts as plain text, not inline math", () => {
-    const { container } = render(<Markdown>{FINANCE_TEXT}</Markdown>);
-    expect(container.querySelector(".katex")).toBeNull();
-    expect(container.textContent).toContain(
-      "$120/mo gross (~$85 net of fees)",
-    );
+describe("dollar-delimited math in markdown", () => {
+  it("Markdown renders $...$ as inline math", () => {
+    const { container } = render(<Markdown>{INLINE_MATH}</Markdown>);
+    expect(container.querySelectorAll(".katex")).toHaveLength(2);
+    expect(container.querySelector(".katex-display")).toBeNull();
   });
 
-  it("ReadonlyContent renders $ amounts as plain text, not inline math", () => {
-    const { container } = render(<ReadonlyContent content={FINANCE_TEXT} />);
-    expect(container.querySelector(".katex")).toBeNull();
-    expect(container.textContent).toContain(
-      "$120/mo gross (~$85 net of fees)",
-    );
+  it("ReadonlyContent renders $...$ as inline math", () => {
+    const { container } = render(<ReadonlyContent content={INLINE_MATH} />);
+    expect(container.querySelectorAll(".katex")).toHaveLength(2);
+    expect(container.querySelector(".katex-display")).toBeNull();
   });
 
   it("still renders explicit $$ display math", () => {

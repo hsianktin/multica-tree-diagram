@@ -2,10 +2,9 @@
 import { describe, expect, it } from "vitest";
 import type { TimelineEntry } from "@multica/core/types";
 import {
-  collectThreadParticipants,
+  commentIds,
   collectThreadReplies,
   resolvedThreadRootIds,
-  rootCommentIds,
 } from "./thread-utils";
 
 function comment(id: string, createdAt: string, parentId: string | null): TimelineEntry {
@@ -79,8 +78,8 @@ function activity(id: string, createdAt: string): TimelineEntry {
   } as TimelineEntry;
 }
 
-describe("rootCommentIds", () => {
-  it("returns top-level comments only, skipping replies and activities", () => {
+describe("commentIds", () => {
+  it("returns comments and replies, skipping activities", () => {
     const entries = [
       activity("act-1", "2026-06-11T09:00:00Z"),
       comment("root-1", "2026-06-11T10:00:00Z", null),
@@ -88,7 +87,7 @@ describe("rootCommentIds", () => {
       comment("root-2", "2026-06-11T11:00:00Z", null),
     ];
 
-    expect(rootCommentIds(entries)).toEqual(["root-1", "root-2"]);
+    expect(commentIds(entries)).toEqual(["root-1", "reply-1", "root-2"]);
   });
 });
 
@@ -127,21 +126,5 @@ describe("resolvedThreadRootIds", () => {
     };
 
     expect(resolvedThreadRootIds([root, reply, nested])).toEqual(["root"]);
-  });
-});
-
-describe("collectThreadParticipants", () => {
-  it("includes nested member and agent authors once, preserving identity and first-seen order", () => {
-    const root = {
-      ...comment("root", "2026-06-11T09:00:00Z", null),
-      actor_name: "Alice",
-      actor_avatar_url: "https://example.com/alice.png",
-    };
-    const repeat = comment("repeat", "2026-06-11T10:00:00Z", "root");
-    const agent = { ...comment("agent", "2026-06-11T10:01:00Z", "repeat"), actor_type: "agent" };
-    const member = { ...comment("member", "2026-06-11T10:02:00Z", "agent"), actor_id: "user-2" };
-    const system = { ...comment("system", "2026-06-11T10:03:00Z", "root"), actor_type: "system" };
-    const replies = collectThreadReplies("root", bucketByParent([repeat, agent, member, system]));
-    expect(collectThreadParticipants(root, replies)).toEqual([root, agent, member]);
   });
 });

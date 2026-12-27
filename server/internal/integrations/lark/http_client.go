@@ -15,8 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 // Real Lark/飞书 Open Platform HTTP APIClient.
@@ -91,11 +89,6 @@ const (
 	// replay, while leaving it out would cost another wedged cache.
 	codeTenantTokenInvalid = 99991663
 	codeAppTokenInvalid    = 99991664
-
-	// codeNoAvailability means the bot cannot send a private message to the
-	// user because they are outside the bot's visible scope. Keep the
-	// group-level reply path visible so users still get guidance.
-	codeNoAvailability = 230013
 )
 
 // HTTPClientConfig configures the production Lark HTTP APIClient.
@@ -110,13 +103,13 @@ type HTTPClientConfig struct {
 	// stripped.
 	BaseURL string
 
-	// HTTPClient is the transport used for JSON API calls. Tests
+	// HTTPClient is the transport used for every outbound call. Tests
 	// substitute an *http.Client whose Transport routes to an
 	// httptest.Server. Empty defaults to a fresh http.Client with
 	// defaultRequestTimeout.
 	HTTPClient *http.Client
 
-	// ResourceHTTPClient is used for resource downloads and media uploads. It
+	// ResourceHTTPClient is used only for message resource downloads. It
 	// deliberately does not share HTTPClient's shorter timeout: image/video
 	// resource transfers are bounded by ResourceDownloadTimeout instead.
 	ResourceHTTPClient *http.Client
@@ -166,26 +159,11 @@ func (c HTTPClientConfig) withDefaults() HTTPClientConfig {
 // tenant_access_token across calls to the same app.
 func NewHTTPAPIClient(cfg HTTPClientConfig) APIClient {
 	cfg = cfg.withDefaults()
-	return &httpAPIClient{cfg: cfg, uploads: uploadClient(cfg.ResourceHTTPClient), tokens: make(map[string]*cachedToken)}
-}
-
-// uploadClient is base without HTTP/2. Feishu gives each HTTP/2 stream a
-// 64 KiB window, so from a server 200 ms away a 15 MB file would not get
-// through within the transfer timeout.
-func uploadClient(base *http.Client) *http.Client {
-	client := *base
-	if client.Transport == nil {
-		client.Transport = http.DefaultTransport
-	}
-	if tr, ok := client.Transport.(*http.Transport); ok {
-		client.Transport = httptransport.HTTP1Only(tr)
-	}
-	return &client
+	return &httpAPIClient{cfg: cfg, tokens: make(map[string]*cachedToken)}
 }
 
 type httpAPIClient struct {
-	cfg     HTTPClientConfig
-	uploads *http.Client // for Feishu and Lark themselves; see uploadClientFor
+	cfg HTTPClientConfig
 
 	mu sync.Mutex
 	// tokens caches tenant_access_token keyed by app_id only — NOT by
@@ -283,16 +261,6 @@ func (c *httpAPIClient) resolveBaseURL(creds InstallationCredentials) string {
 		return c.cfg.BaseURL
 	}
 	return creds.Region.OpenPlatformBaseURL()
-}
-
-// uploadClientFor keeps HTTP/2 available to a custom BaseURL: a reverse proxy
-// there sets its own stream window and may accept nothing but HTTP/2.
-func (c *httpAPIClient) uploadClientFor(baseURL string) *http.Client {
-	switch baseURL {
-	case defaultLarkBaseURL, larkInternationalOpenBaseURL:
-		return c.uploads
-	}
-	return c.cfg.ResourceHTTPClient
 }
 
 // invalidateToken drops the cached token for an app_id. Called when
@@ -442,37 +410,95 @@ func (c *httpAPIClient) SendTextMessage(ctx context.Context, p SendTextParams) (
 	return resp.Data.MessageID, nil
 }
 
-// Fence excess tables before resolving images on both the initial send and
-// each patch. References inside fences cannot display an image, so the patch
-// must still append those attachments outside the code block.
-func markdownCardContent(markdown, summary string, images []uploadedCardImage) (string, error) {
-	markdown = downgradeExcessMarkdownTables(markdown)
-	if len(images) == 0 {
-		return markdownCardJSON(markdownImageLinks(markdown), summary)
+// SendMarkdownToOpenID proactively posts a schema-2.0 markdown card to a
+// bound user (DEMO1-1104 completion notices). Same addressing as
+// SendTextToOpenID; the returned message id is what a quote-reply carries as
+// its parent_id.
+func (c *httpAPIClient) SendMarkdownToOpenID(ctx context.Context, p SendOpenIDMarkdownParams) (string, error) {
+	if p.OpenID == "" {
+		return "", errors.New("lark http client: missing open_id")
 	}
-	return markdownCardJSON(mixedMediaMarkdown(markdown, images), summary)
-}
-
-// markdownCardJSON encodes prepared card content. Only uploaded image keys
-// may appear as image destinations.
-func markdownCardJSON(markdown, summary string) (string, error) {
+	if p.Markdown == "" {
+		return "", errors.New("lark http client: missing markdown")
+	}
 	card := map[string]any{
 		"schema": "2.0",
-		"config": map[string]any{"update_multi": true},
-		"body": map[string]any{
-			"elements": []any{
-				map[string]any{"tag": "markdown", "content": markdown},
-			},
-		},
+		"body":   map[string]any{"elements": []any{map[string]any{"tag": "markdown", "content": p.Markdown}}},
 	}
-	if summary != "" {
-		card["config"].(map[string]any)["summary"] = map[string]any{"content": summary}
+	if p.Summary != "" {
+		card["config"] = map[string]any{"summary": map[string]any{"content": p.Summary}}
 	}
 	cardBytes, err := json.Marshal(card)
 	if err != nil {
-		return "", fmt.Errorf("lark http client: encode markdown card: %w", err)
+		return "", fmt.Errorf("lark http client: encode proactive card: %w", err)
 	}
-	return string(cardBytes), nil
+	q := url.Values{}
+	q.Set("receive_id_type", "open_id")
+	body := map[string]any{
+		"receive_id": string(p.OpenID),
+		"msg_type":   "interactive",
+		"content":    string(cardBytes),
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			MessageID string `json:"message_id"`
+		} `json:"data"`
+	}
+	if err := c.doAuthedJSON(ctx, p.InstallationID, http.MethodPost,
+		"/open-apis/im/v1/messages?"+q.Encode(), body, &resp); err != nil {
+		return "", fmt.Errorf("lark http client: send proactive card: %w", err)
+	}
+	if resp.Code != 0 || resp.Data.MessageID == "" {
+		if isTokenError(resp.Code) {
+			c.invalidateToken(p.InstallationID.AppID)
+		}
+		return "", &APIError{Op: "send proactive card", Code: resp.Code, Msg: resp.Msg}
+	}
+	return resp.Data.MessageID, nil
+}
+
+// SendTextToOpenID proactively posts a normal text bubble to a bound user.
+// Keeping this outside APIClient avoids widening the transport contract for
+// every existing adapter fake; the completion notifier discovers this narrow
+// optional capability with a type assertion.
+func (c *httpAPIClient) SendTextToOpenID(ctx context.Context, p SendOpenIDTextParams) (string, error) {
+	if p.OpenID == "" {
+		return "", errors.New("lark http client: missing open_id")
+	}
+	if p.Text == "" {
+		return "", errors.New("lark http client: missing text")
+	}
+	contentBytes, err := json.Marshal(map[string]string{"text": p.Text})
+	if err != nil {
+		return "", fmt.Errorf("lark http client: encode proactive text content: %w", err)
+	}
+	q := url.Values{}
+	q.Set("receive_id_type", "open_id")
+	body := map[string]any{
+		"receive_id": string(p.OpenID),
+		"msg_type":   "text",
+		"content":    string(contentBytes),
+	}
+	var resp struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			MessageID string `json:"message_id"`
+		} `json:"data"`
+	}
+	if err := c.doAuthedJSON(ctx, p.InstallationID, http.MethodPost,
+		"/open-apis/im/v1/messages?"+q.Encode(), body, &resp); err != nil {
+		return "", fmt.Errorf("lark http client: send proactive text: %w", err)
+	}
+	if resp.Code != 0 || resp.Data.MessageID == "" {
+		if isTokenError(resp.Code) {
+			c.invalidateToken(p.InstallationID.AppID)
+		}
+		return "", &APIError{Op: "send proactive text", Code: resp.Code, Msg: resp.Msg}
+	}
+	return resp.Data.MessageID, nil
 }
 
 // SendMarkdownCard posts the agent's reply as an interactive card
@@ -497,11 +523,24 @@ func (c *httpAPIClient) SendMarkdownCard(ctx context.Context, p SendMarkdownCard
 	if p.Markdown == "" {
 		return "", errors.New("lark http client: missing markdown body")
 	}
-	content, err := markdownCardContent(p.Markdown, p.Summary, nil)
-	if err != nil {
-		return "", err
+	card := map[string]any{
+		"schema": "2.0",
+		"body": map[string]any{
+			"elements": []any{
+				map[string]any{"tag": "markdown", "content": p.Markdown},
+			},
+		},
 	}
-	path, body := outboundMessageRequest(p.ChatID, "interactive", content, p.ReplyTarget)
+	if p.Summary != "" {
+		card["config"] = map[string]any{
+			"summary": map[string]any{"content": p.Summary},
+		}
+	}
+	cardBytes, err := json.Marshal(card)
+	if err != nil {
+		return "", fmt.Errorf("lark http client: encode markdown card: %w", err)
+	}
+	path, body := outboundMessageRequest(p.ChatID, "interactive", string(cardBytes), p.ReplyTarget)
 	var resp struct {
 		Code int    `json:"code"`
 		Msg  string `json:"msg"`
@@ -544,7 +583,7 @@ func (c *httpAPIClient) PatchInteractiveCard(ctx context.Context, p PatchCardPar
 		if isTokenError(resp.Code) {
 			c.invalidateToken(p.InstallationID.AppID)
 		}
-		return &APIError{Op: "patch interactive card", Code: resp.Code, Msg: resp.Msg}
+		return fmt.Errorf("lark http client: patch interactive card: code=%d msg=%q", resp.Code, resp.Msg)
 	}
 	return nil
 }
@@ -583,7 +622,7 @@ func (c *httpAPIClient) SendBindingPromptCard(ctx context.Context, p BindingProm
 		if isTokenError(resp.Code) {
 			c.invalidateToken(p.InstallationID.AppID)
 		}
-		return &APIError{Op: "send binding prompt", Code: resp.Code, Msg: resp.Msg}
+		return fmt.Errorf("lark http client: send binding prompt: code=%d msg=%q", resp.Code, resp.Msg)
 	}
 	return nil
 }
@@ -661,10 +700,7 @@ func (c *httpAPIClient) GetBotInfo(ctx context.Context, creds InstallationCreden
 // forward sentinel followed by the bundled child messages for a
 // `merge_forward`. We pass user_id_type=open_id so sender.id and
 // mentions[].id come back as open_ids, matching the identifiers the
-// rest of the package keys on. card_msg_content_type=user_card_content
-// returns an interactive card as the JSON its sender posted; without it a
-// schema-2.0 card (every Bot markdown reply) comes back with no readable
-// body, so a quote of the Bot's own reply lost its text and images.
+// rest of the package keys on.
 //
 // body.content is forwarded verbatim (the raw, JSON-encoded, msg_type-
 // specific string Lark double-encodes); the enricher's flattener owns
@@ -678,7 +714,6 @@ func (c *httpAPIClient) GetMessage(ctx context.Context, creds InstallationCreden
 	}
 	q := url.Values{}
 	q.Set("user_id_type", "open_id")
-	q.Set("card_msg_content_type", "user_card_content")
 	path := "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "?" + q.Encode()
 
 	var resp struct {
@@ -810,20 +845,13 @@ func (c *httpAPIClient) DownloadMessageResourceStream(ctx context.Context, creds
 	if p.FileKey == "" {
 		return DownloadedResourceStream{}, errors.New("lark http client: missing file_key")
 	}
-	var path string
-	if p.Type == larkFetchTypeBotImage {
-		// Card images are not message resources (234043); the image
-		// endpoint serves them, but only for keys this app uploaded.
-		path = "/open-apis/im/v1/images/" + url.PathEscape(p.FileKey)
-	} else {
-		q := url.Values{}
-		if p.Type != "" {
-			q.Set("type", p.Type)
-		}
-		path = "/open-apis/im/v1/messages/" + url.PathEscape(p.MessageID) + "/resources/" + url.PathEscape(p.FileKey)
-		if encoded := q.Encode(); encoded != "" {
-			path += "?" + encoded
-		}
+	q := url.Values{}
+	if p.Type != "" {
+		q.Set("type", p.Type)
+	}
+	path := "/open-apis/im/v1/messages/" + url.PathEscape(p.MessageID) + "/resources/" + url.PathEscape(p.FileKey)
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
 	}
 
 	// Same refresh-and-retry contract as doAuthedJSON: Lark rejects a bad
@@ -1058,81 +1086,6 @@ func (c *httpAPIClient) DeleteMessageReaction(ctx context.Context, p DeleteReact
 		return fmt.Errorf("lark http client: delete message reaction: code=%d msg=%q", resp.Code, resp.Msg)
 	}
 	return nil
-}
-
-// larkListReactionsMaxPageSize is Lark's page-size cap for the message
-// reaction list endpoint.
-const larkListReactionsMaxPageSize = 50
-
-// larkListReactionsMaxPages bounds the pagination loop. A Typing badge is a
-// handful of reactions at most; the bound only exists so a misbehaving
-// has_more cannot turn the sweep into an unbounded poll loop on the
-// synchronous bus-delivery path.
-const larkListReactionsMaxPages = 10
-
-// ListMessageReactions lists the reactions on a message via
-// GET /open-apis/im/v1/messages/{message_id}/reactions, optionally filtered
-// server-side by emoji type (Lark's reaction_type query parameter). All pages
-// are followed (bounded by larkListReactionsMaxPages) so the caller sees every
-// reaction, not just the first window.
-func (c *httpAPIClient) ListMessageReactions(ctx context.Context, p ListMessageReactionsParams) ([]MessageReaction, error) {
-	if p.MessageID == "" {
-		return nil, errors.New("lark http client: missing message_id")
-	}
-	base := "/open-apis/im/v1/messages/" + url.PathEscape(p.MessageID) + "/reactions"
-
-	var out []MessageReaction
-	pageToken := ""
-	for page := 0; page < larkListReactionsMaxPages; page++ {
-		q := url.Values{}
-		q.Set("page_size", strconv.Itoa(larkListReactionsMaxPageSize))
-		if p.EmojiType != "" {
-			q.Set("reaction_type", p.EmojiType)
-		}
-		if pageToken != "" {
-			q.Set("page_token", pageToken)
-		}
-		var resp struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
-			Data struct {
-				Items []struct {
-					ReactionID string `json:"reaction_id"`
-					Operator   struct {
-						OperatorType string `json:"operator_type"`
-						OperatorID   string `json:"operator_id"`
-					} `json:"operator"`
-					ReactionType struct {
-						EmojiType string `json:"emoji_type"`
-					} `json:"reaction_type"`
-				} `json:"items"`
-				HasMore   bool   `json:"has_more"`
-				PageToken string `json:"page_token"`
-			} `json:"data"`
-		}
-		if err := c.doAuthedJSON(ctx, p.InstallationID, http.MethodGet, base+"?"+q.Encode(), nil, &resp); err != nil {
-			return nil, fmt.Errorf("lark http client: list message reactions: %w", err)
-		}
-		if resp.Code != 0 {
-			if isTokenError(resp.Code) {
-				c.invalidateToken(p.InstallationID.AppID)
-			}
-			return nil, fmt.Errorf("lark http client: list message reactions: code=%d msg=%q", resp.Code, resp.Msg)
-		}
-		for _, it := range resp.Data.Items {
-			out = append(out, MessageReaction{
-				ReactionID:   it.ReactionID,
-				OperatorType: it.Operator.OperatorType,
-				OperatorID:   it.Operator.OperatorID,
-				EmojiType:    it.ReactionType.EmojiType,
-			})
-		}
-		if !resp.Data.HasMore || resp.Data.PageToken == "" {
-			return out, nil
-		}
-		pageToken = resp.Data.PageToken
-	}
-	return out, nil
 }
 
 // BatchGetUsers resolves user open_ids to display names via

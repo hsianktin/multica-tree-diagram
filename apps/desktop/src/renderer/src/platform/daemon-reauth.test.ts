@@ -16,20 +16,6 @@ vi.mock("sonner", () => ({
 }));
 
 import { reauthenticateDaemon } from "./daemon-reauth";
-import type { DaemonTranslator } from "../components/daemon-i18n";
-
-const translations = {
-  desktop: {
-    daemon: {
-      reconnect_failed: "无法重新连接守护进程",
-      try_again_moment: "请稍后重试。",
-      try_again: "请重试。",
-    },
-  },
-};
-
-const t = ((selector: (resources: typeof translations) => string) =>
-  selector(translations)) as DaemonTranslator;
 
 const daemonAPI = {
   reauthenticate: vi.fn(),
@@ -47,7 +33,7 @@ describe("reauthenticateDaemon", () => {
     localStorage.setItem("multica_token", "jwt-abc");
     daemonAPI.reauthenticate.mockResolvedValue({ ok: true });
 
-    await reauthenticateDaemon(t);
+    await reauthenticateDaemon();
 
     expect(daemonAPI.reauthenticate).toHaveBeenCalledWith("jwt-abc", "user-1");
     expect(logout).not.toHaveBeenCalled();
@@ -61,7 +47,7 @@ describe("reauthenticateDaemon", () => {
       reason: "session_invalid",
     });
 
-    await reauthenticateDaemon(t);
+    await reauthenticateDaemon();
 
     expect(logout).toHaveBeenCalledOnce();
     expect(toastError).not.toHaveBeenCalled();
@@ -77,28 +63,24 @@ describe("reauthenticateDaemon", () => {
       message: "mint PAT failed: 503 Service Unavailable",
     });
 
-    await reauthenticateDaemon(t);
+    await reauthenticateDaemon();
 
     expect(logout).not.toHaveBeenCalled();
-    expect(toastError).toHaveBeenCalledWith("无法重新连接守护进程", {
-      description: "mint PAT failed: 503 Service Unavailable",
-    });
+    expect(toastError).toHaveBeenCalledOnce();
   });
 
   it("does NOT log out when the IPC call itself throws unexpectedly", async () => {
     localStorage.setItem("multica_token", "jwt-abc");
     daemonAPI.reauthenticate.mockRejectedValue(new Error("ipc boom"));
 
-    await reauthenticateDaemon(t);
+    await reauthenticateDaemon();
 
     expect(logout).not.toHaveBeenCalled();
-    expect(toastError).toHaveBeenCalledWith("无法重新连接守护进程", {
-      description: "ipc boom",
-    });
+    expect(toastError).toHaveBeenCalledOnce();
   });
 
   it("routes to login when there is no session token", async () => {
-    await reauthenticateDaemon(t);
+    await reauthenticateDaemon();
 
     expect(logout).toHaveBeenCalledOnce();
     expect(daemonAPI.reauthenticate).not.toHaveBeenCalled();
@@ -108,7 +90,7 @@ describe("reauthenticateDaemon", () => {
     localStorage.setItem("multica_token", "jwt-abc");
     mockGetState.mockReturnValue({ user: null, logout });
 
-    await reauthenticateDaemon(t);
+    await reauthenticateDaemon();
 
     expect(logout).toHaveBeenCalledOnce();
     expect(daemonAPI.reauthenticate).not.toHaveBeenCalled();

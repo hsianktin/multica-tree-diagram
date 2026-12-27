@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { useReducedMotion } from "@multica/core/appearance";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -15,7 +14,7 @@ import {
   Search,
   SkipForward,
   XCircle,
-} from "@multica/ui/icons";
+} from "lucide-react";
 import type {
   RuntimeLocalSkillImportConflict,
   RuntimeLocalSkillSummary,
@@ -66,7 +65,9 @@ import {
 } from "../../runtimes/components/runtime-machines";
 import { isNameConflictError } from "../lib/utils";
 
+// ---------------------------------------------------------------------------
 // Types
+// ---------------------------------------------------------------------------
 
 type BulkImportResult = {
   key: string;
@@ -101,7 +102,9 @@ const INITIAL_BULK_STATE: BulkImportState = {
   results: [],
 };
 
+// ---------------------------------------------------------------------------
 // Helpers
+// ---------------------------------------------------------------------------
 
 /**
  * Max concurrent imports. Higher = faster but more daemon/network pressure.
@@ -120,19 +123,21 @@ function defaultRenameName(name: string): string {
 function ResultIcon({ status }: { status: BulkImportResult["status"] }) {
   switch (status) {
     case "created":
-      return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />;
+      return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-green-600" />;
     case "updated":
-      return <RefreshCw className="h-3.5 w-3.5 shrink-0 text-info" />;
+      return <RefreshCw className="h-3.5 w-3.5 shrink-0 text-blue-600" />;
     case "conflict":
-      return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />;
+      return <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />;
     case "skipped":
-      return <SkipForward className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
+      return <SkipForward className="h-3.5 w-3.5 shrink-0 text-yellow-600" />;
     case "failed":
       return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" />;
   }
 }
 
+// ---------------------------------------------------------------------------
 // Skill row with checkbox
+// ---------------------------------------------------------------------------
 
 function SkillItem({
   skill,
@@ -243,7 +248,9 @@ function SkillItem({
   );
 }
 
+// ---------------------------------------------------------------------------
 // Summary view (shown after bulk import completes)
+// ---------------------------------------------------------------------------
 
 function BulkImportSummary({ results }: { results: BulkImportResult[] }) {
   const { t } = useT("skills");
@@ -257,40 +264,40 @@ function BulkImportSummary({ results }: { results: BulkImportResult[] }) {
     <div className="space-y-4 py-2">
       {/* Summary counts */}
       <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-5">
-        <div className="rounded-md bg-success/10 px-3 py-2">
-          <div className="text-title font-semibold text-success">
+        <div className="rounded-md bg-green-50 px-3 py-2 dark:bg-green-950/30">
+          <div className="text-title font-semibold text-green-700 dark:text-green-400">
             {created.length}
           </div>
           <div className="text-caption text-muted-foreground">
             {t(($) => $.runtime_import.bulk_summary_created)}
           </div>
         </div>
-        <div className="rounded-md bg-info/10 px-3 py-2">
-          <div className="text-title font-semibold text-info">
+        <div className="rounded-md bg-blue-50 px-3 py-2 dark:bg-blue-950/30">
+          <div className="text-title font-semibold text-blue-700 dark:text-blue-400">
             {updated.length}
           </div>
           <div className="text-caption text-muted-foreground">
             {t(($) => $.runtime_import.bulk_summary_updated)}
           </div>
         </div>
-        <div className="rounded-md bg-warning/10 px-3 py-2">
-          <div className="text-title font-semibold text-warning">
+        <div className="rounded-md bg-amber-50 px-3 py-2 dark:bg-amber-950/30">
+          <div className="text-title font-semibold text-amber-700 dark:text-amber-400">
             {conflicts.length}
           </div>
           <div className="text-caption text-muted-foreground">
             {t(($) => $.runtime_import.bulk_summary_conflicts)}
           </div>
         </div>
-        <div className="rounded-md bg-muted px-3 py-2">
-          <div className="text-title font-semibold text-muted-foreground">
+        <div className="rounded-md bg-yellow-50 px-3 py-2 dark:bg-yellow-950/30">
+          <div className="text-title font-semibold text-yellow-700 dark:text-yellow-400">
             {skipped.length}
           </div>
           <div className="text-caption text-muted-foreground">
             {t(($) => $.runtime_import.bulk_summary_skipped)}
           </div>
         </div>
-        <div className="rounded-md bg-destructive/10 px-3 py-2">
-          <div className="text-title font-semibold text-destructive">
+        <div className="rounded-md bg-red-50 px-3 py-2 dark:bg-red-950/30">
+          <div className="text-title font-semibold text-red-700 dark:text-red-400">
             {failed.length}
           </div>
           <div className="text-caption text-muted-foreground">
@@ -304,7 +311,7 @@ function BulkImportSummary({ results }: { results: BulkImportResult[] }) {
         {results.map((r) => (
           <div
             key={r.key}
-            className="flex items-center gap-2 rounded-xs px-2 py-1.5 text-caption"
+            className="flex items-center gap-2 rounded px-2 py-1.5 text-caption"
           >
             <ResultIcon status={r.status} />
             <span className="min-w-0 flex-1 truncate">{r.name}</span>
@@ -343,9 +350,9 @@ function ConflictResolutionPanel({
 
   return (
     <div className="space-y-4 py-2">
-      <div className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-body text-foreground">
+      <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-100">
         <div className="flex items-start gap-2">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0">
             <p className="font-medium">
               {single
@@ -395,7 +402,7 @@ function ConflictResolutionPanel({
           return (
             <div key={r.key} className="rounded-lg border bg-card p-3">
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-body font-medium">{r.name}</div>
                   {r.error && (
@@ -492,7 +499,9 @@ function ConflictResolutionPanel({
   );
 }
 
+// ---------------------------------------------------------------------------
 // Panel
+// ---------------------------------------------------------------------------
 
 export function RuntimeLocalSkillImportPanel({
   onImported,
@@ -505,7 +514,7 @@ export function RuntimeLocalSkillImportPanel({
   const wsId = useWorkspaceId();
   const qc = useQueryClient();
   const userId = useAuthStore((s) => s.user?.id ?? null);
-  const shouldReduceMotion = useReducedMotion();
+  const shouldReduceMotion = useReducedMotion() ?? false;
 
   const { data: runtimes = [] } = useQuery(runtimeListOptions(wsId));
   const localRuntimes = useMemo(
@@ -930,7 +939,7 @@ export function RuntimeLocalSkillImportPanel({
       return (
         <div className="space-y-4 py-4">
           <div className="text-center">
-            <Loader2 className="mx-auto h-6 w-6 animate-spin motion-reduce:animate-none text-primary" />
+            <Loader2 className="mx-auto h-6 w-6 animate-spin text-primary" />
             <p className="mt-3 text-body font-medium">
               {t(($) => $.runtime_import.bulk_progress, {
                 completed: bulkState.completed,
@@ -944,7 +953,7 @@ export function RuntimeLocalSkillImportPanel({
             {bulkState.results.map((r) => (
               <div
                 key={r.key}
-                className="flex items-center gap-2 rounded-xs px-2 py-1 text-caption"
+                className="flex items-center gap-2 rounded px-2 py-1 text-caption"
               >
                 <ResultIcon status={r.status} />
                 <span className="truncate">{r.name}</span>
@@ -1066,6 +1075,9 @@ export function RuntimeLocalSkillImportPanel({
           <p className="text-body text-muted-foreground">
             {t(($) => $.runtime_import.no_skills_title)}
           </p>
+          <p className="mt-1 text-caption text-muted-foreground">
+            {t(($) => $.runtime_import.no_skills_hint)}
+          </p>
         </div>
       );
     }
@@ -1083,6 +1095,9 @@ export function RuntimeLocalSkillImportPanel({
 
         {filteredRuntimeSkills.length === 0 ? (
           <div className="rounded-lg border border-dashed px-4 py-8 text-center">
+            <p className="text-body text-muted-foreground">
+              {t(($) => $.runtime_import.no_search_results_title)}
+            </p>
             <p className="mt-1 text-caption text-muted-foreground">
               {t(($) => $.runtime_import.no_search_results_hint, {
                 query: skillSearchQuery.trim(),
@@ -1093,11 +1108,14 @@ export function RuntimeLocalSkillImportPanel({
           <>
             {/* Select all header */}
             <label className="flex cursor-pointer items-center gap-2 px-1 py-1">
-              <Checkbox
+              <input
+                type="checkbox"
                 checked={allSelected}
-                indeterminate={someSelected && !allSelected}
-                onCheckedChange={toggleAll}
-                className="cursor-pointer"
+                ref={(el) => {
+                  if (el) el.indeterminate = someSelected;
+                }}
+                onChange={toggleAll}
+                className="cursor-pointer accent-primary"
               />
               <span className="text-caption text-muted-foreground">
                 {t(($) => $.runtime_import.select_all, {

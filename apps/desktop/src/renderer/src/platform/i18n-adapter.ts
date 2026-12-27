@@ -21,7 +21,6 @@ export function createDesktopLocaleAdapter(systemLocale: string): LocaleAdapter 
       return systemLocale ? [systemLocale] : [];
     },
     persist(locale: SupportedLocale) {
-      window.desktopAPI?.setLocale?.(locale);
       try {
         window.localStorage.setItem(STORAGE_KEY, locale);
       } catch {

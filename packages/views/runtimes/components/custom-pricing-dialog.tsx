@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Trash2 } from "@multica/ui/icons";
+import { Trash2 } from "lucide-react";
 import { Button } from "@multica/ui/components/ui/button";
-import { IconButton } from "@multica/ui/components/common/icon-button";
 import {
   Dialog,
   DialogContent,
@@ -147,15 +146,16 @@ export function CustomPricingDialog({ open, onOpenChange, unmappedModels }: Prop
                   <div className="flex items-center justify-between gap-2">
                     <code className="truncate font-mono text-caption">{key}</code>
                     {hasOverride && (
-                      <IconButton
+                      <Button
                         type="button"
                         variant="ghost"
                         size="icon-xs"
                         onClick={() => removeCustomPricing(key)}
-                        label={t(($) => $.usage.custom_pricing.remove_aria)}
+                        aria-label={t(($) => $.usage.custom_pricing.remove_aria)}
+                        title={t(($) => $.usage.custom_pricing.remove_aria)}
                       >
                         <Trash2 />
-                      </IconButton>
+                      </Button>
                     )}
                   </div>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

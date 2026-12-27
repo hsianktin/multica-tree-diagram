@@ -1,189 +1,191 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Bot, History, MessageSquare, Plus } from "@multica/ui/icons";
+import { useEffect, useRef, useState } from "react";
+import { useDefaultLayout } from "react-resizable-panels";
+import { ArrowLeft, MessageSquare } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@multica/ui/components/ui/button";
-import { IconButton } from "@multica/ui/components/common/icon-button";
+import {
+  ResizablePanelGroup,
+  ResizablePanel,
+  ResizableHandle,
+} from "@multica/ui/components/ui/resizable";
 import { useIsCompact } from "@multica/ui/hooks/use-mobile";
-import { cn } from "@multica/ui/lib/utils";
-import { useReducedMotion } from "@multica/core/appearance";
-import { useRequiredWorkspaceSlug, useWorkspacePaths } from "@multica/core/paths";
-import { getCurrentSlug } from "@multica/core/platform";
+import { useWorkspacePaths, useWorkspaceSlug } from "@multica/core/paths";
 import { useChatStore } from "@multica/core/chat";
+import { chatQuickActionsPendingOptions } from "@multica/core/chat/queries";
+import { useRegenerateChatQuickActions } from "@multica/core/chat/mutations";
+import { useQuickActionsPendingTimeout } from "@multica/core/chat/use-quick-actions-pending-timeout";
+import { useQuickActionsFailureToast } from "./components/use-quick-actions-failure-toast";
+import { useQuery } from "@tanstack/react-query";
 import type { Agent, ChatSession } from "@multica/core/types";
-import { ActorAvatar } from "../common/actor-avatar";
-import { CollectionPageState } from "../layout/collection-page";
-import { CollapsedNavTrigger, PageHeader } from "../layout/page-header";
-import { PanelHeader } from "../layout/panel-nav";
-import { useAppShell, useListColumnCollapsed } from "../layout/app-shell-context";
-import { ListColumn } from "../layout/list-column";
-import { WindowTitleBarProvider, useWindowTitleBar } from "../platform/window-title-bar";
+import { PageHeader } from "../layout/page-header";
 import { useNavigation } from "../navigation";
 import { useT } from "../i18n";
-import type { ChatMessageEnterTransition } from "./components/chat-message-list";
-import { ChatConversationBody } from "./components/chat-conversation-body";
-import { V1ChatFollowupStrip } from "./components/chat-automation-button";
-import { ChatWakeupStrip } from "./components/chat-wakeups";
+import { ChatMessageList, ChatMessageSkeleton } from "./components/chat-message-list";
+import { FileDockLayout, useFileDock } from "../projects/components/file-dock";
+import { ChatInput } from "./components/chat-input";
+import { ChatQueue } from "./components/chat-queue";
 import { ChatThreadList } from "./components/chat-thread-list";
 import { ChatSessionHeader } from "./components/chat-session-header";
 import { EmptyState } from "./components/chat-empty-state";
 import { NewChatButton } from "./components/new-chat-button";
 import { useChatController } from "./components/use-chat-controller";
-import { useChatContextItems } from "./components/use-chat-context-items";
-import { useChatSessionPrefetch } from "./components/use-chat-session-prefetch";
-import { useRegisterCommandBarContext } from "../search/register-context";
-import { CollapsibleSlot } from "./components/collapsible-slot";
-import { IssuePeekHost } from "../issues/components/issue-peek";
-import { ChatPeekScope } from "./components/chat-peek-scope";
+import { OfflineBanner } from "./components/offline-banner";
+import { NoAgentBanner } from "./components/no-agent-banner";
+import { ArchivedAgentBanner } from "./components/archived-agent-banner";
+import { AgentAccessRevokedBanner } from "./components/agent-access-revoked-banner";
+import { RuntimeRequiredBanner } from "./components/runtime-required-banner";
 
 /**
  * Chat tab — the first-class two-pane surface (thread list on the left,
- * conversation on the right), mirroring the Inbox page layout. Shares
- * workspace chat navigation with the floating overlay via `useChatController`
- * and shares the single-conversation engine & stage via `ChatConversationBody`.
+ * conversation on the right), mirroring the Inbox page layout. Shares all
+ * conversation logic with the floating FAB via `useChatController`; the
+ * left rail reuses `ChatThreadList`.
  *
  * Selection is URL-addressable via `?session=<id>` so a thread can be
- * deep-linked, opened from a notification, and survive refresh. `?agent=<id>`
- * is the complementary one-shot deep link for a NEW chat.
+ * deep-linked, opened from a notification, and survive refresh. The chat
+ * store's `activeSessionId` stays the source of truth (both surfaces read
+ * it); the URL is kept in sync in both directions. `?agent=<id>` is the
+ * complementary one-shot deep link for a NEW chat: it starts a fresh compose
+ * bound to that agent and is then stripped from the URL.
+ *
+ * Starting a chat is where the agent is chosen: the header ⊕ opens an agent
+ * picker (see NewChatButton), so the compose box no longer needs its own
+ * agent selector. Unlike the FAB, this page passes no `contextItems` to
+ * `ChatInput`, so its `@` mentions fall back to manual search (issue-comment
+ * style).
  */
 export function ChatPage() {
+  const slug = useWorkspaceSlug();
+  const hydratedSlug = useChatStore((s) => s.hydratedWorkspaceSlug);
+  // Route identity can change a render before the deferred store rehydration.
+  // The previous workspace's selection must never be applied to the new URL.
+  if (slug !== hydratedSlug) return null;
+  return <ChatPageContent key={slug} />;
+}
+
+function ChatPageContent() {
   const { t } = useT("chat");
-  const { t: tIssues } = useT("issues");
-  const { pathname, searchParams, push, replace } = useNavigation();
-  const workspaceSlug = useRequiredWorkspaceSlug();
+  const { searchParams, replace } = useNavigation();
   const wsPaths = useWorkspacePaths();
-  // App Router can retain this page after navigation. Once the URL belongs
-  // to another route, this instance must stop reconciling shared chat state.
-  // Also check the live workspace mirror in each effect: the incoming layout
-  // can rehydrate the store before this page observes the destination URL.
-  const isCurrentChatRoute = pathname === wsPaths.chat();
   const isCompact = useIsCompact();
 
-  const isSurfaceActive = isCurrentChatRoute && getCurrentSlug() === workspaceSlug;
-  const c = useChatController({
-    isActive: isSurfaceActive,
-  });
-  const prefetchSession = useChatSessionPrefetch({
-    wsId: c.wsId,
-    sessions: c.sessions,
-    activeSessionId: c.activeSessionId,
-    isActive: isSurfaceActive,
-  });
-  const contextItems = useChatContextItems(c.wsId, isSurfaceActive);
-  const reduceMotion = useReducedMotion();
+  const c = useChatController({ isActive: true });
+  const { data: quickActionsPending = null } = useQuery(
+    chatQuickActionsPendingOptions(c.activeSessionId ?? ""),
+  );
+  // Drop a stuck pending marker (dead daemon / failed supplement) so the pill
+  // spinner stops and a later refresh starts clean (MUL-5149).
+  useQuickActionsPendingTimeout(c.activeSessionId ?? null, quickActionsPending);
+  // Toast when an accepted refresh later fails in the daemon (async half).
+  useQuickActionsFailureToast(c.activeSessionId ?? null);
+  const regenerateQuickActions = useRegenerateChatQuickActions();
   const urlSession = searchParams.get("session") || null;
   const urlAgent = searchParams.get("agent") || null;
-  const urlNew = searchParams.get("new") === "1";
 
   // "Composing a brand-new chat" — the user hit ⊕ but hasn't sent yet, so no
   // session exists. At compact widths this decides list-vs-conversation; on desktop the
   // conversation pane is always mounted so it only needs to reset itself once a
   // real session takes over.
-  const [composingNew, setComposingNew] = useState(false);
+  const [composingNew, setComposingNew] = useState(() => {
+    const live = useChatStore.getState();
+    return !urlSession && !urlAgent && !live.activeSessionId && live.isOpen === true;
+  });
   useEffect(() => {
+    // Read the LIVE store value for the same reason as the session sync
+    // effects below: under StrictMode's double-invoke this effect replays
+    // with the render-captured snapshot, and a stale non-null session (a
+    // persisted chat the URL→store effect already cleared) would revert the
+    // composingNew=true that the later `?agent=` intent effect just set.
     if (useChatStore.getState().activeSessionId) setComposingNew(false);
   }, [c.activeSessionId]);
 
-  const v1Enabled = useAppShell()?.v1Enabled ?? false;
-  // Multica 1.0 opens Chat from many places (sidebar, shortcuts, command bar,
-  // desktop menu). They all link to the bare page, which returns to the chat
-  // this window had open last.
-  const resumesLastChat = v1Enabled && !urlSession && !urlAgent && !urlNew;
+  // Two-way sync between the URL (`?session=`) and the chat store's
+  // activeSessionId. Both effects read the LIVE store value via
+  // `useChatStore.getState()` rather than the render-captured `c.activeSessionId`.
+  // That is what keeps them from fighting on mount: a naive mirror effect fires
+  // with the stale (null) snapshot and "corrects" the URL by stripping the
+  // session before the URL→store effect has applied — breaking deep links and
+  // making selection / new-chat feel unresponsive. Reading getState() sees the
+  // value the sibling effect just wrote, so the reconciliation converges in one
+  // pass and is idempotent under StrictMode's double-invoke.
 
-  // URL → store: deep link, refresh, notification click, back/forward.
+  // A bare URL on entry keeps the workspace's current selection. Once the
+  // page owns the route, a change to a bare URL means explicit list navigation.
+  const base = wsPaths.chat();
+  const previousRoute = useRef<{ base: string; session: string | null; agent: string | null } | null>(null);
   useEffect(() => {
-    if (!isCurrentChatRoute || getCurrentSlug() !== workspaceSlug) return;
-    if (resumesLastChat) return;
+    const previous = previousRoute.current;
+    if (previous?.base === base && previous.session === urlSession && previous.agent === urlAgent) return;
+    const entering = previous?.base !== base;
+    previousRoute.current = { base, session: urlSession, agent: urlAgent };
+    if (entering && !urlSession && !urlAgent) {
+      const live = useChatStore.getState();
+      setComposingNew(!live.activeSessionId && live.isOpen === true);
+      return;
+    }
     if (urlSession !== useChatStore.getState().activeSessionId) {
       c.setActiveSession(urlSession);
+      if (!urlSession && !urlAgent) setComposingNew(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reconcile URL/route changes, not store updates
-  }, [isCurrentChatRoute, workspaceSlug, urlSession]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- react to route changes only
+  }, [base, urlSession, urlAgent]);
 
-  // store → URL: thread selection, "new chat", sessions created by sending, and
-  // the last chat when a bare link resumes it.
+  // Store → URL: selection, new chat, and sessions created by sending.
   useEffect(() => {
-    if (!isCurrentChatRoute || getCurrentSlug() !== workspaceSlug) return;
     const live = useChatStore.getState().activeSessionId;
     const current = searchParams.get("session") || null;
     if (live !== current) {
-      const base = wsPaths.chat();
-      replace(live ? `${base}?session=${live}` : base);
+      replace(live ? `${base}?session=${encodeURIComponent(live)}` : base);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- searchParams is a fresh object per render; urlSession tracks what matters
-  }, [isCurrentChatRoute, workspaceSlug, c.activeSessionId, urlSession]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- react to store/workspace only
+  }, [base, c.activeSessionId]);
 
-  const listCollapsed = useListColumnCollapsed();
-  // Under Multica 1.0 the shell's toggle folds the outer sidebar, so the thread
-  // list has a toggle of its own.
-  const [v1HistoryOpen, setV1HistoryOpen] = useState(true);
-  const effectiveListCollapsed = v1Enabled ? !v1HistoryOpen : listCollapsed;
-  const outerTitleBar = useWindowTitleBar();
-  const detailTitleBar = useMemo(
-    () => (outerTitleBar ? { leadingInset: null } : null),
-    [outerTitleBar],
-  );
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: "multica_chat_layout",
+  });
 
+  // `?agent=` intent bookkeeping. The ref holds the param value already
+  // consumed (or superseded) so the effect below fires at most once per deep
+  // link — it also bridges the async window between replace() and the
+  // searchParams actually dropping the param. Any explicit user action must
+  // supersede a still-pending intent: agent/member queries can resolve late,
+  // and a deferred intent firing after the user picked a thread (or started
+  // another chat) would clobber that choice.
   const consumedAgentIntent = useRef<string | null>(null);
   const supersedeAgentIntent = () => {
     if (urlAgent) consumedAgentIntent.current = urlAgent;
   };
 
-  const [sessionTransition, setSessionTransition] = useState<{
-    sessionId: string | null;
-    direction: ChatMessageEnterTransition;
-  } | null>(null);
-  const [prevActiveSessionId, setPrevActiveSessionId] = useState<string | null>(
-    c.activeSessionId,
-  );
-  if (c.activeSessionId !== prevActiveSessionId) {
-    setPrevActiveSessionId(c.activeSessionId);
-    if (
-      prevActiveSessionId !== null &&
-      c.activeSessionId !== null &&
-      sessionTransition?.sessionId !== c.activeSessionId
-    ) {
-      setSessionTransition({ sessionId: c.activeSessionId, direction: "fade" });
-    }
-  }
-  const activeTransition: ChatMessageEnterTransition | null =
-    sessionTransition?.sessionId === c.activeSessionId
-      ? sessionTransition.direction
-      : null;
-
   const handleSelect = (session: ChatSession) => {
     supersedeAgentIntent();
-    if (session.id !== c.activeSessionId) {
-      setSessionTransition({ sessionId: session.id, direction: "fade" });
-    }
     c.handleSelectSession(session);
     setComposingNew(false);
   };
 
+  // Single archive path for both entry points (thread-list row + conversation
+  // header). When the archived chat is the one in view, move the pane off it:
+  // on desktop advance to the next chat (Inbox-style); when compact drop back to
+  // the list, which reads more naturally than being thrown into an unrelated
+  // conversation full-screen. Archiving any other chat leaves the view put.
   const handleArchive = (session: ChatSession) => {
     supersedeAgentIntent();
     if (session.id === c.activeSessionId) {
       if (isCompact) {
-        setSessionTransition(null);
         c.setActiveSession(null);
         setComposingNew(false);
       } else {
-        const result = c.advanceSelectionAfterArchive(session);
-        if (result?.moved) {
-          setSessionTransition({
-            sessionId: result.targetSessionId,
-            direction: result.direction ?? "fade",
-          });
-        }
+        c.advanceSelectionAfterArchive(session);
       }
     }
     c.archiveSession(session.id);
   };
 
   const startNewChat = (agent: Agent | null) => {
+    // A manual ⊕ pick outranks a pending deep link; when called FROM the
+    // intent effect the ref is already set to this param, so this is a no-op.
     supersedeAgentIntent();
-    setSessionTransition(null);
     if (agent) c.handleStartNewChat(agent);
     else c.handleNewChat();
     setComposingNew(true);
@@ -192,43 +194,24 @@ export function ChatPage() {
   const changeProjectContext = (projectId: string | null) => {
     if (projectId === c.activeProjectId) return;
     c.handleProjectChange(projectId);
+    // Removing a project stays in the current conversation. Choosing a
+    // project for an existing conversation starts a clean session, and a
+    // compact layout must stay in the compose pane after activeSessionId is
+    // cleared.
     if (!c.currentSession || projectId !== null) setComposingNew(true);
   };
 
-  const commandBarHandlersRef = useRef({ handleArchive, changeProjectContext });
+  // URL → new chat: `?agent=<id>` is the deep link used by "DM" entry points
+  // (e.g. the agent detail page) to land on a fresh compose bound to that
+  // agent. The permission-filtered agent list loads async, so the intent is
+  // consumed on the render where the agent resolves, then the param is
+  // stripped so refresh / the session sync above don't replay it. The ref
+  // resets once the param is gone so a later identical deep link fires again.
+  // A settled miss (access revoked, agent archived, bad id) is a denial: it
+  // explains itself with a toast and consumes the intent so a later refetch
+  // that surfaces the agent cannot start a chat without a fresh click. While
+  // the queries are still loading the intent simply stays pending.
   useEffect(() => {
-    commandBarHandlersRef.current = { handleArchive, changeProjectContext };
-  });
-  const commandBarSession = c.currentSession ?? null;
-  useRegisterCommandBarContext(
-    useMemo(
-      () =>
-        commandBarSession
-          ? {
-              kind: "chat",
-              session: commandBarSession,
-              archive: (session: ChatSession) => commandBarHandlersRef.current.handleArchive(session),
-              changeProject: (projectId: string | null) =>
-                commandBarHandlersRef.current.changeProjectContext(projectId),
-            }
-          : null,
-      [commandBarSession],
-    ),
-  );
-
-  // URL → new chat: `?new=1` one-shot deep link (used by shortcuts, command
-  // palette, and desktop menus under Multica 1.0 to land straight in the composer).
-  useEffect(() => {
-    if (!isCurrentChatRoute || getCurrentSlug() !== workspaceSlug) return;
-    if (!urlNew) return;
-    startNewChat(null);
-    replace(wsPaths.chat());
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- consume the one-shot ?new=1 intent once per URL change
-  }, [isCurrentChatRoute, workspaceSlug, urlNew]);
-
-  // URL → new chat: `?agent=<id>` one-shot deep link.
-  useEffect(() => {
-    if (!isCurrentChatRoute || getCurrentSlug() !== workspaceSlug) return;
     if (!urlAgent) {
       consumedAgentIntent.current = null;
       return;
@@ -247,7 +230,7 @@ export function ChatPage() {
       replace(wsPaths.chat());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- consume when the URL param or the resolving agent list changes
-  }, [isCurrentChatRoute, workspaceSlug, urlAgent, c.availableAgents, c.agentsSettled]);
+  }, [urlAgent, c.availableAgents, c.agentsSettled]);
 
   const newChatButton = (
     <NewChatButton
@@ -258,263 +241,210 @@ export function ChatPage() {
     />
   );
 
+  const hasTarget = !!c.activeSessionId || composingNew;
+  const fileDock = useFileDock(c.wsId, c.user && c.currentSession && c.currentSession.id === c.activeSessionId && c.activeSessionId === urlSession ? { kind: "chat", id: c.currentSession.id } : null, c.currentSession?.project_id);
+
   const listHeader = (
-    <PanelHeader as="h1" title={t(($) => $.page.title)} leading={<CollapsedNavTrigger />}>
+    <PageHeader>
+      <h1 className="flex-1 text-body font-semibold">{t(($) => $.page.title)}</h1>
       {newChatButton}
-    </PanelHeader>
+    </PageHeader>
   );
 
   const listBody = (
-    <div className="min-h-0 flex-1 px-2 py-1">
+    <div className="px-2 py-1">
       <ChatThreadList
         sessions={c.sessions}
         agents={c.agents}
-        agentsLoading={c.agentsLoading}
         activeSessionId={c.activeSessionId}
         onSelectSession={handleSelect}
         onArchive={handleArchive}
-        onPrefetchSession={prefetchSession}
       />
     </div>
   );
 
-  const compactConversation = isCompact && (!!c.activeSessionId || composingNew);
-  const noAgentPage = c.noAgent && c.sessions.length === 0;
-  const noAgentState = (
-    <CollectionPageState
-      icon={Bot}
-      title={t(($) => $.page.no_agent_title)}
-      description={t(($) => $.page.no_agent_description)}
-      actions={
-        <Button size="sm" onClick={() => push(wsPaths.newAgent())}>
-          <Plus aria-hidden="true" />
-          {t(($) => $.page.no_agent_action)}
-        </Button>
-      }
-    />
-  );
-  const backToList = () => {
-    setSessionTransition(null);
-    c.setActiveSession(null);
-    setComposingNew(false);
-  };
-
-  const hasActiveWakeup =
-    !!c.activeSessionId && c.wakeups.some((w) => w.status === "active");
-  const emptyEnterClass =
-    activeTransition && !reduceMotion
-      ? activeTransition === "next"
-        ? "animate-chat-enter-next"
-        : activeTransition === "prev"
-          ? "animate-chat-enter-prev"
-          : "animate-chat-enter-fade"
-      : undefined;
-
-  const v1HistoryToggle = v1Enabled ? (
-    <IconButton
-      label={t(($) => $.page.title)}
-      tooltipSide="bottom"
-      aria-expanded={v1HistoryOpen}
-      data-slot="v1-chat-history-toggle"
-      variant={v1HistoryOpen ? "secondary" : "ghost"}
-      className="text-muted-foreground"
-      onClick={() => setV1HistoryOpen((open) => !open)}
-    >
-      <History className="h-4 w-4" />
-    </IconButton>
-  ) : null;
-
+  // The conversation pane: message list / skeleton / empty above a persistent
+  // banner + input. Identical composition to the floating window's body, so a
+  // brand-new chat (no active session) shows the agent-aware empty state + input.
+  // No compose-box agent selector — the agent is fixed when the chat starts.
+  // `@container`: the conversation column's gutter (CHAT_GUTTER) widens with
+  // THIS pane, which the user resizes independently of the browser window.
+  const queuedTasks = c.pendingTask?.queued_tasks ?? [];
   const conversation = (
     <div className="flex flex-1 flex-col min-h-0 @container">
-      {c.currentSession ? (
+      {c.currentSession && (
         <ChatSessionHeader
-          leading={
-            compactConversation ? (
-              <IconButton
-                label={t(($) => $.page.title)}
-                tooltipSide="bottom"
-                className="text-muted-foreground"
-                onClick={backToList}
-              >
-                <ArrowLeft />
-              </IconButton>
-            ) : v1Enabled ? (
-              <div className="flex items-center gap-1">
-                {effectiveListCollapsed ? <CollapsedNavTrigger /> : null}
-                {v1HistoryToggle}
-              </div>
-            ) : effectiveListCollapsed ? (
-              <CollapsedNavTrigger />
-            ) : undefined
-          }
           session={c.currentSession}
-          agentLoading={c.agentsLoading}
           agent={c.activeAgent}
           onArchive={handleArchive}
+          actions={!isCompact && fileDock.trigger}
         />
-      ) : !isCompact && !effectiveListCollapsed && c.activeSessionId ? (
-        // Keep the 48px header band reserved while the active session row
-        // resolves from the sessions query so the message area never drops
-        // down when metadata lands.
-        <PageHeader leading={false} className="bg-background">
-          {null}
-        </PageHeader>
-      ) : null}
+      )}
+      {c.showSkeleton ? (
+        <ChatMessageSkeleton />
+      ) : c.hasMessages ? (
+        <ChatMessageList
+          wsId={c.wsId}
+          sessionId={c.activeSessionId}
+          key={c.activeSessionId}
+          scrollScope={c.activeSessionId ? `${c.wsId}:${c.activeSessionId}` : undefined}
+          messages={c.messages}
+          pendingTask={c.pendingTask}
+          availability={c.availability}
+          firstItemIndex={c.firstItemIndex}
+          hasOlderMessages={c.hasOlderMessages}
+          isFetchingOlderMessages={c.isFetchingOlderMessages}
+          onLoadOlderMessages={() => void c.fetchOlderMessages()}
+          onQuickAction={(action) => c.handleSend(action.prompt)}
+          quickActionsDisabled={
+            !!c.pendingTaskId ||
+            c.isSessionArchived ||
+            c.isAgentArchived ||
+            c.isAgentAccessRevoked ||
+            !c.isAgentRuntimeBound ||
+            c.noAgent
+          }
+          onRegenerateQuickActions={(message) =>
+            c.activeSessionId
+              ? regenerateQuickActions.mutateAsync({
+                  sessionId: c.activeSessionId,
+                  messageId: message.id,
+                })
+              : undefined
+          }
+          quickActionsPendingMessageId={quickActionsPending?.message_id ?? null}
+        />
+      ) : (
+        <EmptyState
+          agent={c.activeAgent}
+          hasSessions={c.sessions.length > 0}
+          onPickPrompt={c.prefillConversationStarter}
+          customizeHref={c.customizeConversationStartersHref}
+        />
+      )}
 
-      <ChatConversationBody
-        conversation={c.conversation}
-        enterTransition={activeTransition}
-        allowBodyFocusRedirect
-        onNewChat={c.activeAgent ? () => startNewChat(c.activeAgent) : undefined}
-        inputContextItems={contextItems}
-        emptyState={
-          <div
-            key={c.activeSessionId ?? "new"}
-            className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", emptyEnterClass)}
-          >
-            <EmptyState
-              agent={c.activeAgent}
-              hasSessions={c.sessions.length > 0}
-              onPickPrompt={c.sendConversationStarter}
-            />
-          </div>
+      {c.isAgentAccessRevoked ? (
+        <AgentAccessRevokedBanner agentName={c.activeAgent?.name} />
+      ) : c.noAgent ? (
+        <NoAgentBanner />
+      ) : c.isAgentArchived ? (
+        <ArchivedAgentBanner agentName={c.activeAgent?.name} />
+      ) : !c.isAgentRuntimeBound && c.activeAgent ? (
+        <RuntimeRequiredBanner
+          agentId={c.activeAgent.id}
+          agentName={c.activeAgent.name}
+        />
+      ) : (
+        <OfflineBanner agentName={c.activeAgent?.name} availability={c.availability} />
+      )}
+
+      <ChatQueue
+        tasks={queuedTasks}
+        headStatus={c.pendingTask?.status}
+        onSendNow={c.handleSendQueuedTaskNow}
+        sendNowDisabled={c.isAgentAccessRevoked}
+        onEdit={c.handleEditQueuedTask}
+        onRemove={c.handleRemoveQueuedTask}
+        onClear={c.handleClearQueuedTasks}
+      />
+
+      <ChatInput
+        key={c.wsId}
+        onSend={c.handleSend}
+        restoreDraftRequest={c.restoreDraftRequest}
+        conversationStarterRequest={c.conversationStarterRequest}
+        onConversationStarterApplied={c.handleConversationStarterApplied}
+        onRestoreDraftApplied={c.handleRestoreDraftApplied}
+        uploadEnabled={c.uploadEnabled && !c.isAgentAccessRevoked}
+        onStop={c.handleStop}
+        isRunning={!!c.pendingTaskId}
+        allowSubmitWhileRunning={c.pendingTask?.supports_queue === true}
+        disabled={
+          c.isSessionArchived ||
+          c.isAgentArchived ||
+          c.isAgentAccessRevoked ||
+          !c.isAgentRuntimeBound
         }
-        hideActiveWakeupCards
-        beforeQueueSlot={
-          <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-            {v1Enabled && c.activeSessionId ? (
-              <V1ChatFollowupStrip sessionId={c.activeSessionId} wakeups={c.wakeups} />
-            ) : (
-              <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={c.wakeups} />
-            )}
-          </CollapsibleSlot>
-        }
-        inputProjects={c.projects}
-        inputProjectId={c.activeProjectId}
-        inputProjectContextUnsupported={c.projectContextUnsupported}
-        onInputProjectChange={changeProjectContext}
-        inputIsProjectUpdating={c.isProjectUpdating}
+        noAgent={c.noAgent}
+        agentArchived={c.isAgentArchived}
+        agentAccessRevoked={c.isAgentAccessRevoked}
+        agentRuntimeRequired={!c.isAgentRuntimeBound}
+        agentName={c.activeAgent?.name}
+        projects={c.projects}
+        projectId={c.activeProjectId}
+        projectContextUnsupported={c.projectContextUnsupported}
+        onProjectChange={changeProjectContext}
+        isProjectUpdating={c.isProjectUpdating}
+        focusRequest={c.focusInputRequest}
       />
     </div>
   );
 
-  // Shift+Click on an issue mention, or Preview on its hover card, opens the
-  // issue beside the conversation; the conversation narrows so both stay
-  // whole. On a phone there is no room for two columns, so it becomes a flush
-  // overlay drawer instead.
-  const conversationWithPeek = (
-    <IssuePeekHost
-      scopeLabel={tIssues(($) => $.peek.conversation_scope)}
-      scopeIcon={<MessageSquare className="size-3 shrink-0" aria-hidden="true" />}
-    >
-      <ChatPeekScope sessionId={c.activeSessionId} messages={c.messages} />
+  // Keep the dock mounted across layout changes and compact list navigation.
+  const compactChat = hasTarget ? (
+    <>
+      <div className="flex h-12 shrink-0 items-center justify-between border-b px-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            c.setActiveSession(null);
+            setComposingNew(false);
+          }}
+          className="gap-1.5 text-muted-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          {t(($) => $.page.title)}
+        </Button>
+        {fileDock.trigger}
+      </div>
       {conversation}
-    </IssuePeekHost>
+    </>
+  ) : (
+    <>
+      {listHeader}
+      <div data-highlight-viewport="" className="isolate flex-1 min-h-0 overflow-y-auto">{listBody}</div>
+    </>
   );
 
-  // -- Compact: list / conversation toggle -----------------------------------
-  if (isCompact) {
-    if (compactConversation) {
-      return (
-        <div className="flex flex-1 flex-col min-h-0">
-          {!c.currentSession && (
-            <div className="flex h-12 shrink-0 items-center px-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={backToList}
-                className="gap-1.5 text-muted-foreground"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                {t(($) => $.page.title)}
-              </Button>
-            </div>
-          )}
-          {conversationWithPeek}
+  const desktopChat = (
+    <ResizablePanelGroup
+      orientation="horizontal"
+      className="flex-1 min-h-0"
+      defaultLayout={defaultLayout}
+      onLayoutChanged={onLayoutChanged}
+    >
+      <ResizablePanel
+        id="list"
+        defaultSize={320}
+        minSize={240}
+        maxSize={480}
+        groupResizeBehavior="preserve-pixel-size"
+      >
+        <div className="flex flex-col border-r h-full">
+          {listHeader}
+          <div data-highlight-viewport="" className="isolate flex-1 min-h-0 overflow-y-auto">{listBody}</div>
         </div>
-      );
-    }
-    return (
-      <div className="flex flex-1 flex-col min-h-0">
-        {listHeader}
-        {noAgentPage ? (
-          noAgentState
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col">{listBody}</div>
-        )}
-      </div>
-    );
-  }
-
-  // -- Desktop: list column + conversation -----------------------------------
-  const hasTarget = !!c.activeSessionId || composingNew;
-  const conversationStage = (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-      {effectiveListCollapsed && !c.currentSession ? (
-        <PageHeader
-          leading={
-            v1Enabled ? (
-              <div className="flex items-center gap-1">
-                <CollapsedNavTrigger />
-                {v1HistoryToggle}
-              </div>
-            ) : undefined
-          }
-        >
-          {v1Enabled && c.activeAgent ? (
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <ActorAvatar
-                actorType="agent"
-                actorId={c.activeAgent.id}
-                size="sm"
-                profileLink={false}
-                showStatusDot
-              />
-              <span className="truncate text-body font-medium text-foreground">
-                {c.activeAgent.name}
-              </span>
-            </div>
+      </ResizablePanel>
+      <ResizableHandle />
+      <ResizablePanel id="detail" minSize="40%">
+        <div className="flex flex-col min-h-0 h-full">
+          {hasTarget ? (
+            conversation
           ) : (
-            <div className="flex-1" />
+            <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
+              <MessageSquare className="h-10 w-10 text-faint-foreground" />
+              <p className="text-body">{t(($) => $.page.select_prompt)}</p>
+            </div>
           )}
-          {newChatButton}
-        </PageHeader>
-      ) : null}
-      {hasTarget ? (
-        conversationWithPeek
-      ) : noAgentPage ? (
-        noAgentState
-      ) : (
-        <div
-          className={cn(
-            "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-muted-foreground",
-            activeTransition && !reduceMotion && "animate-chat-enter-fade",
-          )}
-        >
-          <MessageSquare className="h-10 w-10 text-faint-foreground" />
-          <p className="text-body">{t(($) => $.page.select_prompt)}</p>
         </div>
-      )}
-    </div>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   );
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <ListColumn
-        collapsed={effectiveListCollapsed}
-        width={v1Enabled ? "chat" : "list"}
-        onToggle={v1Enabled ? () => setV1HistoryOpen((open) => !open) : undefined}
-      >
-        {listHeader}
-        <div className="flex min-h-0 flex-1 flex-col">{listBody}</div>
-      </ListColumn>
-      {v1Enabled && !effectiveListCollapsed ? (
-        <WindowTitleBarProvider value={detailTitleBar}>
-          {conversationStage}
-        </WindowTitleBarProvider>
-      ) : (
-        conversationStage
-      )}
-    </div>
+    <FileDockLayout fileDock={fileDock}>
+      {isCompact ? compactChat : desktopChat}
+    </FileDockLayout>
   );
 }

@@ -1,7 +1,5 @@
 "use client";
 
-import { subIssueCreateDefaults } from "@multica/core/issues";
-import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import { useStatusLabel } from "../utils/status-label";
 import {
   useCallback,
@@ -52,12 +50,10 @@ import {
   Plus,
   Search,
   X,
-} from "@multica/ui/icons";
+} from "lucide-react";
 import { toast } from "sonner";
 import { DataTable } from "@multica/ui/components/ui/data-table";
 import { Button } from "@multica/ui/components/ui/button";
-import { IconButton } from "@multica/ui/components/common/icon-button";
-import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { Input } from "@multica/ui/components/ui/input";
 import {
   DropdownMenu,
@@ -77,7 +73,6 @@ import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { cn } from "@multica/ui/lib/utils";
 import { ApiError } from "@multica/core/api";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { isImeComposing } from "@multica/core/utils";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { useModalStore } from "@multica/core/modals";
 import {
@@ -95,7 +90,7 @@ import {
 import { useViewStore } from "@multica/core/issues/stores/view-store-context";
 import { propertyListOptions } from "@multica/core/properties";
 import { projectListOptions } from "@multica/core/projects/queries";
-import { useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
+import { useWorkspacePaths } from "@multica/core/paths";
 import { buildActorNameResolver, useActorName } from "@multica/core/workspace/hooks";
 import {
   agentListOptions,
@@ -127,28 +122,12 @@ import {
 } from "@tanstack/react-query";
 import { runConfirmIntent } from "../actions/run-confirm-gate";
 import { ActorAvatar } from "../../common/actor-avatar";
-import { DeferredTooltip } from "../../common/deferred-tooltip";
-import { RelativeTime } from "../../common/relative-time";
-import { useSaveOnLeave } from "../../common/use-save-on-leave";
 import { LabelChip } from "../../labels/label-chip";
 import { resolveClickIntent, useIntentNavigate } from "../../navigation";
-import { useRestoredScrollOffset, useRestoredScrollRef } from "../../platform";
 import { ProjectPicker } from "../../projects/components/project-picker";
 import { useT } from "../../i18n";
 import { useIssueSurfaceActionsOptional } from "../surface/actions-context";
 import { useIssueSurfaceSelection } from "../surface/selection-context";
-import { CURSOR_ROW_CLASS, useIssueCursorId } from "../surface/issue-cursor";
-import {
-  PEEK_TARGET_ATTR,
-  useIssuePeekClick,
-  useIssuePeekActions,
-  useIssuePeekId,
-} from "../surface/peek-context";
-
-// A peeked table row: the same opaque brand tint as a peeked list row, on the
-// cells, because pinned cells paint an opaque background over the row.
-const PEEKED_TABLE_ROW_CLASS =
-  "[&>td]:bg-[color-mix(in_oklab,var(--brand)_8%,var(--background))] hover:[&>td]:bg-[color-mix(in_oklab,var(--brand)_11%,var(--background))]";
 import type { IssueCreateDefaults } from "../surface/types";
 import { ProgressRing } from "./progress-ring";
 import {
@@ -170,10 +149,6 @@ import {
 import type { ChildProgress } from "./list-row";
 import { ListLoadMoreFooter } from "./list-load-more-footer";
 import { IssueAgentActivityIndicator } from "./issue-agent-activity-indicator";
-import { IssueBlockedMarker } from "./issue-blockers";
-import { IssueDuplicateOfMarker } from "./issue-duplicates";
-import { IssuePullRequestChips, useIssuePullRequestSummaries } from "./pull-request-chips";
-import { issuePullRequestSummariesOptions } from "@multica/core/github";
 
 // Enough placeholder rows to cover a typical viewport; the virtualizer only
 // mounts what fits, so overshooting costs nothing.
@@ -188,9 +163,7 @@ type TableViewProps = {
   search: string;
   onSearchChange: (query: string) => void;
   onLoadedIssuesChange: (issues: Issue[]) => void;
-  /** Omitted when the viewer cannot create issues: the row's add-sub-issue
-   *  button goes with it. */
-  onCreateIssue?: (defaults: IssueCreateDefaults) => void;
+  onCreateIssue: (defaults: IssueCreateDefaults) => void;
   exportIssues: () => Promise<Issue[]>;
   resolveExportLookups: (needs: {
     projects: boolean;
@@ -309,7 +282,6 @@ type ColumnLabelKey =
   | "created_at"
   | "updated_at"
   | "child_progress"
-  | "pull_requests"
   | "creator";
 
 const SORTABLE_COLUMNS: Partial<Record<TableSystemColumnKey, SortField>> = {
@@ -334,19 +306,26 @@ function SelectAllCheckbox({
   label: string;
 }) {
   const selection = useIssueSurfaceSelection();
+  const ref = useRef<HTMLInputElement>(null);
   const selectedCount = issueIds.filter((id) => selection.selectedIds.has(id)).length;
   const checked = issueIds.length > 0 && selectedCount === issueIds.length;
-  const indeterminate = selectedCount > 0 && !checked;
+
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.indeterminate = selectedCount > 0 && !checked;
+    }
+  }, [checked, selectedCount]);
 
   return (
-    <Checkbox
+    <input
+      ref={ref}
+      type="checkbox"
       aria-label={label}
       checked={checked}
-      indeterminate={indeterminate}
-      onCheckedChange={() =>
+      onChange={() =>
         checked ? selection.deselect(issueIds) : selection.select(issueIds)
       }
-      className="size-3.5 cursor-pointer"
+      className="size-3.5 cursor-pointer accent-primary"
     />
   );
 }
@@ -360,30 +339,19 @@ function IssueCheckbox({
   label: string;
   onToggle: (shiftKey: boolean) => void;
 }) {
-  const shiftRef = useRef(false);
-
   return (
-    <span
-      className="inline-flex"
-      onClickCapture={(event) => {
-        if (event.target instanceof HTMLElement && event.target.tagName !== "INPUT") {
-          shiftRef.current = event.shiftKey;
-        }
+    <input
+      type="checkbox"
+      aria-label={label}
+      checked={checked}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle(event.shiftKey);
       }}
-      onClick={stopRowNavigation}
       onAuxClick={stopRowNavigation}
-    >
-      <Checkbox
-        aria-label={label}
-        checked={checked}
-        onCheckedChange={() => {
-          const shiftKey = shiftRef.current;
-          shiftRef.current = false;
-          onToggle(shiftKey);
-        }}
-        className="size-3.5 cursor-pointer"
-      />
-    </span>
+      onChange={() => undefined}
+      className="size-3.5 cursor-pointer accent-primary"
+    />
   );
 }
 
@@ -435,7 +403,7 @@ function SortableColumnHeader({
     const cell = nodeRef.current?.closest("th");
     if (!cell || !isReordering) return;
     cell.style.overflow = "visible";
-    if (isDragging) cell.style.zIndex = "var(--z-chrome)";
+    if (isDragging) cell.style.zIndex = "20";
     return () => {
       cell.style.removeProperty("overflow");
       cell.style.removeProperty("z-index");
@@ -471,23 +439,21 @@ function SortableColumnHeader({
       )}
     >
       {sortable && (
-        <TooltipHint label={reorderLabel}>
-          <button
-            type="button"
-            aria-label={reorderLabel}
-            className={cn(
-              "-ml-2 mr-0.5 rounded-xs p-0.5 text-muted-foreground opacity-0 hover:bg-accent hover:text-muted-foreground group-hover/header:opacity-100 focus-visible:opacity-100",
-              isDragging ? "cursor-grabbing opacity-100" : "cursor-grab",
-            )}
-            {...attributes}
-            {...listeners}
-          >
-            <GripVertical className="size-3" />
-          </button>
-        </TooltipHint>
+        <button
+          type="button"
+          aria-label={reorderLabel}
+          className={cn(
+            "-ml-2 mr-0.5 rounded p-0.5 text-muted-foreground opacity-0 hover:bg-accent hover:text-muted-foreground group-hover/header:opacity-100 focus-visible:opacity-100",
+            isDragging ? "cursor-grabbing opacity-100" : "cursor-grab",
+          )}
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical className="size-3" />
+        </button>
       )}
       <DropdownMenu>
-        <DropdownMenuTrigger className="flex min-w-0 items-center gap-1 rounded-xs px-1.5 py-1 hover:bg-accent">
+        <DropdownMenuTrigger className="flex min-w-0 items-center gap-1 rounded px-1.5 py-1 hover:bg-accent">
           <span className="truncate">{label}</span>
           {active &&
             (sortDirection === "asc" ? (
@@ -525,12 +491,9 @@ function SortableColumnHeader({
 export function TableColumnPicker({
   properties,
   trigger,
-  tooltip,
 }: {
   properties: IssueProperty[];
   trigger: React.ReactElement;
-  /** Names an icon-only `trigger`. */
-  tooltip?: string;
 }) {
   const { t } = useT("issues");
   const [search, setSearch] = useState("");
@@ -550,18 +513,16 @@ export function TableColumnPicker({
     property.name.toLocaleLowerCase().includes(query),
   );
 
-  const menuTrigger = <DropdownMenuTrigger render={trigger} />;
-
   return (
     <DropdownMenu>
-      {tooltip ? <TooltipHint label={tooltip}>{menuTrigger}</TooltipHint> : menuTrigger}
+      <DropdownMenuTrigger render={trigger} />
       <DropdownMenuContent align="end" className="w-64 p-0">
         <div className="border-b p-2">
           <Input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
-              if (isImeComposing(event) || event.key !== "Escape") event.stopPropagation();
+              if (event.key !== "Escape") event.stopPropagation();
             }}
             placeholder={t(($) => $.table.columns.search_placeholder)}
             className="h-7"
@@ -646,17 +607,16 @@ export function TableIssueSearch({
         className="h-7 pl-7 pr-7 text-caption"
       />
       {value && (
-        <IconButton
+        <Button
           type="button"
           variant="ghost"
           size="icon-xs"
-          label={clearLabel}
-          tooltipSide="bottom"
+          aria-label={clearLabel}
           onClick={() => onChange("")}
           className="absolute right-0.5 top-0.5 text-muted-foreground"
         >
           <X className="size-3" />
-        </IconButton>
+        </Button>
       )}
     </div>
   );
@@ -682,16 +642,13 @@ export function InlineTitle({
   onUpdate: (updates: Partial<UpdateIssueRequest>) => void;
   /** Navigate to the issue — clicking the title is the primary way IN. */
   onOpen: (event: React.MouseEvent) => void;
-  /** Omitted when the viewer cannot create issues. */
-  onCreateSubIssue?: () => void;
+  onCreateSubIssue: () => void;
   onToggleParent: () => void;
   toggleLabel: string;
   renameLabel: string;
   createSubIssueLabel: string;
 }) {
   const [draft, setDraft] = useState(row.issue.title);
-  const inputRef = useRef<HTMLInputElement>(null);
-  useSaveOnLeave(() => inputRef.current?.blur());
   const editingRef = useRef(editing);
   editingRef.current = editing;
   // True between the mousedown and the click of ONE gesture when that gesture
@@ -739,44 +696,36 @@ export function InlineTitle({
       }}
     >
       {row.hasChildren ? (
-        <DeferredTooltip
-          content={toggleLabel}
-          trigger={
-            <button
-              type="button"
-              aria-label={toggleLabel}
-              className="rounded-xs p-0.5 text-muted-foreground hover:bg-accent"
-              onClick={(event) => {
-                event.stopPropagation();
-                onToggleParent();
-              }}
-              onAuxClick={stopRowNavigation}
-            >
-              <ChevronRight
-                className={cn(
-                  "size-3.5 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
-                  !row.collapsed && "rotate-90",
-                )}
-              />
-            </button>
-          }
-        />
+        <button
+          type="button"
+          aria-label={toggleLabel}
+          className="rounded p-0.5 text-muted-foreground hover:bg-accent"
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleParent();
+          }}
+          onAuxClick={stopRowNavigation}
+        >
+          {row.collapsed ? (
+            <ChevronRight className="size-3.5" />
+          ) : (
+            <ChevronDown className="size-3.5" />
+          )}
+        </button>
       ) : (
         <span className="w-4 shrink-0" />
       )}
-      <span className="min-w-[10ch] shrink-0 whitespace-nowrap text-caption tabular-nums text-muted-foreground">
+      <span className="w-16 shrink-0 text-caption text-muted-foreground">
         {row.issue.identifier}
       </span>
       <IssueAgentActivityIndicator issueId={row.issue.id} />
       {editing ? (
         <Input
-          ref={inputRef}
           autoFocus
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
           onKeyDown={(event) => {
-            if (isImeComposing(event)) return;
             if (event.key === "Enter") commit();
             if (event.key === "Escape") {
               setDraft(row.issue.title);
@@ -787,61 +736,60 @@ export function InlineTitle({
         />
       ) : (
         <>
-          <div className="relative flex min-w-0 flex-1 basis-20 items-center">
+          <button
+            type="button"
+            className="min-w-0 flex-1 truncate text-left hover:underline"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpen(event);
+            }}
+          >
+            {row.issue.title}
+          </button>
+          {/* Lifted out of the flex flow, the way SidebarMenuAction is. Laid
+            * out inline these two reserved ~40px of the title column for
+            * buttons that are invisible until hovered — and title is the
+            * column with the least room to spare. The gradient fades the text
+            * running underneath rather than letting the icons sit on top of
+            * it; the sidebar has no need for one because its labels are short,
+            * but a title runs to the cell's edge. focus-within keeps them
+            * reachable by keyboard, where hover never fires. */}
+          {/* The fade has to be whatever the cell is painted with at the
+            * moment the actions show, and a hovered row is not the resting
+            * background — pinned cells switch to the muted mix on hover, so
+            * the gradient follows. */}
+          {/* Keyed to the title cell, not the row: these act on the title,
+            * and offering them from anywhere along a row puts them under the
+            * pointer while it is somewhere else entirely. The fade still
+            * follows the row's hover colour, since that is what the cell is
+            * painted with when they appear. */}
+          <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 bg-gradient-to-l from-background from-70% to-transparent pr-1 pl-8 opacity-0 transition-opacity group-hover:from-[color-mix(in_oklab,var(--muted)_50%,var(--background))] group-hover/title:pointer-events-auto group-hover/title:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
             <button
               type="button"
-              className="min-w-0 flex-1 truncate text-left hover:underline"
+              aria-label={createSubIssueLabel}
+              className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
               onClick={(event) => {
                 event.stopPropagation();
-                onOpen(event);
+                onCreateSubIssue();
               }}
+              onAuxClick={stopRowNavigation}
             >
-              {row.issue.title}
+              <Plus className="size-3" />
             </button>
-            {/* Limit the action fade to the title. Covering the trailing markers
-              * here would intercept their hover and click targets. */}
-            <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 bg-gradient-to-l from-background from-70% to-transparent pr-1 pl-8 opacity-0 transition-opacity group-hover:from-[color-mix(in_oklab,var(--muted)_50%,var(--background))] group-hover/title:pointer-events-auto group-hover/title:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-              {onCreateSubIssue && (
-                <DeferredTooltip
-                  content={createSubIssueLabel}
-                  trigger={
-                    <button
-                      type="button"
-                      aria-label={createSubIssueLabel}
-                      className="rounded-xs p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onCreateSubIssue();
-                      }}
-                      onAuxClick={stopRowNavigation}
-                    >
-                      <Plus className="size-3" />
-                    </button>
-                  }
-                />
-              )}
-              <DeferredTooltip
-                content={renameLabel}
-                trigger={
-                  <button
-                    type="button"
-                    aria-label={renameLabel}
-                    className="rounded-xs p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setDraft(row.issue.title);
-                      onEditingChange(true);
-                    }}
-                    onAuxClick={stopRowNavigation}
-                  >
-                    <Pencil className="size-3" />
-                  </button>
-                }
-              />
-            </span>
-          </div>
-          <IssueBlockedMarker issue={row.issue} />
-          <IssueDuplicateOfMarker issue={row.issue} />
+            <button
+              type="button"
+              aria-label={renameLabel}
+              className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={(event) => {
+                event.stopPropagation();
+                setDraft(row.issue.title);
+                onEditingChange(true);
+              }}
+              onAuxClick={stopRowNavigation}
+            >
+              <Pencil className="size-3" />
+            </button>
+          </span>
         </>
       )}
     </div>
@@ -876,7 +824,7 @@ function LazyLabelCell({
   return (
     <button
       type="button"
-      className="flex max-w-full items-center gap-1 overflow-hidden rounded-xs px-1 py-0.5 hover:bg-accent"
+      className="flex max-w-full items-center gap-1 overflow-hidden rounded px-1 py-0.5 hover:bg-accent"
       onClick={(event) => {
         event.stopPropagation();
         onOpenChange(true);
@@ -926,12 +874,11 @@ export function IssueTableGroupRow({
           type="button"
           className="sticky left-4 flex w-fit items-center gap-2 text-caption font-medium"
         >
-          <ChevronRight
-            className={cn(
-              "size-3.5 transition-transform duration-150 ease-ui-out motion-reduce:transition-none",
-              !group.collapsed && "rotate-90",
-            )}
-          />
+          {group.collapsed ? (
+            <ChevronRight className="size-3.5" />
+          ) : (
+            <ChevronDown className="size-3.5" />
+          )}
           {group.label}
           <span className="font-normal tabular-nums text-muted-foreground">
             {group.count}
@@ -960,9 +907,6 @@ function propertyDisplayValue(
       .filter((option) => ids.includes(option.id))
       .map((option) => option.name)
       .join(", ");
-  }
-  if (property.type === "multi_text" || property.type === "multi_url") {
-    return Array.isArray(value) ? value.join(", ") : String(value);
   }
   if (isActorPropertyType(property.type)) {
     return actorRefsFromValue(value)
@@ -996,13 +940,9 @@ type TableViewMeta = {
   setEditingCellKey: (key: string | null) => void;
   /** Takes the ISSUE, not its id: the run-confirm gate reads its status
    *  category and owner to decide whether the write needs confirming first. */
-  updateIssue: (
-    issue: Issue,
-    updates: Partial<UpdateIssueRequest>,
-    options?: { skipRunConfirm?: boolean },
-  ) => void;
+  updateIssue: (issue: Issue, updates: Partial<UpdateIssueRequest>) => void;
   openIssue: (issue: Issue, event?: React.MouseEvent) => void;
-  createSubIssue: ((issue: Issue) => void) | undefined;
+  createSubIssue: (issue: Issue) => void;
   toggleTableParentCollapsed: (issueId: string) => void;
   handleIssueSelection: (issueId: string, shiftKey: boolean) => void;
   getActorName: (actorType: string, actorId: string) => string;
@@ -1095,12 +1035,11 @@ function IssueTableAddColumnHeader({
   return (
     <TableColumnPicker
       properties={meta.properties}
-      tooltip={t(($) => $.table.columns.add)}
       trigger={
         <button
           type="button"
           aria-label={t(($) => $.table.columns.add)}
-          className="rounded-xs p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <Plus className="size-3.5" />
         </button>
@@ -1124,7 +1063,7 @@ function IssueTableHeaderCell({
   const property = propertyId ? meta.propertyById.get(propertyId) : undefined;
   const staticSort = propertyId
     ? property &&
-      !["multi_select", "checkbox", "actor", "multi_actor", "multi_text", "multi_url"].includes(property.type)
+      !["multi_select", "checkbox", "actor", "multi_actor"].includes(property.type)
       ? (`property:${propertyId}` as SortField)
       : undefined
     : SORTABLE_COLUMNS[key as TableSystemColumnKey];
@@ -1152,7 +1091,7 @@ function IssueTableBodyCell({
   table,
 }: CellContext<IssueTableDisplayRow, unknown>) {
   const meta = getTableViewMeta(table);
-  const { t } = useT("issues");
+  const { t, i18n } = useT("issues");
   // Computed (and the unmount responder registered) before the early return so
   // the hook order is stable across issue/group rows.
   const cellKey =
@@ -1175,10 +1114,8 @@ function IssueTableBodyCell({
   const editorOpen = meta.editingCellKey === cellKey;
   const setEditorOpen = (open: boolean) =>
     meta.setEditingCellKey(open ? cellKey : null);
-  const onUpdate = (
-    updates: Partial<UpdateIssueRequest>,
-    options?: { skipRunConfirm?: boolean },
-  ) => meta.updateIssue(issue, updates, options);
+  const onUpdate = (updates: Partial<UpdateIssueRequest>) =>
+    meta.updateIssue(issue, updates);
 
   const propertyId = propertyIdFromViewKey(key);
   if (propertyId) {
@@ -1204,7 +1141,7 @@ function IssueTableBodyCell({
           onEditingChange={setEditorOpen}
           onUpdate={onUpdate}
           onOpen={(event) => meta.openIssue(issue, event)}
-          onCreateSubIssue={meta.createSubIssue && (() => meta.createSubIssue?.(issue))}
+          onCreateSubIssue={() => meta.createSubIssue(issue)}
           onToggleParent={() => meta.toggleTableParentCollapsed(issue.id)}
           toggleLabel={t(($) => $.table.toggle_sub_issues)}
           renameLabel={t(($) => $.table.rename_title)}
@@ -1221,8 +1158,6 @@ function IssueTableBodyCell({
           <StatusPicker
             status={issue.status}
             onUpdate={onUpdate}
-            projectId={issue.project_id}
-            issue={issue}
             align="start"
             open={editorOpen}
             onOpenChange={setEditorOpen}
@@ -1273,7 +1208,7 @@ function IssueTableBodyCell({
             triggerRender={
               <button
                 type="button"
-                className="flex max-w-full items-center gap-1.5 rounded-xs px-1 py-0.5 hover:bg-accent"
+                className="flex max-w-full items-center gap-1.5 rounded px-1 py-0.5 hover:bg-accent"
               />
             }
           />
@@ -1304,10 +1239,13 @@ function IssueTableBodyCell({
     case "created_at":
     case "updated_at":
       return (
-        <RelativeTime
-          value={issue[key]}
-          className="truncate text-caption text-muted-foreground"
-        />
+        <span className="text-caption text-muted-foreground">
+          {new Intl.DateTimeFormat(i18n.language, {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          }).format(new Date(issue[key]))}
+        </span>
       );
     case "child_progress": {
       const progress = meta.childProgressMap.get(issue.id);
@@ -1320,8 +1258,6 @@ function IssueTableBodyCell({
         <span className="text-muted-foreground">{t(($) => $.table.empty_value)}</span>
       );
     }
-    case "pull_requests":
-      return <PullRequestsCell issueId={issue.id} />;
     case "creator":
       return (
         <span className="flex min-w-0 items-center gap-1.5">
@@ -1338,19 +1274,6 @@ function IssueTableBodyCell({
   }
   return null;
 }
-
-function PullRequestsCell({ issueId }: { issueId: string }) {
-  const { t } = useT("issues");
-  const pullRequests = useIssuePullRequestSummaries(issueId, true);
-  return pullRequests.length > 0 ? (
-    <IssuePullRequestChips pullRequests={pullRequests} max={3} />
-  ) : (
-    <span className="text-muted-foreground">{t(($) => $.table.empty_value)}</span>
-  );
-}
-
-const TABLE_SCROLL_KEY = "table";
-const TABLE_SCROLL_ROOT = { "data-tab-scroll-root": TABLE_SCROLL_KEY };
 
 export function TableView({
   serverQuery,
@@ -1418,10 +1341,6 @@ export function TableView({
   // The one cell whose editor (picker popup / rename input) is open — see
   // TableViewMeta.editingCellKey.
   const [editingCellKey, setEditingCellKey] = useState<string | null>(null);
-  // Pull-based scroll restoration (MUL-4741): the table's two-axis scroller
-  // gets its saved offsets back when it attaches.
-  const restoredScrollTop = useRestoredScrollOffset(TABLE_SCROLL_KEY);
-  const restoreScrollRef = useRestoredScrollRef(TABLE_SCROLL_KEY);
 
   const groupingPropertyId = propertyIdFromViewKey(tableGrouping);
   const effectiveTableGrouping =
@@ -2164,15 +2083,6 @@ export function TableView({
   useEffect(() => {
     onLoadedIssuesChange(loadedIssues);
   }, [loadedIssues, onLoadedIssuesChange]);
-  // Side peek steps through the loaded rows top to bottom.
-  const peek = useIssuePeekActions();
-  const peekedId = useIssuePeekId();
-  const cursorId = useIssueCursorId();
-  const handlePeekClick = useIssuePeekClick();
-  useEffect(() => {
-    peek?.publishColumns([visibleIssueIds]);
-  }, [peek, visibleIssueIds]);
-  useEffect(() => () => peek?.publishColumns(null), [peek]);
   const selectedIssues = useMemo(
     () => loadedIssues.filter((issue) => selection.selectedIds.has(issue.id)),
     [loadedIssues, selection.selectedIds],
@@ -2217,14 +2127,8 @@ export function TableView({
   // change that promotes an agent-owned issue out of the backlog category
   // starts a run, and must confirm rather than fire from one click (MUL-6463).
   const updateIssue = useCallback(
-    (
-      issue: Issue,
-      updates: Partial<UpdateIssueRequest>,
-      options?: { skipRunConfirm?: boolean },
-    ) => {
-      const intent = options?.skipRunConfirm
-        ? null
-        : runConfirmIntent(issue, updates, { entryOf });
+    (issue: Issue, updates: Partial<UpdateIssueRequest>) => {
+      const intent = runConfirmIntent(issue, updates, { entryOf });
       if (intent) {
         openModal("issue-run-confirm", intent);
         return;
@@ -2236,28 +2140,25 @@ export function TableView({
 
   const openIssue = useCallback(
     (issue: Issue, event?: React.MouseEvent) => {
-      // Match card links, including the preferred default and modifier keys.
-      if (handlePeekClick(issue, event)) {
-        if (event?.shiftKey) window.getSelection()?.removeAllRanges();
-        return;
-      }
       // Standard link semantics: plain click navigates in place; modifier /
       // middle clicks open tabs. Callbacks without an event (keyboard
       // affordances) count as plain clicks.
       intentNavigate(
-        paths.issueDetail(issueRouteRef(issue)),
+        paths.issueDetail(issue.id),
         event ? resolveClickIntent(event) : "push",
         issue.identifier,
       );
     },
-    [intentNavigate, paths, handlePeekClick],
+    [intentNavigate, paths],
   );
 
-  const createSubIssue = useMemo(
-    () =>
-      onCreateIssue
-        ? (issue: Issue) => onCreateIssue(subIssueCreateDefaults(issue))
-        : undefined,
+  const createSubIssue = useCallback(
+    (issue: Issue) =>
+      onCreateIssue({
+        parent_issue_id: issue.id,
+        parent_issue_identifier: issue.identifier,
+        ...(issue.project_id ? { project_id: issue.project_id } : {}),
+      }),
     [onCreateIssue],
   );
 
@@ -2313,9 +2214,6 @@ export function TableView({
           cell: IssueTableBodyCell,
         };
         if (config.width !== undefined) definition.size = config.width;
-        // Room for three "#123" chips before the overflow count; the 150px
-        // default clips the second repo-prefixed chip mid-number.
-        else if (config.key === "pull_requests") definition.size = 200;
         return definition;
       }),
       {
@@ -2408,7 +2306,7 @@ export function TableView({
         const property = propertyId ? exportPropertyById.get(propertyId) : undefined;
         return property ? isActorPropertyType(property.type) : false;
       });
-      const [rows, exportLookups, exportActorName, exportPullRequests] = await Promise.all([
+      const [rows, exportLookups, exportActorName] = await Promise.all([
         mode === "all" ? exportIssues() : Promise.resolve(selectedIssues),
         resolveExportLookups({
           projects: csvColumns.some((column) => column.key === "project"),
@@ -2425,9 +2323,6 @@ export function TableView({
               buildActorNameResolver({ members, agents, squads }),
             )
           : Promise.resolve(getActorName),
-        csvColumns.some((column) => column.key === "pull_requests")
-          ? queryClient.fetchQuery(issuePullRequestSummariesOptions(wsId))
-          : Promise.resolve(null),
       ]);
       const headers = csvColumns.map((column) => {
         const propertyId = propertyIdFromViewKey(column.key);
@@ -2476,10 +2371,6 @@ export function TableView({
               const progress = exportLookups.childProgressMap.get(issue.id);
               return progress ? `${progress.done}/${progress.total}` : "";
             }
-            case "pull_requests":
-              return (exportPullRequests?.[issue.id] ?? [])
-                .map((pr) => pr.html_url)
-                .join(", ");
             case "creator":
               return exportActorName(issue.creator_type, issue.creator_id);
           }
@@ -2529,7 +2420,7 @@ export function TableView({
                 disabled={exporting !== null}
               >
                 {exporting ? (
-                  <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+                  <Loader2 className="size-3.5 animate-spin" />
                 ) : (
                   <Download className="size-3.5" />
                 )}
@@ -2579,28 +2470,12 @@ export function TableView({
           <DataTable
             table={table}
             virtualizeRows
-            scrollContainerRef={restoreScrollRef}
-            initialScrollTop={restoredScrollTop}
-            scrollContainerAttributes={TABLE_SCROLL_ROOT}
             emptyMessage={t(($) => $.table.empty)}
             onRowClick={(row, event) => {
               if (row.original.kind === "issue") {
                 openIssue(row.original.issue, event);
               }
             }}
-            getRowProps={(row) =>
-              row.original.kind === "issue"
-                ? {
-                    [PEEK_TARGET_ATTR]: row.original.issue.id,
-                    "data-cursor": row.original.issue.id === cursorId ? "" : undefined,
-                    className: cn(
-                      row.original.issue.id === peekedId && PEEKED_TABLE_ROW_CLASS,
-                      CURSOR_ROW_CLASS,
-                      "data-[cursor]:[&>td]:bg-issue-row-hover",
-                    ),
-                  }
-                : undefined
-            }
             renderRow={(row) => {
               if (row.original.kind === "group") {
                 return (

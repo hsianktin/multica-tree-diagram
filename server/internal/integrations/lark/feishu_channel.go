@@ -132,15 +132,14 @@ func channelMessageFromLark(lm InboundMessage) channel.InboundMessage {
 		reply = &channel.ReplyCtx{MessageID: lm.ParentID, RootID: lm.RootID}
 	}
 	return channel.InboundMessage{
-		EventID:            lm.EventID,
-		MessageID:          lm.MessageID,
-		Type:               channelMsgType(lm.MessageType),
-		Text:               lm.Body,
-		CommandText:        lm.CommandBody,
-		HasSelectedContext: lm.HasSelectedContext,
-		ReplyTo:            reply,
-		AddressedToBot:     lm.AddressedToBot,
-		ForceFresh:         lm.ForceFreshSession,
+		EventID:        lm.EventID,
+		MessageID:      lm.MessageID,
+		Type:           channelMsgType(lm.MessageType),
+		Text:           lm.Body,
+		CommandText:    lm.CommandBody,
+		ReplyTo:        reply,
+		AddressedToBot: lm.AddressedToBot,
+		ForceFresh:     lm.ForceFreshSession,
 		Source: channel.Source{
 			ChannelType: channel.TypeFeishu,
 			ChatID:      string(lm.ChatID),
@@ -212,9 +211,8 @@ func newFeishuFactory(deps FeishuChannelDeps) channel.Factory {
 		// cfg.Raw is the per-installation config blob (the channel_installation
 		// .config JSONB): app_id, encrypted app_secret, tenant_key, region, ….
 		// We build a credentials-only Installation from it; the workspace /
-		// agent identity is resolved per message by the Router; ID also scopes receipt verification.
+		// agent identity is resolved per message by the Router, not needed here.
 		inst, err := installationFromRow(db.ChannelInstallation{
-			ID:          cfg.ID,
 			ChannelType: channelTypeFeishu,
 			Config:      cfg.Raw,
 		})
@@ -318,22 +316,12 @@ var _ engine.LeaseStore = (*channelInstallationStore)(nil)
 // channel_installation row into an opaque string. Any change to the platform
 // config (Feishu rotates app_id / app_secret / region on re-install) flips the
 // fingerprint and the Supervisor restarts the connection. The config JSONB
-// carries only the secret ciphertext (never plaintext). Feishu receipt
-// evidence is excluded because it does not change
-// credentials or routing.
+// carries only the secret ciphertext (never plaintext), so hashing it is safe
+// and channel-agnostic — no platform field is read directly.
 func rowFingerprint(row db.ChannelInstallation) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(row.ChannelType))
 	_, _ = h.Write([]byte{0})
-	config := row.Config
-	// Receipt evidence must not rotate an otherwise healthy connection.
-	if row.ChannelType == channelTypeFeishu {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(config, &fields) == nil {
-			delete(fields, "first_message_received_at")
-			config, _ = json.Marshal(fields)
-		}
-	}
-	_, _ = h.Write(config)
+	_, _ = h.Write(row.Config)
 	return hex.EncodeToString(h.Sum(nil))
 }

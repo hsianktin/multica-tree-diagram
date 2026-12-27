@@ -22,7 +22,7 @@ func TestDaemonRPCHandler_TasksClaim(t *testing.T) {
 	taskID := seedQueuedIssueTask(t, ctx, a, rt, i)
 
 	identity := daemonws.ClientIdentity{
-		// User-credential connection (the runtime owner): no daemon id.
+		DaemonID:     "ws-daemon",
 		UserID:       testUserID,
 		WorkspaceID:  testWorkspaceID,
 		WorkspaceIDs: []string{testWorkspaceID},

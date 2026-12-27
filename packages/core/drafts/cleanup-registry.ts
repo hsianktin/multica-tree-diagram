@@ -21,8 +21,7 @@ import { abortAll as abortAllUploads } from "./upload-coordinator";
 export interface DraftCleanupEntry {
   /**
    * Base persist key, before any workspace-slug suffix. For workspace-scoped
-   * stores the real localStorage key is `${storageKey}:${slug}`, followed by
-   * `:${item}` in a store that gives every item a key of its own.
+   * stores the real localStorage key is `${storageKey}:${slug}`.
    */
   storageKey: string;
   /**
@@ -57,11 +56,7 @@ export function clearRegisteredWorkspaceDrafts(
 ): void {
   for (const entry of entries.values()) {
     if (entry.workspaceScoped) {
-      const key = `${entry.storageKey}:${slug}`;
-      adapter.removeItem(key);
-      for (const stored of adapter.keys?.() ?? []) {
-        if (stored.startsWith(`${key}:`)) adapter.removeItem(stored);
-      }
+      adapter.removeItem(`${entry.storageKey}:${slug}`);
     } else {
       adapter.removeItem(entry.storageKey);
     }
@@ -80,24 +75,6 @@ export function resetAllRegisteredDrafts(): void {
   for (const entry of entries.values()) {
     entry.resetInMemory();
   }
-}
-
-/**
- * Persist keys of every registered draft store, split by how they are
- * namespaced. Used to sweep drafts for workspaces whose slugs this process
- * never learned — a cold start that is rejected at the identity probe has no
- * workspace list to enumerate.
- */
-export function registeredDraftKeys(): {
-  workspaceScoped: string[];
-  global: string[];
-} {
-  const workspaceScoped: string[] = [];
-  const global: string[] = [];
-  for (const entry of entries.values()) {
-    (entry.workspaceScoped ? workspaceScoped : global).push(entry.storageKey);
-  }
-  return { workspaceScoped, global };
 }
 
 /** Test-only: drop all registrations. */

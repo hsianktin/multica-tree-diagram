@@ -9,9 +9,6 @@ import {
 } from "@multica/ui/components/ui/sidebar";
 import { renderWithI18n } from "../test/i18n";
 
-/** No stored width: the theme's, or 280px when it sets none. */
-const UNSTORED_SIDEBAR_WIDTH = "clamp(200px, var(--sidebar-panel-width, 280px), 320px)";
-
 describe("left sidebar resizing", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -25,6 +22,7 @@ describe("left sidebar resizing", () => {
 
   it("previews width directly and commits only when the pointer is released", () => {
     const stableConsumerRender = vi.fn();
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
 
     function StableSidebarConsumer() {
       useSidebar();
@@ -38,7 +36,6 @@ describe("left sidebar resizing", () => {
           <StableSidebarConsumer />
           <SidebarRail />
         </Sidebar>
-        <div data-sidebar-resize-consumer />
       </SidebarProvider>,
     );
 
@@ -46,9 +43,6 @@ describe("left sidebar resizing", () => {
     const sidebarContainer = container.querySelector<HTMLElement>("[data-slot='sidebar-container']")!;
     const sidebarGap = container.querySelector<HTMLElement>("[data-slot='sidebar-gap']")!;
     const sidebar = container.querySelector<HTMLElement>("[data-slot='sidebar']")!;
-    const liveWidthConsumer = container.querySelector<HTMLElement>(
-      "[data-sidebar-resize-consumer]",
-    )!;
     const rail = container.querySelector<HTMLButtonElement>("[data-slot='sidebar-rail']")!;
     const setPointerCapture = vi.fn();
     const releasePointerCapture = vi.fn();
@@ -85,22 +79,17 @@ describe("left sidebar resizing", () => {
 
     expect(sidebarGap.style.width).toBe("300px");
     expect(sidebarContainer.style.width).toBe("300px");
-    expect(
-      liveWidthConsumer.style.getPropertyValue("--sidebar-live-width"),
-    ).toBe("300px");
-    expect(wrapper.style.getPropertyValue("--sidebar-width")).toBe(UNSTORED_SIDEBAR_WIDTH);
-    expect(localStorage.getItem("sidebar_width")).toBeNull();
+    expect(wrapper.style.getPropertyValue("--sidebar-width")).toBe("256px");
+    expect(setItem).not.toHaveBeenCalled();
     expect(stableConsumerRender).toHaveBeenCalledTimes(1);
 
     fireEvent.pointerUp(document, { pointerId: 7 });
 
     expect(sidebarGap.style.width).toBe("");
     expect(sidebarContainer.style.width).toBe("");
-    expect(
-      liveWidthConsumer.style.getPropertyValue("--sidebar-live-width"),
-    ).toBe("");
     expect(wrapper.style.getPropertyValue("--sidebar-width")).toBe("300px");
-    expect(localStorage.getItem("sidebar_width")).toBe("300");
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(setItem).toHaveBeenCalledWith("sidebar_width", "300");
     expect(releasePointerCapture).toHaveBeenCalledWith(7);
     expect(wrapper).not.toHaveAttribute("data-sidebar-resizing");
     expect(document.documentElement).not.toHaveAttribute("data-sidebar-resizing");
@@ -111,21 +100,18 @@ describe("left sidebar resizing", () => {
   });
 
   it("restores the committed width and cursor state when pointer capture is cancelled", () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
     const { container } = renderWithI18n(
       <SidebarProvider>
         <Sidebar>
           <SidebarRail />
         </Sidebar>
-        <div data-sidebar-resize-consumer />
       </SidebarProvider>,
     );
 
     const wrapper = container.querySelector<HTMLElement>("[data-slot='sidebar-wrapper']")!;
     const sidebarContainer = container.querySelector<HTMLElement>("[data-slot='sidebar-container']")!;
     const sidebarGap = container.querySelector<HTMLElement>("[data-slot='sidebar-gap']")!;
-    const liveWidthConsumer = container.querySelector<HTMLElement>(
-      "[data-sidebar-resize-consumer]",
-    )!;
     const rail = container.querySelector<HTMLButtonElement>("[data-slot='sidebar-rail']")!;
     rail.setPointerCapture = vi.fn();
     rail.hasPointerCapture = vi.fn(() => true);
@@ -150,18 +136,12 @@ describe("left sidebar resizing", () => {
       pointerId: 8,
     });
     fireEvent.pointerMove(document, { buttons: 1, clientX: 320, pointerId: 8 });
-    expect(
-      liveWidthConsumer.style.getPropertyValue("--sidebar-live-width"),
-    ).toBe("320px");
     fireEvent.pointerCancel(document, { pointerId: 8 });
 
     expect(sidebarGap.style.width).toBe("");
     expect(sidebarContainer.style.width).toBe("");
-    expect(
-      liveWidthConsumer.style.getPropertyValue("--sidebar-live-width"),
-    ).toBe("");
-    expect(wrapper.style.getPropertyValue("--sidebar-width")).toBe(UNSTORED_SIDEBAR_WIDTH);
-    expect(localStorage.getItem("sidebar_width")).toBeNull();
+    expect(wrapper.style.getPropertyValue("--sidebar-width")).toBe("256px");
+    expect(setItem).not.toHaveBeenCalled();
     expect(wrapper).not.toHaveAttribute("data-sidebar-resizing");
     expect(document.documentElement).not.toHaveAttribute("data-sidebar-resizing");
   });

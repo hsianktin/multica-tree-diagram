@@ -18,7 +18,9 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
+// ---------------------------------------------------------------------------
 // Types
+// ---------------------------------------------------------------------------
 
 type LabelResponse struct {
 	ID           string `json:"id"`
@@ -135,7 +137,9 @@ func validateLabelName(raw string) (string, error) {
 	return name, nil
 }
 
+// ---------------------------------------------------------------------------
 // Handlers — label CRUD
+// ---------------------------------------------------------------------------
 
 func (h *Handler) ListLabels(w http.ResponseWriter, r *http.Request) {
 	workspaceID := h.resolveWorkspaceID(r)
@@ -144,12 +148,8 @@ func (h *Handler) ListLabels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
-	if !ok {
-		return
-	}
 	labels, err := h.Queries.ListLabels(r.Context(), db.ListLabelsParams{
-		WorkspaceID: parseUUID(workspaceID), ResourceType: resourceType, HiddenProjectIds: hidden.Param(),
+		WorkspaceID: parseUUID(workspaceID), ResourceType: resourceType,
 	})
 	if err != nil {
 		slog.Warn("ListLabels failed", append(logger.RequestAttrs(r), "error", err)...)
@@ -307,7 +307,6 @@ func (h *Handler) UpdateLabel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) DeleteLabel(w http.ResponseWriter, r *http.Request) {
-	r = h.withWakeupActor(r)
 	id := chi.URLParam(r, "id")
 	workspaceID := h.resolveWorkspaceID(r)
 	userID, ok := requireUserID(w, r)
@@ -322,30 +321,13 @@ func (h *Handler) DeleteLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tx, err := h.beginWakeupWrite(r.Context())
+	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to start transaction")
 		return
 	}
 	defer tx.Rollback(r.Context())
 	qtx := h.Queries.WithTx(tx)
-
-	// DeleteLabel is :one RETURNING id — ErrNoRows means the label wasn't in
-	// this workspace (404). Any other error is a real 500.
-	//
-	// The label goes first: every attach locks it FOR KEY SHARE, so holding it
-	// makes the cleanups below complete (see DeleteLabel).
-	if _, err := qtx.DeleteLabel(r.Context(), db.DeleteLabelParams{
-		ID: idUUID, WorkspaceID: wsUUID,
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "label not found")
-			return
-		}
-		slog.Warn("DeleteLabel failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to delete label")
-		return
-	}
 
 	// Keep every relationship cleanup and the catalog deletion atomic. The
 	// resource-label junctions intentionally use application-level cleanup
@@ -360,6 +342,20 @@ func (h *Handler) DeleteLabel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	// DeleteLabel is :one RETURNING id — ErrNoRows means the label wasn't in
+	// this workspace (404). Any other error is a real 500.
+	if _, err := qtx.DeleteLabel(r.Context(), db.DeleteLabelParams{
+		ID: idUUID, WorkspaceID: wsUUID,
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "label not found")
+			return
+		}
+		slog.Warn("DeleteLabel failed", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to delete label")
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to commit label deletion")
 		return
@@ -368,7 +364,9 @@ func (h *Handler) DeleteLabel(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ---------------------------------------------------------------------------
 // Handlers — issue↔label attach/detach
+// ---------------------------------------------------------------------------
 
 type AttachLabelRequest struct {
 	LabelID string `json:"label_id"`
@@ -418,7 +416,6 @@ func (h *Handler) ListLabelsForIssue(w http.ResponseWriter, r *http.Request) {
 
 // AttachLabel attaches a label to an issue.
 func (h *Handler) AttachLabel(w http.ResponseWriter, r *http.Request) {
-	r = h.withWakeupActor(r)
 	issueID := chi.URLParam(r, "id")
 	userID, ok := requireUserID(w, r)
 	if !ok {
@@ -461,12 +458,10 @@ func (h *Handler) AttachLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	attached, err := wakeupWrite(h, r, func(q *db.Queries) (db.AttachLabelToIssueRow, error) {
-		return q.AttachLabelToIssue(r.Context(), db.AttachLabelToIssueParams{
-			IssueID:     issue.ID,
-			LabelID:     labelID,
-			WorkspaceID: issue.WorkspaceID,
-		})
+	attached, err := h.Queries.AttachLabelToIssue(r.Context(), db.AttachLabelToIssueParams{
+		IssueID:     issue.ID,
+		LabelID:     labelID,
+		WorkspaceID: issue.WorkspaceID,
 	})
 	if err != nil {
 		slog.Warn("AttachLabelToIssue failed", append(logger.RequestAttrs(r), "error", err)...)
@@ -484,18 +479,11 @@ func (h *Handler) AttachLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := labelsToResponse(labels)
-	workspaceID := uuidToString(issue.WorkspaceID)
-	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 	if attached.Changed {
-		h.publish(protocol.EventIssueLabelsChanged, workspaceID, actorType, actorID, map[string]any{
+		h.publish(protocol.EventIssueLabelsChanged, uuidToString(issue.WorkspaceID), "member", userID, map[string]any{
 			"issue_id":       uuidToString(issue.ID),
 			"labels":         resp,
 			"issue_revision": attached.IssueRevision,
-		})
-		h.recordIssueActivity(r.Context(), issue.WorkspaceID, issue.ID, actorType, actorID, "label_added", map[string]string{
-			"label_id":    uuidToString(label.ID),
-			"label_name":  label.Name,
-			"label_color": label.Color,
 		})
 	}
 	payload := map[string]any{"labels": resp}
@@ -507,7 +495,6 @@ func (h *Handler) AttachLabel(w http.ResponseWriter, r *http.Request) {
 
 // DetachLabel removes a label from an issue.
 func (h *Handler) DetachLabel(w http.ResponseWriter, r *http.Request) {
-	r = h.withWakeupActor(r)
 	issueID := chi.URLParam(r, "id")
 	labelID := chi.URLParam(r, "labelId")
 	userID, ok := requireUserID(w, r)
@@ -544,12 +531,10 @@ func (h *Handler) DetachLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detached, err := wakeupWrite(h, r, func(q *db.Queries) (db.DetachLabelFromIssueRow, error) {
-		return q.DetachLabelFromIssue(r.Context(), db.DetachLabelFromIssueParams{
-			IssueID:     issue.ID,
-			LabelID:     labelUUID,
-			WorkspaceID: issue.WorkspaceID,
-		})
+	detached, err := h.Queries.DetachLabelFromIssue(r.Context(), db.DetachLabelFromIssueParams{
+		IssueID:     issue.ID,
+		LabelID:     labelUUID,
+		WorkspaceID: issue.WorkspaceID,
 	})
 	if err != nil {
 		slog.Warn("DetachLabelFromIssue failed", append(logger.RequestAttrs(r), "error", err)...)
@@ -563,18 +548,11 @@ func (h *Handler) DetachLabel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := labelsToResponse(labels)
-	workspaceID := uuidToString(issue.WorkspaceID)
-	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 	if detached.Changed {
-		h.publish(protocol.EventIssueLabelsChanged, workspaceID, actorType, actorID, map[string]any{
+		h.publish(protocol.EventIssueLabelsChanged, uuidToString(issue.WorkspaceID), "member", userID, map[string]any{
 			"issue_id":       uuidToString(issue.ID),
 			"labels":         resp,
 			"issue_revision": detached.IssueRevision,
-		})
-		h.recordIssueActivity(r.Context(), issue.WorkspaceID, issue.ID, actorType, actorID, "label_removed", map[string]string{
-			"label_id":    uuidToString(label.ID),
-			"label_name":  label.Name,
-			"label_color": label.Color,
 		})
 	}
 	payload := map[string]any{"labels": resp}
@@ -584,7 +562,9 @@ func (h *Handler) DetachLabel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, payload)
 }
 
+// ---------------------------------------------------------------------------
 // Handlers — agent/skill↔label attach/detach
+// ---------------------------------------------------------------------------
 
 func (h *Handler) ListLabelsForAgent(w http.ResponseWriter, r *http.Request) {
 	agent, ok := h.loadAgentForUser(w, r, chi.URLParam(r, "id"))

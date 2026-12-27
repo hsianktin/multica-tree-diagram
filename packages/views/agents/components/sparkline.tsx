@@ -3,7 +3,6 @@
 interface ActivityBucketLike {
   total: number;
   failed: number;
-  completed: number;
 }
 
 interface SparklineProps {
@@ -22,18 +21,17 @@ interface SparklineProps {
 const SUCCESS_FILL = "var(--color-brand)";
 const SUCCESS_OPACITY = 0.6;
 const FAILED_FILL = "var(--color-destructive)";
-const NEUTRAL_FILL = "var(--color-muted-foreground)";
 const BASELINE_FILL = "var(--color-muted-foreground)";
 const BASELINE_OPACITY = 0.25;
 
 /**
- * Stacked bar sparkline — completed bottom, failed top, cancelled neutral.
- * Two dimensions:
+ * Stacked bar sparkline — success bottom, failure top. One row, one shape,
+ * two dimensions:
  *
  *   - **Column height** = total throughput that day (per-component scaled
  *     so a quiet agent reads "its own shape", not flattened by a noisy
  *     neighbour).
- *   - **Red share** = failed runs / all activity. A 100-runs-1-failed agent and a
+ *   - **Red share** = failure rate. A 100-runs-1-failed agent and a
  *     100-runs-99-failed agent must be told apart at scan speed; the only
  *     way to do that with a single column is to encode the second
  *     dimension *inside* the column.
@@ -120,37 +118,17 @@ export function Sparkline({
                 Math.max(1, Math.round((usableH * b.failed) / scaleDenominator)),
               )
             : 0;
-        // Only completed runs earn a success segment. Whatever is left over
-        // — cancellations — is neither success nor failure, so it reads
-        // neutral rather than inflating the brand-coloured share.
-        const completedH =
-          b.completed > 0
-            ? Math.min(
-                totalH - failedH,
-                Math.max(1, Math.round((usableH * b.completed) / scaleDenominator)),
-              )
-            : 0;
-        const neutralH = totalH - failedH - completedH;
+        const successH = totalH - failedH;
         const colTop = baselineY - totalH;
         return (
           <g key={i}>
-            {completedH > 0 && (
-              <rect
-                x={x}
-                y={colTop + failedH + neutralH}
-                width={colWidth}
-                height={completedH}
-                fill={SUCCESS_FILL}
-                fillOpacity={SUCCESS_OPACITY}
-              />
-            )}
-            {neutralH > 0 && (
+            {successH > 0 && (
               <rect
                 x={x}
                 y={colTop + failedH}
                 width={colWidth}
-                height={neutralH}
-                fill={NEUTRAL_FILL}
+                height={successH}
+                fill={SUCCESS_FILL}
                 fillOpacity={SUCCESS_OPACITY}
               />
             )}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +29,6 @@ type taskContextMarkerFile struct {
 	AgentID       string `json:"agent_id,omitempty"`
 	IssueID       string `json:"issue_id,omitempty"`
 	ChatSessionID string `json:"chat_session_id,omitempty"`
-	DocID         string `json:"doc_id,omitempty"`
 }
 
 // EnsureWorkspacesRootMarker writes a persistent daemon-task marker at
@@ -119,17 +119,8 @@ func writeWorkspacesRootMarkerAtomic(path string, data []byte) error {
 	return nil
 }
 
-// writeContextFiles writes the task's sidecar files: the task-context marker,
-// agent skills in the appropriate provider-native location, and project
-// resources.
-//
-// It deliberately writes no per-task Markdown brief. There used to be an
-// .agent_context/issue_context.md carrying the issue id, trigger comment id,
-// handoff note, quick-create input, and autopilot run data — every one of
-// which the runtime brief and the per-turn user message already carry. No
-// provider read the file (nothing in either surface pointed at it), so it was
-// a third copy that had to be kept in sync with the two that agents actually
-// see, for no reader at all (MUL-6984).
+// writeContextFiles renders and writes .agent_context/issue_context.md and
+// skills into the appropriate provider-native location.
 //
 // Claude:      skills → {workDir}/.claude/skills/{name}/SKILL.md  (native discovery)
 // CodeBuddy:   skills → {workDir}/.codebuddy/skills/{name}/SKILL.md  (native discovery — CodeBuddy is a Claude Code fork but uses its own config directory, not .claude/; see https://www.codebuddy.ai/docs/cli/skills)
@@ -138,7 +129,7 @@ func writeWorkspacesRootMarkerAtomic(path string, data []byte) error {
 // Copilot:     skills → {workDir}/.github/skills/{name}/SKILL.md  (native project-level discovery)
 // OpenCode:    skills → {workDir}/.opencode/skills/{name}/SKILL.md  (native discovery)
 // OpenClaw:    skills → {workDir}/skills/{name}/SKILL.md  (native discovery — paired with a per-task synthesized openclaw-config.json that pins agents.defaults.workspace to workDir; see openclaw_config.go)
-// Pi:          skills → {workDir}/.pi/skills/{name}/SKILL.md  (explicit --skill loading)
+// Pi:          skills → {workDir}/.pi/skills/{name}/SKILL.md  (native discovery)
 // Cursor:      skills → {workDir}/.cursor/skills/{name}/SKILL.md  (native discovery)
 // Kimi:        skills → {workDir}/.kimi/skills/{name}/SKILL.md  (native discovery)
 // Reasonix:    skills → {workDir}/.reasonix/skills/{name}/SKILL.md  (native discovery)
@@ -146,10 +137,8 @@ func writeWorkspacesRootMarkerAtomic(path string, data []byte) error {
 // Kiro:        skills → {workDir}/.kiro/skills/{name}/SKILL.md  (native discovery)
 // Qoder/Qoder CN: skills → {workDir}/.qoder/skills/{name}/SKILL.md  (project-level; see the provider docs)
 // Qwen Code:    skills → {workDir}/.qwen/skills/{name}/SKILL.md  (native project-level discovery)
-// QwenPaw:      sidecar → {workDir}/.qwenpaw/skills/{name}/SKILL.md;
-// actual discovery uses per-task qwenpaw-workspace/skills passed via --workspace
+// QwenPaw:      skills → {workDir}/.qwenpaw/skills/{name}/SKILL.md  (native project-level discovery)
 // MiniMax Code: skills → {workDir}/.minimax/skills/{name}/SKILL.md  (native project-level discovery)
-// Muse Code:   skills → {workDir}/.agents/skills/{name}/SKILL.md  (native project-level discovery)
 // Antigravity: skills → {workDir}/.agents/skills/{name}/SKILL.md  (native discovery — see https://antigravity.google/docs/gcli-migration "Workspace skills")
 // Default:     skills → {workDir}/.agent_context/skills/{name}/SKILL.md
 //
@@ -159,25 +148,35 @@ func writeWorkspacesRootMarkerAtomic(path string, data []byte) error {
 // state for local_directory tasks. Callers that don't need cleanup —
 // cloud-mode tasks whose envRoot is wiped wholesale by the GC loop — may
 // pass nil to skip the bookkeeping entirely.
-func writeContextFiles(workDir, provider string, ctx TaskContextForEnv, manifest *sidecarManifest) ([]string, error) {
-	return writeContextFilesTracked(workDir, provider, ctx, manifest, nil)
-}
-
-// writeContextFilesTracked additionally records, when installed is non-nil,
-// each successful skill write's absolute directory keyed by skill ID.
-func writeContextFilesTracked(workDir, provider string, ctx TaskContextForEnv, manifest *sidecarManifest, installed map[string]string) ([]string, error) {
+func writeContextFiles(workDir, provider string, ctx TaskContextForEnv, manifest *sidecarManifest) error {
 	if err := writeTaskContextMarker(workDir, ctx, manifest); err != nil {
-		return nil, err
+		return err
 	}
 
-	// Quick-create runs only file an issue; skip materializing agent skills
-	// and project resource sidecars on disk so native provider skill discovery
-	// cannot auto-load execution skills during issue creation (MUL-11485).
-	if classifyTask(ctx) == kindQuickCreate {
-		return nil, nil
+	contextDir := filepath.Join(workDir, ".agent_context")
+	if err := recordMkdirAll(contextDir, 0o755, manifest); err != nil {
+		return fmt.Errorf("create .agent_context dir: %w", err)
+	}
+	if err := writeCompositionManifest(workDir, composeRuntimeContext(provider, ctx), manifest); err != nil {
+		return fmt.Errorf("write context composition manifest: %w", err)
 	}
 
-	preparedSkillNames := resolveSkillSlugs(ctx.AgentSkills)
+	content := renderIssueContext(provider, ctx)
+	path := filepath.Join(contextDir, "issue_context.md")
+	if err := recordWriteFile(path, []byte(content), 0o644, manifest); err != nil {
+		// A pre-existing path means the user already owns
+		// .agent_context/issue_context.md — either they created it
+		// themselves or it survived from a crashed prior run we can't
+		// safely distinguish from intentional content. Refusing the
+		// write is the correct call: the runtime brief (CLAUDE.md /
+		// AGENTS.md) already carries every fact this file
+		// would, so the agent runs fine without the sidecar copy.
+		// Anything else is a real failure.
+		if !errors.Is(err, errPathPreExists) {
+			return fmt.Errorf("write issue_context.md: %w", err)
+		}
+	}
+
 	if len(ctx.AgentSkills) > 0 {
 		// Hermes materializes skills into its per-task HERMES_HOME/skills during
 		// Prepare (Hermes has no workspace-relative discovery), so it needs no
@@ -186,13 +185,12 @@ func writeContextFilesTracked(workDir, provider string, ctx TaskContextForEnv, m
 		if provider != "hermes" {
 			skillsDir, err := resolveSkillsDir(workDir, provider, manifest)
 			if err != nil {
-				return nil, fmt.Errorf("resolve skills dir: %w", err)
+				return fmt.Errorf("resolve skills dir: %w", err)
 			}
 			// Codex skills are written to codex-home in Prepare; skip here.
 			if provider != "codex" {
-				preparedSkillNames, err = writeSkillFilesWithNamesTracked(skillsDir, ctx.AgentSkills, manifest, installed)
-				if err != nil {
-					return nil, fmt.Errorf("write skill files: %w", err)
+				if err := writeSkillFiles(skillsDir, ctx.AgentSkills, manifest); err != nil {
+					return fmt.Errorf("write skill files: %w", err)
 				}
 			}
 		}
@@ -204,10 +202,42 @@ func writeContextFilesTracked(workDir, provider string, ctx TaskContextForEnv, m
 	// meta skill content always lists what the agent should expect).
 	if err := writeProjectResources(workDir, ctx, manifest); err != nil {
 		// Caller logs warnings; avoid noisy returns for non-fatal context.
-		return preparedSkillNames, fmt.Errorf("write project resources: %w", err)
+		return fmt.Errorf("write project resources: %w", err)
 	}
 
-	return preparedSkillNames, nil
+	return nil
+}
+
+func writeCompositionManifest(workDir string, composition ContextComposition, manifest *sidecarManifest) error {
+	data, err := composition.ManifestJSON()
+	if err != nil {
+		return fmt.Errorf("marshal context composition manifest: %w", err)
+	}
+	data = append(data, '\n')
+	path := filepath.Join(workDir, ContextCompositionManifestRelPath)
+	if manifest != nil {
+		if err := recordWriteFile(path, data, 0o644, manifest); err != nil {
+			if errors.Is(err, errPathPreExists) {
+				return nil
+			}
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if existing, err := os.ReadFile(path); err == nil {
+		var owned ContextCompositionManifest
+		if json.Unmarshal(existing, &owned) != nil || owned.ManagedBy != contextCompositionManagedBy {
+			// A repository may already own this diagnostic-looking path. Never
+			// replace it merely because the provider config is being refreshed.
+			return nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 func writeTaskContextMarker(workDir string, ctx TaskContextForEnv, manifest *sidecarManifest) error {
@@ -223,7 +253,6 @@ func writeTaskContextMarker(workDir string, ctx TaskContextForEnv, manifest *sid
 		AgentID:       ctx.AgentID,
 		IssueID:       ctx.IssueID,
 		ChatSessionID: ctx.ChatSessionID,
-		DocID:         ctx.DocID,
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -257,10 +286,11 @@ func writeTaskContextMarker(workDir string, ctx TaskContextForEnv, manifest *sid
 // directory. Schema is intentionally a thin pass-through of the API response
 // so consumers (skills, future tooling) don't need a separate parser.
 type projectResourceFile struct {
-	ProjectID          string                  `json:"project_id,omitempty"`
-	ProjectTitle       string                  `json:"project_title,omitempty"`
-	ProjectDescription string                  `json:"project_description,omitempty"`
-	Resources          []ProjectResourceForEnv `json:"resources"`
+	ProjectID          string                         `json:"project_id,omitempty"`
+	ProjectTitle       string                         `json:"project_title,omitempty"`
+	ProjectDescription string                         `json:"project_description,omitempty"`
+	Resources          []ProjectResourceForEnv        `json:"resources"`
+	HomeLinks          []ProjectHomeLinkSectionForEnv `json:"home_links,omitempty"`
 }
 
 // MarshalJSON renders the resource_ref field as raw JSON instead of a base64
@@ -309,6 +339,7 @@ func writeProjectResources(workDir string, ctx TaskContextForEnv, manifest *side
 		ProjectTitle:       ctx.ProjectTitle,
 		ProjectDescription: ctx.ProjectDescription,
 		Resources:          resources,
+		HomeLinks:          ctx.ProjectHomeLinks,
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -342,7 +373,7 @@ func resolveSkillsDir(workDir, provider string, manifest *sidecarManifest) (stri
 // skillsDirPath returns the provider-native skills parent directory under
 // workDir WITHOUT creating it or recording anything. resolveSkillsDir wraps
 // this with the MkdirAll/manifest bookkeeping; the reuse-path skill rollback
-// (cleanupSidecars) needs the bare path with no side effects so
+// (removeReusedManagedSkillDirs) needs the bare path with no side effects so
 // it can match the managed skill roots the prior manifest recorded.
 func skillsDirPath(workDir, provider string) string {
 	// Built-in runtime identities (e.g. "omp") declare their skills dir in
@@ -375,10 +406,6 @@ func skillsDirPath(workDir, provider string) string {
 		// without those, OpenCode walks from the daemon's inherited PWD and
 		// misses .opencode/skills + AGENTS.md entirely (MUL-2416).
 		return filepath.Join(workDir, ".opencode", "skills")
-	case "codearts":
-		// CodeArts Agent discovers project skills from its provider-owned
-		// .codeartsdoer/skills directory.
-		return filepath.Join(workDir, ".codeartsdoer", "skills")
 	case "deveco":
 		// DevEco Code (Huawei's OpenCode fork) natively discovers project
 		// skills from .deveco/skills/ in the workdir, mirroring OpenCode's
@@ -395,7 +422,7 @@ func skillsDirPath(workDir, provider string) string {
 		// no openclaw scan path ever inspected.
 		return filepath.Join(workDir, "skills")
 	case "pi":
-		// The Pi backend explicitly loads skills from .pi/skills/ via --skill.
+		// Pi natively discovers skills from .pi/skills/ in the workdir.
 		return filepath.Join(workDir, ".pi", "skills")
 	case "cursor":
 		// Cursor natively discovers skills from .cursor/skills/ in the workdir.
@@ -412,6 +439,11 @@ func skillsDirPath(workDir, provider string) string {
 		// DSH scans both .dsh/skills and .agents/skills. Prefer its branded
 		// project root so runtime-specific skills stay isolated.
 		return filepath.Join(workDir, ".dsh", "skills")
+	case "freehand":
+		// Freehand reads .freehand/skills/ (and .agents/skills/) of a folder it
+		// trusts. Prefer its branded tree so a task's skills stay with the
+		// provider that produced them.
+		return filepath.Join(workDir, ".freehand", "skills")
 	case "kiro":
 		// Kiro CLI auto-discovers project-level skills from .kiro/skills/
 		// in the workdir.
@@ -424,10 +456,6 @@ func skillsDirPath(workDir, provider string) string {
 	case "qwen":
 		// Qwen Code discovers project-level skills from .qwen/skills/ in the workdir.
 		return filepath.Join(workDir, ".qwen", "skills")
-	case "amp":
-		return filepath.Join(workDir, ".agents", "skills")
-	case "droid":
-		return filepath.Join(workDir, ".factory", "skills")
 	case "qwenpaw":
 		// QwenPaw discovers workspace-level skills from <workDir>/skill_pool/.
 		// See get_workspace_skills_dir in QwenPaw's skill_system/store.py.
@@ -435,13 +463,6 @@ func skillsDirPath(workDir, provider string) string {
 	case "mcode":
 		// MiniMax Code discovers project-level skills from .minimax/skills/.
 		return filepath.Join(workDir, ".minimax", "skills")
-	case "devin":
-		return filepath.Join(workDir, ".devin", "skills")
-	case "zcode":
-		return filepath.Join(workDir, ".zcode", "skills")
-	case "muse":
-		// Muse's native project root: https://meta-models.github.io/muse-code-sdk/next/guides/extend/skills/
-		return filepath.Join(workDir, ".agents", "skills")
 	case "traecli":
 		// Official TRAE CLI discovers project-level skills from .traecli/skills/
 		// in the workdir (global skills live in ~/.traecli/skills). See
@@ -595,14 +616,6 @@ func isFrontmatterValidYAML(content string) bool {
 	}
 	var m map[string]any
 	return yaml.Unmarshal([]byte(fmBody), &m) == nil
-}
-
-// SkillBody removes a complete frontmatter block for explicit prompt
-// injection. Malformed/unclosed frontmatter is preserved instead of dropping
-// skill text.
-func SkillBody(content string) string {
-	_, body, _ := frontmatterParts(content)
-	return body
 }
 
 // frontmatterParts splits content into the raw YAML frontmatter body (the text
@@ -972,22 +985,8 @@ func sanitizeSkillName(name string) string {
 // skill entirely (which would silently drop a Multica skill the agent
 // expects to see).
 func writeSkillFiles(skillsDir string, skills []SkillContextForEnv, manifest *sidecarManifest) error {
-	return writeSkillFilesTracked(skillsDir, skills, manifest, nil)
-}
-
-// writeSkillFilesTracked additionally records, when installed is non-nil,
-// each successful write's absolute directory by skill ID.
-func writeSkillFilesTracked(skillsDir string, skills []SkillContextForEnv, manifest *sidecarManifest, installed map[string]string) error {
-	_, err := writeSkillFilesWithNamesTracked(skillsDir, skills, manifest, installed)
-	return err
-}
-
-// writeSkillFilesWithNamesTracked additionally records, when installed is
-// non-nil, each successful write's absolute directory by skill ID, so
-// explicit invocation never has to repeat the allocator.
-func writeSkillFilesWithNamesTracked(skillsDir string, skills []SkillContextForEnv, manifest *sidecarManifest, installed map[string]string) ([]string, error) {
 	if err := recordMkdirAll(skillsDir, 0o755, manifest); err != nil {
-		return nil, fmt.Errorf("create skills dir: %w", err)
+		return fmt.Errorf("create skills dir: %w", err)
 	}
 
 	// resolveSkillSlugs deduplicates within the batch first, so two skills whose
@@ -997,15 +996,14 @@ func writeSkillFilesWithNamesTracked(skillsDir string, skills []SkillContextForE
 	// allocateCollisionFreeSkillDir still runs on top, for collisions against
 	// directories we did not write (user-installed skills).
 	batchSlugs := resolveSkillSlugs(skills)
-	preparedSkillNames := make([]string, len(skills))
 
 	for i, skill := range skills {
 		slug, dir, err := allocateCollisionFreeSkillDir(skillsDir, batchSlugs[i])
 		if err != nil {
-			return nil, fmt.Errorf("allocate skill dir for %q: %w", skill.Name, err)
+			return fmt.Errorf("allocate skill dir for %q: %w", skill.Name, err)
 		}
 		if err := recordMkdirAll(dir, 0o755, manifest); err != nil {
-			return nil, err
+			return err
 		}
 
 		// ensureSkillFrontmatter synthesises a `name:` value when the
@@ -1015,7 +1013,7 @@ func writeSkillFilesWithNamesTracked(skillsDir string, skills []SkillContextForE
 		// stay consistent.
 		body := ensureSkillFrontmatter(skill.Content, slug, skill.Description)
 		if err := recordWriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o644, manifest); err != nil {
-			return nil, err
+			return err
 		}
 
 		// Write supporting files. The skill directory is collision-
@@ -1037,17 +1035,96 @@ func writeSkillFilesWithNamesTracked(skillsDir string, skills []SkillContextForE
 			}
 			fpath := filepath.Join(dir, f.Path)
 			if err := recordMkdirAll(filepath.Dir(fpath), 0o755, manifest); err != nil {
-				return nil, err
+				return err
 			}
 			if err := recordWriteFile(fpath, []byte(f.Content), 0o644, manifest); err != nil {
-				return nil, err
+				return err
 			}
 		}
-		if installed != nil && skill.ID != "" {
-			installed[skill.ID] = dir
-		}
-		preparedSkillNames[i] = slug
 	}
 
-	return preparedSkillNames, nil
+	return nil
+}
+
+// renderIssueContext builds the markdown content for issue_context.md.
+func renderIssueContext(provider string, ctx TaskContextForEnv) string {
+	if ctx.AutopilotRunID != "" {
+		return renderAutopilotContext(ctx)
+	}
+	if ctx.QuickCreatePrompt != "" {
+		return renderQuickCreateContext(ctx)
+	}
+
+	var b strings.Builder
+
+	b.WriteString("# Task Assignment\n\n")
+	fmt.Fprintf(&b, "**Issue ID:** %s\n\n", ctx.IssueID)
+
+	if ctx.TriggerCommentID != "" {
+		b.WriteString("**Trigger:** Comment Reply\n")
+		b.WriteString("**Triggering comment ID:** `" + ctx.TriggerCommentID + "`\n\n")
+	} else {
+		b.WriteString("**Trigger:** New Assignment\n\n")
+	}
+
+	// Assignment handoff note (MUL-3375): the assigner's scoping instruction for
+	// this run. Distinct from a comment — there is no thread to reply to.
+	if ctx.HandoffNote != "" {
+		b.WriteString("## Handoff Note\n\n")
+		b.WriteString("The person who assigned this issue left this instruction for the run. Treat it as scope guidance and follow it before doing anything broader:\n\n")
+		fmt.Fprintf(&b, "> %s\n\n", ctx.HandoffNote)
+	}
+
+	b.WriteString("## Quick Start\n\n")
+	fmt.Fprintf(&b, "Run `multica issue get %s --output json` to fetch the full issue details.\n\n", ctx.IssueID)
+
+	return b.String()
+}
+
+// renderQuickCreateContext renders issue_context.md for quick-create tasks.
+// This file carries only task data (the user input). Behavioral rules and
+// guardrails live in AGENTS.md (runtime config) and the per-turn prompt to
+// avoid redundancy and conflicting instructions; the skill index lives in the
+// runtime brief like every other kind (MUL-5529).
+func renderQuickCreateContext(ctx TaskContextForEnv) string {
+	var b strings.Builder
+	b.WriteString("# Quick Create\n\n")
+	b.WriteString("**Trigger:** Quick-create modal\n\n")
+	b.WriteString("## User input\n\n")
+	b.WriteString("> ")
+	b.WriteString(ctx.QuickCreatePrompt)
+	b.WriteString("\n\n")
+	return b.String()
+}
+
+func renderAutopilotContext(ctx TaskContextForEnv) string {
+	var b strings.Builder
+
+	b.WriteString("# Autopilot Run\n\n")
+	fmt.Fprintf(&b, "**Autopilot run ID:** %s\n\n", ctx.AutopilotRunID)
+	if ctx.AutopilotID != "" {
+		fmt.Fprintf(&b, "**Autopilot ID:** %s\n\n", ctx.AutopilotID)
+	}
+	if ctx.AutopilotTitle != "" {
+		fmt.Fprintf(&b, "**Title:** %s\n\n", ctx.AutopilotTitle)
+	}
+	if ctx.AutopilotSource != "" {
+		fmt.Fprintf(&b, "**Trigger source:** %s\n\n", ctx.AutopilotSource)
+	}
+	if ctx.AutopilotTriggerPayload != "" {
+		fmt.Fprintf(&b, "## Trigger Payload\n\n```json\n%s\n```\n\n", ctx.AutopilotTriggerPayload)
+	}
+
+	b.WriteString("## Quick Start\n\n")
+	b.WriteString("This is a run-only autopilot task with no assigned issue. Do not run `multica issue get` unless the autopilot instructions explicitly ask you to create or update an issue.\n\n")
+	if ctx.AutopilotID != "" {
+		fmt.Fprintf(&b, "Run `multica autopilot get %s --output json` if you need the full autopilot configuration.\n\n", ctx.AutopilotID)
+	}
+	if strings.TrimSpace(ctx.AutopilotDescription) != "" {
+		b.WriteString("## Autopilot Instructions\n\n")
+		b.WriteString(ctx.AutopilotDescription)
+		b.WriteString("\n\n")
+	}
+
+	return b.String()
 }

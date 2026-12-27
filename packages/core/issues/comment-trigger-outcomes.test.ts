@@ -4,6 +4,7 @@ import {
   unhandledCommentTriggerOutcomes,
   mentionLabelsByTarget,
   blockedTriggerLabel,
+  parseConversationMentions,
 } from "./comment-trigger-outcomes";
 
 // MUL-4525 §2: the create/edit comment response's trigger_outcomes drive the
@@ -75,5 +76,13 @@ describe("mentionLabelsByTarget", () => {
   it("returns an empty map for content with no mentions", () => {
     expect(mentionLabelsByTarget("just text").size).toBe(0);
     expect(mentionLabelsByTarget("").size).toBe(0);
+  });
+});
+
+describe("parseConversationMentions", () => {
+  it("finds addressed objects and ignores references", () => {
+    const content = "[MUL-1](mention://issue/aa-1) then [@Lemma \\[2\\]](mention://node/bb-2) and [@Go](mention://agent/cc-3)";
+    expect(parseConversationMentions(content)).toEqual([{ label: "Lemma [2]", type: "node", id: "bb-2" }]);
+    expect(mentionLabelsByTarget(content).get("node:bb-2")).toBe("Lemma [2]");
   });
 });

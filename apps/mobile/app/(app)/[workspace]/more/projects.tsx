@@ -28,12 +28,10 @@ import { IconButton } from "@/components/ui/icon-button";
 import { ProjectRow } from "@/components/project/project-row";
 import { projectListOptions } from "@/data/queries/projects";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useT } from "@/lib/i18n";
 
 export default function ProjectsPage() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const { t } = useT("projects");
 
   const { data, isLoading, error, refetch, isRefetching } = useQuery(
     projectListOptions(wsId),
@@ -41,7 +39,7 @@ export default function ProjectsPage() {
 
   const sorted = useMemo(() => {
     if (!data) return [];
-    return data.filter((p) => !p.archived_at).sort(
+    return [...data].sort(
       (a, b) =>
         new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
     );
@@ -66,12 +64,11 @@ export default function ProjectsPage() {
       ) : error ? (
         <View className="px-4 gap-3 pt-4">
           <Text className="text-sm text-destructive">
-            {t("errors.load_failed", {
-              message: error instanceof Error ? error.message : "unknown",
-            })}
+            Failed to load projects:{" "}
+            {error instanceof Error ? error.message : "unknown error"}
           </Text>
           <Button variant="outline" onPress={() => refetch()}>
-            <Text>{t("common:actions.retry")}</Text>
+            <Text>Retry</Text>
           </Button>
         </View>
       ) : sorted.length === 0 ? (
@@ -102,25 +99,27 @@ export default function ProjectsPage() {
 }
 
 function PlusButton({ onPress }: { onPress: () => void }) {
-  const { t } = useT("projects");
   return (
     <IconButton
       name="add"
       onPress={onPress}
-      accessibilityLabel={t("navigation:routes.new_project")}
+      accessibilityLabel="New project"
     />
   );
 }
 
 function EmptyState({ onCreate }: { onCreate: () => void }) {
-  const { t } = useT("projects");
   return (
     <View className="flex-1 items-center justify-center px-6 gap-4">
       <Text className="text-base font-medium text-foreground">
-        {t("list.empty")}
+        No projects yet
+      </Text>
+      <Text className="text-sm text-muted-foreground text-center">
+        Group related issues into a project to track progress and assign a
+        lead.
       </Text>
       <Button variant="default" onPress={onCreate}>
-        <Text>{t("common:actions.create")}</Text>
+        <Text>Create project</Text>
       </Button>
     </View>
   );

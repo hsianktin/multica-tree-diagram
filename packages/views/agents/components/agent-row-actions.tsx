@@ -1,20 +1,19 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   AlertCircle,
-  Archive,
   Copy,
   ExternalLink,
+  MoreHorizontal,
   RotateCcw,
-  Settings2,
   Square,
-} from "@multica/ui/icons";
+  Trash2,
+} from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { Agent } from "@multica/core/types";
 import type { AgentPresenceDetail } from "@multica/core/agents";
-import { isArchivableAgent, isMikaAgent } from "@multica/core/onboarding";
 import { api } from "@multica/core/api";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
@@ -30,13 +29,14 @@ import {
   AlertDialogTitle,
 } from "@multica/ui/components/ui/alert-dialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
 import { useT } from "../../i18n";
 import { AppLink, useIntentNavigate } from "../../navigation";
-import { CollectionRowMenu } from "../../layout/collection-list";
-import { V1AgentSidebarMenuItem } from "../../layout/v1-agent-sidebar-toggle";
 
 interface AgentRowActionsProps {
   agent: Agent;
@@ -50,28 +50,24 @@ interface AgentRowActionsProps {
   // this agent's config as a template. A href rather than a callback so the
   // menu item is a real link (modifier-click opens it in a new tab).
   duplicateHref: string;
-  /** Items for the top of the menu, for actions only one surface offers. */
-  leading?: ReactNode;
-  /** For rows that open the menu only on right-click. */
-  triggerHidden?: boolean;
-  /** Optional pre-computed latest 1:1 DM timestamp for V1 sidebar toggle. */
-  lastChatAt?: number;
 }
 
 /**
  * Per-row dropdown menu for the agents list. The set of actions is derived
  * from (a) the agent's lifecycle state (active vs archived) and (b) the
  * caller's permission level. "Open in new tab" applies to every row, so the
- * trigger always renders. The same items open on right-click.
+ * trigger always renders.
+ *
+ * The row is a plain `<div>` whose whole-row navigation is a mouse `onClick`
+ * (see `useRowLink`), not an ancestor `<a>`. The host cell stops click
+ * propagation so opening this menu never navigates the row; the trigger
+ * itself needs no guard. Menu and dialog content is portaled out of the row.
  */
 export function AgentRowActions({
   agent,
   presence,
   canManage,
   duplicateHref,
-  leading,
-  triggerHidden,
-  lastChatAt,
 }: AgentRowActionsProps) {
   const { t } = useT("agents");
   const { t: tCommon } = useT("common");
@@ -93,7 +89,11 @@ export function AgentRowActions({
   // branches.
   const showStop = canManage && !isArchived && hasActiveWork;
   const showDuplicate = !isArchived; // any workspace member can duplicate
-  const showArchive = canManage && !isArchived && isArchivableAgent(agent);
+  // Multica's built-in agents cannot be archived — the server refuses it, and
+  // the workspace's entry point runs through one. Hide the action rather than
+  // let it fail with a toast.
+  const isSystemAgent = !!agent.system_key;
+  const showArchive = canManage && !isArchived && !isSystemAgent;
   const showRestore = canManage && isArchived;
 
   const invalidateAgents = () => {
@@ -136,80 +136,70 @@ export function AgentRowActions({
 
   return (
     <>
-      <CollectionRowMenu
-        label={t(($) => $.row.actions_aria)}
-        contentClassName="w-auto"
-        triggerHidden={triggerHidden}
-      >
-        {leading && (
-          <>
-            {leading}
-            <DropdownMenuSeparator />
-          </>
-        )}
-        {/* Same shape as every other entity row menu: an explicit CTA is a
-            foreground open executed through the adapter (an anchor-based
-            item would depend on native activation surviving the menu
-            closing under it). */}
-        <DropdownMenuItem
-          onClick={() =>
-            intentNavigate(
-              paths.agentDetail(agent.id),
-              "foreground-tab",
-              agent.name,
-            )
-          }
-        >
-          <ExternalLink className="h-3.5 w-3.5" />
-          {tCommon(($) => $.navigation.open_in_new_tab)}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onClick={() =>
-            intentNavigate(`${paths.agentDetail(agent.id)}?view=general`, "push")
-          }
-        >
-          <Settings2 className="h-3.5 w-3.5" />
-          {t(($) => $.detail.settings)}
-        </DropdownMenuItem>
-        <V1AgentSidebarMenuItem
-          entry={{ kind: "agent", agent }}
-          lastChatAt={lastChatAt}
-          iconClassName="h-3.5 w-3.5"
-        />
-        {showStop && (
-          <DropdownMenuItem
-            onClick={() => setConfirmCancel(true)}
-          >
-            <Square className="h-3.5 w-3.5" />
-            {t(($) => $.row_actions.cancel_all_tasks)}
-          </DropdownMenuItem>
-        )}
-        {showDuplicate && (
-          <DropdownMenuItem render={<AppLink href={duplicateHref} />}>
-            <Copy className="h-3.5 w-3.5" />
-            {t(($) => $.row_actions.duplicate)}
-          </DropdownMenuItem>
-        )}
-        {showRestore && (
-          <DropdownMenuItem onClick={handleRestore}>
-            <RotateCcw className="h-3.5 w-3.5" />
-            {t(($) => $.row_actions.restore)}
-          </DropdownMenuItem>
-        )}
-        {showArchive && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              onClick={() => setConfirmArchive(true)}
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <button
+              type="button"
+              aria-label={t(($) => $.row.actions_aria)}
+              className="flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-100 @2xl:opacity-0 transition-opacity hover:bg-accent hover:text-accent-foreground group-hover/row:opacity-100 data-popup-open:bg-accent data-popup-open:opacity-100 data-popup-open:text-accent-foreground"
             >
-              <Archive className="h-3.5 w-3.5" />
-              {t(($) => $.row_actions.archive)}
+              <MoreHorizontal className="size-4" />
+            </button>
+          }
+        />
+        <DropdownMenuContent align="end" className="w-auto">
+          {/* Same shape as every other entity row menu: an explicit CTA is a
+              foreground open executed through the adapter (an anchor-based
+              item would depend on native activation surviving the menu
+              closing under it). */}
+          <DropdownMenuItem
+            onClick={() =>
+              intentNavigate(
+                paths.agentDetail(agent.id),
+                "foreground-tab",
+                agent.name,
+              )
+            }
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            {tCommon(($) => $.navigation.open_in_new_tab)}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          {showStop && (
+            <DropdownMenuItem
+              onClick={() => setConfirmCancel(true)}
+            >
+              <Square className="h-3.5 w-3.5" />
+              {t(($) => $.row_actions.cancel_all_tasks)}
             </DropdownMenuItem>
-          </>
-        )}
-      </CollectionRowMenu>
+          )}
+          {showDuplicate && (
+            <DropdownMenuItem render={<AppLink href={duplicateHref} />}>
+              <Copy className="h-3.5 w-3.5" />
+              {t(($) => $.row_actions.duplicate)}
+            </DropdownMenuItem>
+          )}
+          {showRestore && (
+            <DropdownMenuItem onClick={handleRestore}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              {t(($) => $.row_actions.restore)}
+            </DropdownMenuItem>
+          )}
+          {showArchive && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => setConfirmArchive(true)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t(($) => $.row_actions.archive)}
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       {confirmCancel && (
         <AlertDialog
@@ -258,13 +248,12 @@ export function AgentRowActions({
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-destructive/10">
                   <AlertCircle className="h-5 w-5 text-destructive" />
                 </div>
-                <div className="min-w-0 flex-1">
-                  <AlertDialogTitle className="break-all">
+                <div className="flex-1">
+                  <AlertDialogTitle>
                     {t(($) => $.row_actions.archive_dialog_title, { name: agent.name })}
                   </AlertDialogTitle>
                   <AlertDialogDescription>
                     {t(($) => $.row_actions.archive_dialog_description)}
-                    {isMikaAgent(agent) && t(($) => $.row_actions.archive_dialog_mika_note)}
                   </AlertDialogDescription>
                 </div>
               </div>
@@ -290,7 +279,7 @@ export function AgentRowActions({
 
 type AgentsT = ReturnType<typeof useT<"agents">>["t"];
 
-export function describeCancelImpact(running: number, queued: number, t: AgentsT): string {
+function describeCancelImpact(running: number, queued: number, t: AgentsT): string {
   if (running === 0 && queued === 0) {
     return t(($) => $.row_actions.cancel_dialog_no_tasks);
   }

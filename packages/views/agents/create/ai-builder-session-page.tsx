@@ -4,17 +4,12 @@ import { useCallback, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { agentBuilderSessionListOptions } from "@multica/core/agents";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { useModalStore } from "@multica/core/modals";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { useNavigation } from "../../navigation";
+import { useBackOrReplace, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
 import { BuilderWorkspace } from "./builder-workspace";
 import { AgentCreateChip, AgentCreateShell } from "./create-shell";
-import {
-  CREATE_PROJECT_RETURN_ORIGIN,
-  createPathWithParams,
-  sanitizeReturnPath,
-} from "./squad-param";
+import { withSquadParam } from "./squad-param";
 
 /**
  * One creation conversation, addressed by its own session id.
@@ -29,9 +24,8 @@ export function AiBuilderSessionPage({ sessionId }: { sessionId: string }) {
   const wsId = useWorkspaceId();
   const paths = useWorkspacePaths();
   const navigation = useNavigation();
+  const backOrReplace = useBackOrReplace();
   const squadId = navigation.searchParams.get("squad");
-  const fromParam = navigation.searchParams.get("from");
-  const returnToParam = sanitizeReturnPath(navigation.searchParams.get("return_to"));
   // The runtime this conversation was just started on. It cannot be read back
   // for the first turn — a conversation joins the list only once it has a
   // message or a saved configuration — so the starting screen hands it over in
@@ -44,45 +38,26 @@ export function AiBuilderSessionPage({ sessionId }: { sessionId: string }) {
   const session = sessions.find((row) => row.session_id === sessionId);
 
   // Only the open conversation knows which runtime it settled on.
-  const [runtimeLabel, setRuntimeLabel] = useState<string | null>();
+  const [runtimeLabel, setRuntimeLabel] = useState<string | null>(null);
 
   // The conversation is gone — discarded here, deleted from another tab, or a
   // link that outlived it. Replace rather than push: the address no longer
   // resolves, so it must not stay on the stack for a back to land on.
   const leave = useCallback(
-    () =>
-      navigation.replace(
-        createPathWithParams(paths.newAgent(), {
-          squad: squadId,
-          from: fromParam,
-          returnTo: returnToParam,
-        }),
-      ),
-    [navigation, paths, squadId, fromParam, returnToParam],
+    () => navigation.replace(withSquadParam(paths.newAgentAi(), squadId)),
+    [navigation, paths, squadId],
   );
-
-  const handleClose = () => {
-    if (fromParam === CREATE_PROJECT_RETURN_ORIGIN) {
-      navigation.replace(returnToParam ?? paths.projects());
-      useModalStore.getState().open("create-project");
-      return;
-    }
-    navigation.push(squadId ? paths.squadDetail(squadId) : paths.agents());
-  };
 
   return (
     <AgentCreateShell
-      fitVisualViewport
       title={
         squadId
           ? t(($) => $.creation_studio.squad_title)
           : t(($) => $.creation_studio.title)
       }
       step={t(($) => $.creation_studio.step_ai)}
-      // Leaving keeps the conversation — step 1 lists it to resume — so close
-      // exits the flow instead of stepping back to the runtime list.
-      onClose={handleClose}
-      chips={runtimeLabel !== undefined && (
+      onBack={() => backOrReplace(paths.newAgent())}
+      chips={
         <>
           <AgentCreateChip>
             {t(($) => $.creation_studio.modes.ai.title)}
@@ -91,7 +66,7 @@ export function AiBuilderSessionPage({ sessionId }: { sessionId: string }) {
             <AgentCreateChip>{runtimeLabel}</AgentCreateChip>
           ) : null}
         </>
-      )}
+      }
     >
       <BuilderWorkspace
         // Switching conversations remounts everything below: the draft, the

@@ -1,12 +1,9 @@
 "use client";
 
 import { useCallback } from "react";
-import {
-  isBuiltInIssueStatus,
-  isIssueStatusCategory,
-} from "@multica/core/issue-statuses";
+import { isIssueStatusCategory } from "@multica/core/issue-statuses";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
-import type { BuiltInIssueStatus, IssueStatusCategory } from "@multica/core/types";
+import type { IssueStatusCategory } from "@multica/core/types";
 import { useT } from "../../i18n";
 
 /**
@@ -28,13 +25,8 @@ export function useStatusLabel(wsId: string) {
 
   return useCallback(
     (statusKey: string): string => {
-      if (isBuiltInIssueStatus(statusKey)) {
-        return t(($) => $.status[statusKey as BuiltInIssueStatus]);
-      }
-      const entry = entryOf(statusKey);
-      if (entry) return entry.name;
       if (isIssueStatusCategory(statusKey)) {
-        return t(($) => $.status_category[statusKey as IssueStatusCategory]);
+        return t(($) => $.status[statusKey as IssueStatusCategory]);
       }
       return entryOf(statusKey)?.name ?? statusKey;
     },

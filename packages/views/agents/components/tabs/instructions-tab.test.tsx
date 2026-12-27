@@ -1,21 +1,35 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from "vitest";
-import { act, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { AgentDetail } from "@multica/core/types";
-import { renderWithI18n } from "../../../test/i18n";
-import { AgentInstructionsSection } from "../agent-instructions-section";
+import { configStore } from "@multica/core/config";
+import { I18nProvider } from "@multica/core/i18n/react";
+import type { Agent } from "@multica/core/types";
+import enCommon from "../../../locales/en/common.json";
+import enAgents from "../../../locales/en/agents.json";
+// The conversation-starter editor previews the chat empty state, so it reads the
+// chat namespace for the built-in defaults it renders when nothing is set.
+import enChat from "../../../locales/en/chat.json";
+import { NavigationProvider } from "../../../navigation";
+import type { NavigationAdapter } from "../../../navigation";
 import { InstructionsTab } from "./instructions-tab";
 
-const baseAgent: AgentDetail = {
+const TEST_RESOURCES = {
+  en: { common: enCommon, agents: enAgents, chat: enChat },
+};
+const persistedPrompt = {
+  label: "Review a PR",
+  prompt: "Review the open pull request.",
+};
+const baseAgent: Agent = {
   id: "agent-1",
   workspace_id: "ws-1",
   runtime_id: "runtime-1",
   name: "Reviewer",
   description: "",
   instructions: "Review carefully.",
-  conversation_starters: [{ label: "Review a PR", prompt: "Review it." }],
+  conversation_starters: [persistedPrompt],
   avatar_url: null,
   runtime_mode: "local",
   runtime_config: {},
@@ -34,61 +48,66 @@ const baseAgent: AgentDetail = {
   archived_by: null,
 };
 
-function tab(agent: AgentDetail, onSave = vi.fn().mockResolvedValue(undefined)) {
-  return <InstructionsTab agent={agent} onSave={onSave} />;
+function tab(agent: Agent, onSave = vi.fn().mockResolvedValue(undefined)) {
+  return (
+    <I18nProvider locale="en" resources={TEST_RESOURCES}>
+      <InstructionsTab agent={agent} onSave={onSave} />
+    </I18nProvider>
+  );
 }
 
-async function typeInstructions(text: string) {
-  const user = userEvent.setup();
-  const field = screen.getByLabelText("Instructions");
-  await user.clear(field);
-  await user.type(field, text);
-  return user;
-}
-
-describe("InstructionsTab", () => {
-  it.each(["New text", baseAgent.instructions])("keeps a late edit to %s open after saving", async (late) => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
-    const editor = (agent: AgentDetail) => (
-      <AgentInstructionsSection agent={agent} canEdit onUpdate={() => pending} />
-    );
-    const view = renderWithI18n(editor(baseAgent));
-    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const user = await typeInstructions("Submitted");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    view.rerender(editor({ ...baseAgent, instructions: "Submitted" }));
-    await typeInstructions(late ?? "");
-    await act(async () => finish());
-    expect(screen.getByLabelText("Instructions")).toHaveValue(late);
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+describe("InstructionsTab persisted-state synchronization", () => {
+  beforeEach(() => {
+    configStore.getState().setAgentConversationStartersSupported(true);
   });
 
-  it("keeps restored text when a stale refetch lands before the save confirms", async () => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
-    const editor = (agent: AgentDetail) => (
-      <AgentInstructionsSection agent={agent} canEdit onUpdate={() => pending} />
-    );
-    const original = baseAgent.instructions ?? "";
-    const view = renderWithI18n(editor(baseAgent));
-    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const user = await typeInstructions("Submitted");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    view.rerender(editor({ ...baseAgent, instructions: "Submitted" }));
-    await typeInstructions(original);
-    // A list refetch that started before the write returns the old copy.
-    view.rerender(editor(baseAgent));
-    await act(async () => finish());
-    view.rerender(editor(baseAgent));
-    // The confirmed copy arrives after the editor finished saving.
-    view.rerender(editor({ ...baseAgent, instructions: "Submitted" }));
-
-    expect(screen.getByLabelText("Instructions")).toHaveValue(original);
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  afterEach(() => {
+    act(() => {
+      configStore.getState().setAgentConversationStartersSupported(false);
+    });
   });
 
-  it("keeps submitted edits when the rollback arrives after the failure", async () => {
+  it("preserves an unsaved prompt across an equivalent agent-list refetch", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(tab(baseAgent));
+    const label = screen.getByLabelText("Suggestion 1 label");
+    await user.clear(label);
+    await user.type(label, "Inspect the patch");
+
+    rerender(
+      tab({
+        ...baseAgent,
+        conversation_starters: [{ ...persistedPrompt }],
+      }),
+    );
+
+    expect(screen.getByLabelText("Suggestion 1 label")).toHaveValue(
+      "Inspect the patch",
+    );
+  });
+
+  it("preserves dirty local state when persisted contents change", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(tab(baseAgent));
+    const label = screen.getByLabelText("Suggestion 1 label");
+    await user.clear(label);
+    await user.type(label, "Inspect the patch");
+
+    rerender(
+      tab({
+        ...baseAgent,
+        conversation_starters: [
+          { label: "Server-side change", prompt: "A different prompt." },
+        ],
+      }),
+    );
+
+    expect(screen.getByLabelText("Suggestion 1 label")).toHaveValue(
+      "Inspect the patch",
+    );
+  });
+
+  it("preserves submitted prompt edits when an optimistic update rolls back", async () => {
     let rejectSave!: (reason?: unknown) => void;
     const onSave = vi.fn(
       () =>
@@ -96,192 +115,198 @@ describe("InstructionsTab", () => {
           rejectSave = reject;
         }),
     );
-    const { rerender } = renderWithI18n(tab(baseAgent, onSave));
-    const user = await typeInstructions("Inspect the patch.");
+    const user = userEvent.setup();
+    const { rerender } = render(tab(baseAgent, onSave));
+    const label = screen.getByLabelText("Suggestion 1 label");
+    const prompt = screen.getByLabelText("Suggestion 1 prompt");
+    await user.clear(label);
+    await user.type(label, "Inspect the patch");
+    await user.clear(prompt);
+    await user.type(prompt, "Inspect the patch for correctness.");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
-    rerender(tab({ ...baseAgent, instructions: "Inspect the patch." }, onSave));
+    const optimisticPrompt = {
+      label: "Inspect the patch",
+      prompt: "Inspect the patch for correctness.",
+    };
+    rerender(
+      tab(
+        {
+          ...baseAgent,
+          conversation_starters: [optimisticPrompt],
+        },
+        onSave,
+      ),
+    );
+    rerender(
+      tab(
+        {
+          ...baseAgent,
+          conversation_starters: [{ ...persistedPrompt }],
+        },
+        onSave,
+      ),
+    );
     await act(async () => rejectSave(new Error("Update failed")));
-    rerender(tab(baseAgent, onSave));
 
-    expect(screen.getByLabelText("Instructions")).toHaveValue(
-      "Inspect the patch.",
+    expect(screen.getByLabelText("Suggestion 1 label")).toHaveValue(
+      "Inspect the patch",
     );
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(screen.getByLabelText("Suggestion 1 prompt")).toHaveValue(
+      "Inspect the patch for correctness.",
+    );
   });
 
-  it("keeps the new agent's matching draft dirty when the previous save resolves", async () => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
-    const onSaved = vi.fn();
-    const editor = (agent: AgentDetail) => (
-      <InstructionsTab agent={agent} onSave={() => pending} onSaved={onSaved} />
-    );
-    const { rerender } = renderWithI18n(editor(baseAgent));
-    const user = await typeInstructions("Shared draft");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    const other = { ...baseAgent, id: "agent-2", instructions: "Original B" };
-    rerender(editor(other));
-    // Matching text alone must never let A's save confirm B's edit.
-    await typeInstructions("Shared draft");
-    await act(async () => finish());
-
-    expect(onSaved).not.toHaveBeenCalled();
-    rerender(editor({ ...other, instructions: "Updated B" }));
-    expect(screen.getByLabelText("Instructions")).toHaveValue("Shared draft");
-    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Discard" }));
-    expect(screen.getByLabelText("Instructions")).toHaveValue("Updated B");
-  });
-
-  it("syncs another agent's server copy while an earlier save is in flight", async () => {
-    let finish!: () => void;
-    const onSave = vi.fn(
-      () => new Promise<void>((resolve) => { finish = resolve; }),
-    );
-    const other: AgentDetail = { ...baseAgent, id: "agent-2", instructions: "Old B" };
-    const { rerender } = renderWithI18n(tab(baseAgent, onSave));
-    const user = await typeInstructions("Submitted");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    rerender(tab({ ...baseAgent, instructions: "Submitted" }, onSave));
-
-    rerender(tab(other, onSave));
-    rerender(tab({ ...other, instructions: "New B" }, onSave));
-    await act(async () => finish());
-
-    expect(screen.getByLabelText("Instructions")).toHaveValue("New B");
-    expect(screen.queryByText("Unsaved changes")).toBeNull();
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-  });
-
-  it("saves only the instructions; starters live in General settings", async () => {
+  it("omits conversation starters from settings writes to an older backend", async () => {
+    configStore.getState().setAgentConversationStartersSupported(false);
     const onSave = vi.fn().mockResolvedValue(undefined);
-    renderWithI18n(tab(baseAgent, onSave));
+    const user = userEvent.setup();
+    render(tab(baseAgent, onSave));
 
-    expect(screen.queryByText("Conversation starters")).toBeNull();
-    const user = await typeInstructions("Updated instructions.");
+    expect(
+      screen.queryByText("Conversation starters"),
+    ).not.toBeInTheDocument();
+    const instructions = screen.getByLabelText("System prompt");
+    await user.clear(instructions);
+    await user.type(instructions, "Updated instructions.");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(onSave).toHaveBeenCalledWith({
       instructions: "Updated instructions.",
     });
   });
-
-  it("discards unsaved edits back to the saved instructions", async () => {
-    renderWithI18n(tab(baseAgent));
-
-    const user = await typeInstructions("Scratch that.");
-    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Discard" }));
-
-    expect(screen.getByLabelText("Instructions")).toHaveValue(
-      "Review carefully.",
-    );
-    expect(screen.queryByText("Unsaved changes")).toBeNull();
-    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
-  });
-
-  it("counts characters and previews an empty prompt without an editor", async () => {
-    renderWithI18n(tab({ ...baseAgent, instructions: "" }));
-
-    expect(screen.getByText("0 characters")).toBeInTheDocument();
-    await userEvent.setup().click(screen.getByRole("tab", { name: "Preview" }));
-
-    expect(screen.queryByLabelText("Instructions")).toBeNull();
-    expect(screen.getByText("Nothing to preview yet.")).toBeInTheDocument();
-  });
-
-  it("preserves an unsaved edit when the server copy changes", async () => {
-    const { rerender } = renderWithI18n(tab(baseAgent));
-    await typeInstructions("Local draft.");
-
-    rerender(tab({ ...baseAgent, instructions: "Server-side change." }));
-
-    expect(screen.getByLabelText("Instructions")).toHaveValue("Local draft.");
-  });
-
-  it("adopts a server change while the editor is clean", () => {
-    const { rerender } = renderWithI18n(tab(baseAgent));
-
-    rerender(tab({ ...baseAgent, instructions: "Server-side change." }));
-
-    expect(screen.getByLabelText("Instructions")).toHaveValue(
-      "Server-side change.",
-    );
-  });
-
-  it("keeps submitted edits when an optimistic update rolls back", async () => {
-    let rejectSave!: (reason?: unknown) => void;
-    const onSave = vi.fn(
-      () =>
-        new Promise<void>((_, reject) => {
-          rejectSave = reject;
-        }),
-    );
-    const { rerender } = renderWithI18n(tab(baseAgent, onSave));
-    const user = await typeInstructions("Inspect the patch.");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    rerender(tab({ ...baseAgent, instructions: "Inspect the patch." }, onSave));
-    rerender(tab(baseAgent, onSave));
-    await act(async () => rejectSave(new Error("Update failed")));
-
-    expect(screen.getByLabelText("Instructions")).toHaveValue(
-      "Inspect the patch.",
-    );
-  });
 });
 
-// The agent list carries no instructions, so the section is handed the agent
-// as read on its own and has nothing until that read answers.
-describe("AgentInstructionsSection before the agent has loaded", () => {
-  const section = (
-    props: Partial<Parameters<typeof AgentInstructionsSection>[0]> = {},
-  ) => (
-    <AgentInstructionsSection
-      agent={null}
-      canEdit
-      onUpdate={vi.fn()}
-      {...props}
-    />
-  );
+// The "customize" link in a chat's empty state lands here with ?focus=. The
+// tab must bring the editor into view and then clear the param, so a refresh
+// or a later tab switch does not replay the flash.
+describe("InstructionsTab conversation-starters deep link", () => {
+  // Mirrors FOCUS_FLASH_MS in instructions-tab.tsx.
+  const FLASH_MS = 1600;
 
-  it("offers no editor and no empty prompt while loading", () => {
-    renderWithI18n(section());
-
-    expect(screen.getByTestId("agent-instructions-loading")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
-    expect(screen.queryByText("No instructions yet.")).not.toBeInTheDocument();
+  beforeEach(() => {
+    configStore.getState().setAgentConversationStartersSupported(true);
   });
 
-  it("says the load failed and retries it", async () => {
-    const onRetry = vi.fn();
-    renderWithI18n(section({ loadFailed: true, onRetry }));
+  afterEach(() => {
+    act(() => {
+      configStore.getState().setAgentConversationStartersSupported(false);
+    });
+  });
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Something went wrong fetching this agent.",
+  // A fresh adapter object per render — what the web platform actually hands
+  // down, and the condition the flash-timer regression below depends on.
+  const adapter = (search: string, replace = vi.fn()): NavigationAdapter => ({
+    push: vi.fn(),
+    replace,
+    back: vi.fn(),
+    pathname: "/acme/agents/agent-1",
+    searchParams: new URLSearchParams(search),
+    hash: "",
+    getShareableUrl: (path: string) => `https://app.test${path}`,
+  });
+
+  function renderWithSearch(search: string) {
+    const replace = vi.fn();
+    const scrollIntoView = vi.fn();
+    // jsdom has no layout, so the method does not exist at all.
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const tree = (value: NavigationAdapter, agent: Agent) => (
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <NavigationProvider value={value}>
+          <InstructionsTab agent={agent} onSave={vi.fn()} />
+        </NavigationProvider>
+      </I18nProvider>
     );
-    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
-    expect(screen.queryByText("No instructions yet.")).not.toBeInTheDocument();
+    const { rerender } = render(tree(adapter(search, replace), baseAgent));
+    return {
+      replace,
+      scrollIntoView,
+      /**
+       * Re-render as the platform does: a new adapter object every time, and
+       * optionally a different agent for an in-place navigation between two
+       * agent pages on the same route.
+       */
+      settleUrl: (next: string, agent: Agent = baseAgent) =>
+        rerender(tree(adapter(next, replace), agent)),
+    };
+  }
 
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(onRetry).toHaveBeenCalledTimes(1);
+  const ringed = () =>
+    document.querySelector<HTMLElement>("[class*='ring-brand']");
+
+  it("scrolls to the editor and drops the focus param, keeping the view", () => {
+    const { replace, scrollIntoView } = renderWithSearch(
+      "view=instructions&focus=conversation_starters",
+    );
+
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    expect(replace).toHaveBeenCalledWith(
+      "/acme/agents/agent-1?view=instructions",
+    );
   });
 
-  it("shows the prompt and the editor once the agent arrives", async () => {
-    const view = renderWithI18n(section());
+  // Regression: the flash timer must not hang off the effect's cleanup. The
+  // navigation adapter is not referentially stable, so React would run that
+  // cleanup on the very next render and cancel the timeout, leaving the ring
+  // on the editor permanently.
+  it("ends the flash instead of ringing the editor forever", () => {
+    vi.useFakeTimers();
+    try {
+      const { settleUrl } = renderWithSearch(
+        "view=instructions&focus=conversation_starters",
+      );
+      expect(ringed()).not.toBeNull();
 
-    view.rerender(section({ agent: baseAgent }));
+      // The stripped URL arrives on a new adapter object, re-running the
+      // effect. A flash timer owned by that effect's cleanup dies here.
+      act(() => settleUrl("view=instructions"));
+      act(() => {
+        vi.advanceTimersByTime(FLASH_MS + 400);
+      });
 
-    expect(screen.getByText("Review carefully.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
-    expect(screen.getByLabelText("Instructions")).toHaveValue("Review carefully.");
+      expect(ringed()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("says so when a loaded agent really has no instructions", () => {
-    renderWithI18n(section({ agent: { ...baseAgent, instructions: "" } }));
+  // Regression: the guard against re-firing before the stripped URL lands must
+  // not become a one-shot-per-mount latch. A chat window left open beside this
+  // page can send the very same link again, and it has to land again.
+  it("focuses again when the link is clicked a second time", () => {
+    const { replace, scrollIntoView, settleUrl } = renderWithSearch(
+      "view=instructions&focus=conversation_starters",
+    );
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
-    expect(screen.getByText("No instructions yet.")).toBeInTheDocument();
+    act(() => settleUrl("view=instructions"));
+    act(() => settleUrl("view=instructions&focus=conversation_starters"));
+
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    expect(replace).toHaveBeenCalledTimes(2);
+    expect(ringed()).not.toBeNull();
+  });
+
+  // Regression: the same guard is keyed by agent, so navigating between two
+  // agent pages on this route does not swallow the second agent's link.
+  it("focuses a link aimed at a different agent", () => {
+    const other: Agent = { ...baseAgent, id: "agent-2" };
+    const { scrollIntoView, settleUrl } = renderWithSearch(
+      "view=instructions&focus=conversation_starters",
+    );
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    // The URL still carries focus — it is the NEXT agent's deep link.
+    act(() => settleUrl("view=instructions&focus=conversation_starters", other));
+
+    expect(scrollIntoView).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores an ordinary visit", () => {
+    const { replace, scrollIntoView } = renderWithSearch("view=instructions");
+
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 });

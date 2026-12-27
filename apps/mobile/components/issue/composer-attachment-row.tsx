@@ -33,7 +33,6 @@ import { useLightbox } from "@/lib/markdown/lightbox-provider";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
 import { Text } from "@/components/ui/text";
-import { useT } from "@/lib/i18n";
 
 /** Mention chip data — composer-local state. No store, no cross-route
  *  sharing. The composer owns the array and passes it in. */
@@ -121,7 +120,9 @@ export function ComposerAttachmentRow({
   );
 }
 
+// ---------------------------------------------------------------------------
 // Mention chip — small capsule, no tap (only × removes).
+// ---------------------------------------------------------------------------
 
 function MentionChipView({
   mention,
@@ -130,7 +131,6 @@ function MentionChipView({
   mention: MentionChip;
   onRemove: (type: MentionChipType, id: string) => void;
 }) {
-  const { t } = useT("issues");
   const { colorScheme } = useColorScheme();
   const theme = THEME[colorScheme];
 
@@ -155,7 +155,7 @@ function MentionChipView({
         onPress={() => onRemove(mention.type, mention.id)}
         hitSlop={8}
         accessibilityRole="button"
-        accessibilityLabel={t("a11y.remove_mention", { name: mention.name })}
+        accessibilityLabel={`Remove mention ${mention.name}`}
         className="h-4 w-4 items-center justify-center"
       >
         <Ionicons name="close" size={12} color={theme.mutedForeground} />
@@ -164,7 +164,9 @@ function MentionChipView({
   );
 }
 
+// ---------------------------------------------------------------------------
 // Attachment chip — image / file capsule with status overlay.
+// ---------------------------------------------------------------------------
 
 interface AttachmentChipProps {
   item: ComposerAttachmentItem;
@@ -176,7 +178,6 @@ function AttachmentChipView({ item, onRemove, onRetry }: AttachmentChipProps) {
   const { colorScheme } = useColorScheme();
   const theme = THEME[colorScheme];
   const { open } = useLightbox();
-  const { t } = useT("issues");
 
   const isImage = useMemo(
     () => item.mimeType.startsWith("image/"),
@@ -219,8 +220,8 @@ function AttachmentChipView({ item, onRemove, onRetry }: AttachmentChipProps) {
       accessibilityRole={item.status === "failed" ? "button" : "image"}
       accessibilityLabel={
         item.status === "failed"
-          ? t("a11y.retry_upload", { name: item.filename })
-          : t("a11y.open_file", { name: item.filename })
+          ? `Retry upload of ${item.filename}`
+          : `Open ${item.filename}`
       }
       className="flex-row items-center gap-1 h-7 px-2 rounded-full bg-secondary active:opacity-80"
     >
@@ -247,7 +248,7 @@ function AttachmentChipView({ item, onRemove, onRetry }: AttachmentChipProps) {
         onPress={() => onRemove(item.localId)}
         hitSlop={8}
         accessibilityRole="button"
-        accessibilityLabel={t("a11y.remove_file", { name: item.filename })}
+        accessibilityLabel={`Remove ${item.filename}`}
         className="h-4 w-4 items-center justify-center"
       >
         <Ionicons name="close" size={12} color={theme.mutedForeground} />

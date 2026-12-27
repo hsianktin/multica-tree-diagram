@@ -13,12 +13,8 @@ import { agentListOptions, memberListOptions } from "@multica/core/workspace/que
 import { resolvePublicFileUrl } from "@multica/core/workspace/avatar-url";
 import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { useCurrentMember } from "@multica/core/permissions";
 import { ActorAvatar as ActorAvatarBase } from "@multica/ui/components/common/actor-avatar";
-import { Settings2 } from "@multica/ui/icons";
-import { Button } from "@multica/ui/components/ui/button";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
-import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 import { AppLink } from "../../navigation";
 import { HealthIcon } from "../../runtimes/components/shared";
 import { availabilityConfig } from "../presence";
@@ -32,15 +28,10 @@ interface AgentProfileCardProps {
 export function AgentProfileCard({ agentId }: AgentProfileCardProps) {
   const { t } = useT("agents");
   const wsId = useWorkspaceId();
-  const { role } = useCurrentMember(wsId);
-  const canOpenProfile = role !== null && role !== "guest";
   const p = useWorkspacePaths();
   const { data: agents = [], isLoading: agentsLoading } = useQuery(agentListOptions(wsId));
   const { data: members = [] } = useQuery(memberListOptions(wsId));
-  const { data: runtimes = [] } = useQuery({
-    ...runtimeListOptions(wsId),
-    enabled: canOpenProfile,
-  });
+  const { data: runtimes = [] } = useQuery(runtimeListOptions(wsId));
 
   const agent = agents.find((a) => a.id === agentId);
 
@@ -65,9 +56,7 @@ export function AgentProfileCard({ agentId }: AgentProfileCardProps) {
   const owner = agent.owner_id
     ? members.find((m) => m.user_id === agent.owner_id) ?? null
     : null;
-  const runtime = canOpenProfile
-    ? (runtimes.find((r) => r.id === agent.runtime_id) ?? null)
-    : null;
+  const runtime = runtimes.find((r) => r.id === agent.runtime_id) ?? null;
   const isArchived = !!agent.archived_at;
   const initials = agent.name
     .split(" ")
@@ -110,7 +99,7 @@ export function AgentProfileCard({ agentId }: AgentProfileCardProps) {
             <AgentAvailabilityLine wsId={wsId} agentId={agent.id} />
           )}
         </div>
-        {!isArchived && canOpenProfile && (
+        {!isArchived && (
           <AppLink
             href={p.agentDetail(agent.id)}
             className="mr-1 mt-0.5 shrink-0 text-caption font-normal text-brand opacity-0 transition-opacity group-hover:opacity-100"
@@ -139,20 +128,6 @@ export function AgentProfileCard({ agentId }: AgentProfileCardProps) {
         )}
         {owner && <MetaRow label={t(($) => $.profile_card.owner_label)} value={owner.name} />}
       </div>
-
-      {!isArchived && canOpenProfile && (
-        <div className="border-t pt-3">
-          <Button
-            variant="outline"
-            size="xs"
-            render={<AppLink href={`${p.agentDetail(agent.id)}?view=general`} />}
-            nativeButton={false}
-          >
-            <Settings2 />
-            {t(($) => $.detail.settings)}
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
@@ -183,9 +158,8 @@ function AgentAvailabilityLine({
 }
 
 // Compact runtime row — wifi-style health icon + runtime name. The icon
-// shape (Wifi / WifiOff) plus colour reflects the live runtime health derived
-// from a visible runtime + clock, or the coarse projection when that row is
-// private; cloud runtimes always read as online.
+// shape (Wifi / WifiOff) plus colour reflects the live runtime health
+// derived from runtime + clock; cloud runtimes always read as online.
 // This is duplicate signal with the availability dot above by design —
 // the dot is the agent's effective availability (which mostly tracks
 // runtime health), and seeing the same wifi icon next to the runtime
@@ -203,11 +177,7 @@ function RuntimeRow({
     ? "online"
     : runtime
       ? deriveRuntimeHealth(runtime, Date.now())
-      : agent.runtime_availability === "online"
-        ? "online"
-        : agent.runtime_availability === "unstable"
-          ? "recently_lost"
-          : "offline";
+      : "offline";
   const label = runtime
     ? runtimeDisplayLabel(runtime)
     : isCloud
@@ -217,11 +187,9 @@ function RuntimeRow({
     <div className="flex items-center gap-1.5">
       <span className="w-12 shrink-0 text-muted-foreground">{t(($) => $.profile_card.runtime_label)}</span>
       <HealthIcon health={health} className="h-3 w-3 shrink-0" />
-      <TruncatedTooltip content={label}>
-        <span className="min-w-0 truncate">
-          {label}
-        </span>
-      </TruncatedTooltip>
+      <span className="min-w-0 truncate" title={label}>
+        {label}
+      </span>
     </div>
   );
 }
@@ -252,11 +220,9 @@ function ModelRow({
         {t(($) => $.profile_card.model_label)}
       </span>
       {hasModel ? (
-        <TruncatedTooltip content={model}>
-          <span className="min-w-0 truncate font-mono text-micro">
-            {model}
-          </span>
-        </TruncatedTooltip>
+        <span className="min-w-0 truncate font-mono text-micro" title={model}>
+          {model}
+        </span>
       ) : (
         <span className="min-w-0 truncate text-muted-foreground">
           {t(($) => $.profile_card.model_unset)}
@@ -283,11 +249,9 @@ function MetaRow({
   return (
     <div className="flex items-center gap-1.5">
       <span className="w-12 shrink-0 text-muted-foreground">{label}</span>
-      <TruncatedTooltip content={value}>
-        <span className={`truncate ${mono ? "font-mono text-micro" : ""}`}>
-          {value}
-        </span>
-      </TruncatedTooltip>
+      <span className={`truncate ${mono ? "font-mono text-micro" : ""}`} title={value}>
+        {value}
+      </span>
     </div>
   );
 }
@@ -307,13 +271,13 @@ function SkillsRow({ skills }: { skills: string[] }) {
       <span className="w-12 shrink-0 pt-0.5 text-muted-foreground">{t(($) => $.profile_card.skills_label)}</span>
       <div className="flex min-w-0 flex-wrap gap-1">
         {visible.map((s) => (
-          <TruncatedTooltip key={s} content={s}>
-            <span
-              className="max-w-full truncate rounded-md bg-muted px-1.5 py-0.5 text-micro font-medium text-muted-foreground"
-            >
-              {s}
-            </span>
-          </TruncatedTooltip>
+          <span
+            key={s}
+            className="max-w-full truncate rounded-md bg-muted px-1.5 py-0.5 text-micro font-medium text-muted-foreground"
+            title={s}
+          >
+            {s}
+          </span>
         ))}
         {overflow > 0 && (
           <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-micro font-medium text-muted-foreground">

@@ -1,16 +1,13 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
-import { AlertTriangle, ChevronRight, LocateFixed, Maximize2, Minimize2, XIcon } from "@multica/ui/icons";
+import { useEffect, useState } from "react";
+import { AlertTriangle, ChevronRight, LocateFixed, Maximize2, Minimize2, XIcon } from "lucide-react";
 import { issueStatusCategory } from "@multica/core/issues";
-import { useWorkspaceId } from "@multica/core/hooks";
-import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import type { Issue, IssueSourceContext, SourceContextCommentSnapshot } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
-import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@multica/ui/components/ui/dialog";
 import { cn } from "@multica/ui/lib/utils";
-import { useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
+import { useWorkspacePaths } from "@multica/core/paths";
 import { AppLink, useNavigation } from "../../navigation";
 import { useLocale, useT } from "../../i18n";
 import { ProgressRing } from "./progress-ring";
@@ -48,18 +45,14 @@ export function SourceContextBadge({
   context,
   refetchIssue,
   parentIssue,
-  parentAction,
   parentProgress,
 }: {
   context: IssueSourceContext;
   refetchIssue: () => Promise<Issue | null | undefined>;
   parentIssue?: Issue | null;
-  /** Follows the parent's name and progress. */
-  parentAction?: ReactNode;
   parentProgress?: { done: number; total: number };
 }) {
   const { t } = useT("issues");
-  const { colorOf, iconOf } = useIssueStatuses(useWorkspaceId());
   const locale = useLocale();
   const paths = useWorkspacePaths();
   const navigation = useNavigation();
@@ -74,7 +67,7 @@ export function SourceContextBadge({
 
   const openCurrent = (value: IssueSourceContext) => {
     if (value.anchor_comment_state !== "available" || !value.current_source || value.can_open_current_source !== true) return;
-    navigation.push(`${paths.issueDetail(issueRouteRef({ id: value.current_source.issue_id, identifier: value.current_source.identifier }))}#comment-${value.current_source.anchor_comment_id}`);
+    navigation.push(`${paths.issueDetail(value.current_source.issue_id)}#comment-${value.current_source.anchor_comment_id}`);
   };
   const refresh = async () => {
     try {
@@ -159,14 +152,12 @@ export function SourceContextBadge({
           </span>
           {parentIssue ? (
             <AppLink
-              href={paths.issueDetail(issueRouteRef(parentIssue))}
+              href={paths.issueDetail(parentIssue.id)}
               aria-label={`${originIdentifier} ${originTitle}`}
               className="group/source-parent flex min-w-0 items-center gap-1.5 rounded-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <StatusIcon
                 status={parentIssue.status}
-                color={colorOf(parentIssue.status)}
-                icon={iconOf(parentIssue.status)}
                 category={issueStatusCategory(parentIssue) ?? undefined}
                 className="size-3.5"
               />
@@ -189,7 +180,6 @@ export function SourceContextBadge({
               </span>
             </span>
           )}
-          {parentIssue && parentAction}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {sourceStateLabel && (
@@ -213,10 +203,10 @@ export function SourceContextBadge({
         <DialogContent
           showCloseButton={false}
           className={cn(
-            "flex w-full max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden p-0 transition-[height,max-width] duration-100 motion-reduce:transition-none",
+            "flex w-full max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden p-0 transition-[height,max-width] motion-reduce:transition-none",
             viewerExpanded
-              ? "h-[calc(100%-2rem)] sm:max-w-[calc(100%-2rem)]"
-              : "h-[min(82%,56rem)] sm:max-w-4xl",
+              ? "h-[calc(100dvh-2rem)] sm:max-w-[calc(100%-2rem)]"
+              : "h-[min(82dvh,56rem)] sm:max-w-4xl",
           )}
         >
           <DialogHeader className="relative shrink-0 gap-1 border-b px-5 py-4 pr-20 sm:px-6">
@@ -228,30 +218,32 @@ export function SourceContextBadge({
               }).format(new Date(current.captured_at))}
             </DialogDescription>
             <div className="absolute right-3 top-3 flex items-center gap-1">
-              <IconButton
+              <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                label={t(($) => viewerExpanded
+                aria-label={t(($) => viewerExpanded
                   ? $.source_context.viewer_restore
                   : $.source_context.viewer_expand)}
-                tooltipSide="bottom"
+                title={t(($) => viewerExpanded
+                  ? $.source_context.viewer_restore
+                  : $.source_context.viewer_expand)}
                 aria-pressed={viewerExpanded}
                 onClick={() => setViewerExpanded((value) => !value)}
               >
                 {viewerExpanded
                   ? <Minimize2 className="size-4" aria-hidden />
                   : <Maximize2 className="size-4" aria-hidden />}
-              </IconButton>
+              </Button>
               {current.anchor_comment_state === "available"
                 && current.can_open_current_source === true
                 && current.current_source && (
-                <IconButton
+                <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  label={t(($) => $.source_context.open_current)}
-                  tooltipSide="bottom"
+                  aria-label={t(($) => $.source_context.open_current)}
+                  title={t(($) => $.source_context.open_current)}
                   onClick={() => {
                     void refresh().then((fresh) => {
                       if (fresh) openCurrent(fresh);
@@ -259,27 +251,27 @@ export function SourceContextBadge({
                   }}
                 >
                   <LocateFixed className="size-4" aria-hidden />
-                </IconButton>
+                </Button>
               )}
-              <IconButton
+              <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                label={t(($) => $.source_context.viewer_close)}
-                tooltipSide="bottom"
+                aria-label={t(($) => $.source_context.viewer_close)}
+                title={t(($) => $.source_context.viewer_close)}
                 onClick={() => setViewerOpen(false)}
               >
                 <XIcon className="size-4" aria-hidden />
-              </IconButton>
+              </Button>
             </div>
           </DialogHeader>
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6">
             {current.display_state !== "unchanged" && (
               <div
                 data-slot="source-context-change-summary"
-                className="flex gap-2 rounded-md border border-warning/30 bg-warning/10 p-3 text-caption text-foreground"
+                className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-caption"
               >
-                <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden />
+                <AlertTriangle className="size-4 shrink-0" aria-hidden />
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <p className="break-words font-medium" role="status" aria-live="polite">
                     {sourceStateSentence}
@@ -303,12 +295,15 @@ export function SourceContextBadge({
                       {t(($) => $.source_context.label_spacing)}
                       {issueAttachmentSummary}
                       {recognizedIssueAttachmentChangeCount > 0 && (
-                        <IconButton
+                        <Button
                           type="button"
                           variant="ghost"
                           size="icon-sm"
                           className="-my-1 ml-1 size-6 align-middle text-muted-foreground hover:text-foreground"
-                          label={t(($) => issueAttachmentDetailsOpen
+                          aria-label={t(($) => issueAttachmentDetailsOpen
+                            ? $.source_context.hide_issue_attachment_details
+                            : $.source_context.show_issue_attachment_details)}
+                          title={t(($) => issueAttachmentDetailsOpen
                             ? $.source_context.hide_issue_attachment_details
                             : $.source_context.show_issue_attachment_details)}
                           aria-expanded={issueAttachmentDetailsOpen}
@@ -321,7 +316,7 @@ export function SourceContextBadge({
                             )}
                             aria-hidden
                           />
-                        </IconButton>
+                        </Button>
                       )}
                     </p>
                   )}

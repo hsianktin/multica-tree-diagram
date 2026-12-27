@@ -7,6 +7,7 @@ import { issueKeys } from "@multica/core/issues/queries";
 import type { IssueAssigneeType, IssueStatus, IssueTriggerPreviewItem } from "@multica/core/types";
 
 export interface UseIssueTriggerPreviewParams {
+  description?: string;
   /** Existing issues to evaluate (single assign/status or batch). */
   issueIds?: string[];
   /** Preview a not-yet-persisted issue from assignee/status (create modal). */
@@ -19,9 +20,13 @@ export interface UseIssueTriggerPreviewParams {
 }
 
 export interface UseIssueTriggerPreviewResult {
+  scheduleError?: string;
   triggers: IssueTriggerPreviewItem[];
   totalCount: number;
   isLoading: boolean;
+  /** True when every trigger's target runtime can render a handoff note, so
+   *  the note box is safe to enable. False if any started run would drop it. */
+  handoffSupported: boolean;
 }
 
 const EMPTY: IssueTriggerPreviewItem[] = [];
@@ -30,6 +35,7 @@ function previewSignature(params: UseIssueTriggerPreviewParams): string {
   return JSON.stringify({
     ids: [...(params.issueIds ?? [])].sort(),
     create: params.isCreate ?? false,
+    description: params.description ?? null,
     at: params.assigneeType ?? null,
     aid: params.assigneeId ?? null,
     status: params.status ?? null,
@@ -68,6 +74,7 @@ export function useIssueTriggerPreview(
       api.previewIssueTrigger({
         issueIds: params.issueIds,
         isCreate: params.isCreate,
+        description: params.description,
         assigneeType: params.assigneeType,
         assigneeId: params.assigneeId,
         status: params.status,
@@ -83,9 +90,11 @@ export function useIssueTriggerPreview(
   const triggers = previewQuery.data?.triggers ?? EMPTY;
   return {
     triggers,
+    scheduleError: previewQuery.data?.schedule_error,
     totalCount: previewQuery.data?.total_count ?? 0,
     // Only the first load (no prior data) is "loading"; a background/placeholder
     // refetch is not, so reveal animations gated on this never collapse mid-fetch.
     isLoading: enabled && previewQuery.isLoading,
+    handoffSupported: triggers.length > 0 && triggers.every((t) => t.handoff_supported === true),
   };
 }

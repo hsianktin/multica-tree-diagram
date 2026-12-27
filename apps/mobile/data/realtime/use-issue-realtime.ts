@@ -5,20 +5,18 @@
  * Handles:
  *   - issue:updated / issue:deleted / issue_labels:changed → detail cache
  *   - issue_attachments:changed → attachment cache
- *   - comment:created / comment:updated / comment:deleted → timeline +
- *     owner issue revision (detail / list projections)
+ *   - comment:created / comment:updated / comment:deleted → timeline
  *   - activity:created → timeline
  *   - reaction:added / reaction:removed → comment reactions on timeline
  *   - issue_reaction:added / issue_reaction:removed → issue-level reactions on detail
- *   - task:queued / task:coalesced / task:dispatch / task:progress /
- *     task:completed / task:failed / task:cancelled → invalidate timeline +
- *     detail (task state can flip an issue's status server-side without
- *     firing issue:updated, so we refetch the authoritative detail too)
+ *   - task:queued / task:dispatch / task:progress / task:completed /
+ *     task:failed / task:cancelled → invalidate timeline + detail (task
+ *     state can flip an issue's status server-side without firing
+ *     issue:updated, so we refetch the authoritative detail too)
  *   - reconnect → invalidate detail + timeline (we might've missed events
  *     while disconnected; server has no replay buffer for this client)
  *
- * Mobile pattern (per the realtime plan, see
- * /Users/qingnaiyuan/.claude/plans/plan-api-indexed-waffle.md):
+ * Mobile pattern
  *   - Patch over invalidate where the payload contains the full object
  *   - Versioned events win only when their owner revision is not older than
  *     cached state; an unversioned event over versioned state triggers refetch.
@@ -40,12 +38,10 @@ import {
   addCommentReaction,
   addIssueReaction,
   onIssueAuxiliaryRevision,
-  appendCreatedComment,
   appendTimelineEntry,
   clearIssueDetail,
   commentToTimelineEntry,
   invalidateIssueAfterReconnect,
-  invalidateIssueOwnerProjections,
   patchIssueDetail,
   patchIssueLabels,
   patchIssuesList,
@@ -83,8 +79,9 @@ export function useIssueRealtime(
       // Task-query invalidation — separate from detail/timeline so the
       // AgentActivityRow + RunsSheet can refresh without forcing a full
       // timeline rebuild. WS task payloads only carry { task_id, agent_id,
-      // issue_id, status } — not the full AgentTask object — so invalidate
-      // rather than patching.
+      // issue_id, status } — not the full AgentTask object — so per
+      // apps/mobile/CLAUDE.md "Patch over invalidate" rule #1 (payload is
+      // just an id), invalidate is the correct primitive.
       const invalidateTaskQueries = () => {
         qc.invalidateQueries({ queryKey: issueKeys.activeTasks(wsId, issueId) });
         qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
@@ -131,9 +128,7 @@ export function useIssueRealtime(
         // ----- Comments / activity -----
         ws.on("comment:created", (payload) => {
           if (payload.comment.issue_id !== issueId) return;
-          // The server broadcasts before it answers the POST, so the author's
-          // own comment arrives while its optimistic row is still cached.
-          appendCreatedComment(
+          appendTimelineEntry(
             qc,
             wsId,
             issueId,
@@ -145,14 +140,6 @@ export function useIssueRealtime(
           if (payload.comment.issue_id !== issueId) return;
           const entry = commentToTimelineEntry(payload.comment);
           replaceCommentTimelineEntry(qc, wsId, issueId, entry);
-          // Edits and tombstoning deletes can advance the owner issue
-          // (revision, last_activity_at). Mirrors web's comment handlers: apply
-          // issue_revision when present, otherwise refetch the owner projections.
-          if (payload.issue_revision) {
-            onIssueAuxiliaryRevision(qc, wsId, issueId, payload.issue_revision);
-          } else {
-            invalidateIssueOwnerProjections(qc, wsId, issueId);
-          }
         }),
         // Resolve / unresolve broadcast from any client. Payload carries the
         // full Comment with the new resolved_at/resolved_by_* fields, so we
@@ -172,16 +159,11 @@ export function useIssueRealtime(
         }),
         ws.on("comment:deleted", (payload) => {
           if (payload.issue_id !== issueId) return;
-          // A comment with replies is tombstoned (comment:updated), never
-          // removed, so any cached reply of a removed comment is stale (older
-          // servers cascaded the delete). Sweep them so buildTimelineRows
-          // does not promote them to ghost top-level rows.
+          // Cascade: descendant replies must come out alongside the parent,
+          // otherwise buildTimelineRows promotes them to top-level rows and
+          // the user sees ghost replies after another client deletes the
+          // thread. Server already cascades; this mirrors it in the cache.
           removeCommentCascade(qc, wsId, issueId, payload.comment_id);
-          if (payload.issue_revision) {
-            onIssueAuxiliaryRevision(qc, wsId, issueId, payload.issue_revision);
-          } else {
-            invalidateIssueOwnerProjections(qc, wsId, issueId);
-          }
         }),
         ws.on("activity:created", (payload) => {
           if (payload.issue_id !== issueId) return;
@@ -232,7 +214,6 @@ export function useIssueRealtime(
 
         // ----- Agent task progress -----
         ws.on("task:queued", onTaskEvent),
-        ws.on("task:coalesced", onTaskEvent),
         ws.on("task:dispatch", onTaskEvent),
         ws.on("task:progress", onTaskEvent),
         ws.on("task:completed", onTaskEvent),

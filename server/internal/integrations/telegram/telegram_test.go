@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -101,8 +100,8 @@ func TestInboundFromUpdateGroupAddressing(t *testing.T) {
 	if !ok || !msg.AddressedToBot {
 		t.Errorf("reply-to-bot must be addressed: ok=%v addressed=%v", ok, msg.AddressedToBot)
 	}
-	if msg.CommandText != "follow-up" {
-		t.Fatalf("reply-to-bot command = %q", msg.CommandText)
+	if msg.Text != "follow-up" || msg.CommandText != "follow-up" {
+		t.Fatalf("reply-to-bot text/command = %q/%q", msg.Text, msg.CommandText)
 	}
 }
 
@@ -203,27 +202,21 @@ func TestInboundGroupHumanReplyUsesCaptionAndHandlesNonText(t *testing.T) {
 		name   string
 		reply  *Message
 		wanted string
-		file   string // the quoted file carried for the resolver, if any
 	}{
 		{
 			name: "caption",
 			reply: &Message{MessageID: 9, From: &User{ID: 222, Username: "ada"},
-				Caption: "diagram caption", Photo: []PhotoSize{{FileID: "p1"}},
+				Caption: "diagram caption", Photo: []any{struct{}{}},
 			},
-			wanted: "[Image]\ndiagram caption",
-			file:   "p1",
+			wanted: "diagram caption",
 		},
 		{
-			name: "file without caption",
+			name: "empty non-text",
 			reply: &Message{MessageID: 9, From: &User{ID: 222, Username: "ada"},
-				Document: &FileRef{FileID: "d1", FileName: "notes.txt"},
+				Document: &struct {
+					FileName string `json:"file_name"`
+				}{FileName: "notes.txt"},
 			},
-			wanted: "[File: notes.txt]",
-			file:   "d1",
-		},
-		{
-			name:   "empty non-text",
-			reply:  &Message{MessageID: 9, From: &User{ID: 222, Username: "ada"}, Sticker: &struct{}{}},
 			wanted: "[empty or non-text message]",
 		},
 	} {
@@ -236,14 +229,6 @@ func TestInboundGroupHumanReplyUsesCaptionAndHandlesNonText(t *testing.T) {
 			if !ok || !msg.AddressedToBot || msg.CommandText != "inspect this" ||
 				!strings.Contains(msg.Text, "sender=\"ada\"") || !strings.Contains(msg.Text, tc.wanted) {
 				t.Fatalf("message = %+v", msg)
-			}
-			raw, _ := decodeTelegramRaw(msg)
-			file := ""
-			if len(raw.Media) == 1 {
-				file = raw.Media[0].FileID
-			}
-			if file != tc.file || len(raw.Media) > 1 {
-				t.Fatalf("media = %+v, want quoted file %q", raw.Media, tc.file)
 			}
 		})
 	}
@@ -413,7 +398,7 @@ func TestGetUpdates409IsErrConflict(t *testing.T) {
 	}))
 	defer srv.Close()
 	api := newBotAPI(srv.URL, "123:abc", srv.Client())
-	if _, err := api.GetUpdates(context.Background(), 0, longPollTimeoutSecs); err != ErrConflict {
+	if _, err := api.GetUpdates(context.Background(), 0); err != ErrConflict {
 		t.Fatalf("expected ErrConflict, got %v", err)
 	}
 }
@@ -548,78 +533,26 @@ func TestChunkMessageCountsUTF16Units(t *testing.T) {
 	}
 }
 
-func TestSenderFallsBackOnlyWhenFormattingIsRefused(t *testing.T) {
-	for _, tc := range []struct {
-		description string
-		fallsBack   bool
-	}{
-		{"Bad Request: RICH_MESSAGE_HTML_INVALID", true},
-		{"Bad Request: rich message must be non-empty", true},
-		{"Bad Request: can't parse entities", true},
-		{"Bad Request: can't parse rich message JSON object", true},
-		{"Bad Request: not enough rights to send the rich message to the chat", false},
-		{"Bad Request: message thread not found", false},
-	} {
-		t.Run(tc.description, func(t *testing.T) {
-			var methods []string
-			var bodies []map[string]any
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body map[string]any
-				_ = json.NewDecoder(r.Body).Decode(&body)
-				methods = append(methods, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
-				bodies = append(bodies, body)
-				w.Header().Set("Content-Type", "application/json")
-				if len(methods) == 1 {
-					_, _ = fmt.Fprintf(w, `{"ok":false,"error_code":400,"description":%q}`, tc.description)
-					return
-				}
-				_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":7,"chat":{"id":42,"type":"private"}}}`))
-			}))
-			defer srv.Close()
-
-			const text = "| a |\n|---|\n| **1** |"
-			s := newSender(newBotAPI(srv.URL, "123:secret", srv.Client()), testLogger())
-			result, err := s.Send(context.Background(), channel.OutboundMessage{ChatID: "42", Text: text})
-			if !tc.fallsBack {
-				if err == nil || len(methods) != 1 {
-					t.Fatalf("err=%v methods=%v, want the error after one request", err, methods)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Join(methods, ",") != "sendRichMessage,sendMessage" || bodies[1]["text"] != text || result.MessageID != "42:7" {
-				t.Fatalf("methods=%v second body=%v result=%+v", methods, bodies[1], result)
-			}
-		})
-	}
-}
-
-// A part longer than Telegram reads as HTML goes out as it was written.
-func TestSenderSendsTooLongHTMLAsPlainText(t *testing.T) {
-	text := "|" + strings.Repeat("&", 150) + strings.Repeat("|", 21) + "\n" + strings.Repeat("|-", 21) + "|\n" +
-		strings.Repeat("|"+strings.Repeat("&", 153)+"|\n", 21)
-	if n := len(formatHTML(text)); n <= maxRichBytes {
-		t.Fatalf("%d bytes of HTML, want more than %d", n, maxRichBytes)
-	}
-	var methods []string
-	var sent any
+func TestSenderFallsBackOnlyForHTMLParseErrors(t *testing.T) {
+	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		methods = append(methods, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
-		sent = body["text"]
+		calls++
 		w.Header().Set("Content-Type", "application/json")
+		if calls == 1 {
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":7,"chat":{"id":42,"type":"private"}}}`))
 	}))
 	defer srv.Close()
+
 	s := newSender(newBotAPI(srv.URL, "123:secret", srv.Client()), testLogger())
-	if _, err := s.Send(context.Background(), channel.OutboundMessage{ChatID: "42", Text: text}); err != nil {
+	result, err := s.Send(context.Background(), channel.OutboundMessage{ChatID: "42", Text: "literal <tag>"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(methods, []string{"sendMessage"}) || sent != text {
-		t.Errorf("methods = %v, text = %.80v, want the text in one sendMessage", methods, sent)
+	if calls != 2 || result.MessageID != "42:7" {
+		t.Fatalf("calls=%d result=%+v", calls, result)
 	}
 }
 
@@ -678,7 +611,7 @@ func TestDispatchUnsupportedMediaInAddressedGroupPreservesTopicAndReply(t *testi
 	}
 	base := Message{
 		MessageID: 21, From: &User{ID: 3, FirstName: "U"}, Chat: Chat{ID: -42, Type: "supergroup"},
-		Sticker: &struct{}{}, IsTopicMessage: true, MessageThreadID: 8,
+		Photo: []any{struct{}{}}, IsTopicMessage: true, MessageThreadID: 8,
 	}
 	if err := c.dispatch(context.Background(), Update{UpdateID: 1, Message: &base}); err != nil {
 		t.Fatal(err)
@@ -686,9 +619,8 @@ func TestDispatchUnsupportedMediaInAddressedGroupPreservesTopicAndReply(t *testi
 	if len(got) != 0 {
 		t.Fatalf("unaddressed group media produced notice: %+v", got)
 	}
-	// A sticker cannot carry a caption, so replying to the bot is how it is
-	// addressed in a group.
-	base.ReplyToMessage = &Message{MessageID: 5, From: &User{ID: 999, IsBot: true}}
+	base.Caption = "@my_bot look"
+	base.CaptionEntities = []MessageEntity{{Type: "mention", Offset: 0, Length: 7}}
 	if err := c.dispatch(context.Background(), Update{UpdateID: 2, Message: &base}); err != nil {
 		t.Fatal(err)
 	}
@@ -759,193 +691,3 @@ func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard,
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestInboundBareControlKeepsSelectedXMLContext(t *testing.T) {
-	for _, command := range []string{"/new", "/clear"} {
-		for _, mentioned := range []bool{false, true} {
-			text := command
-			if mentioned {
-				text = "@my_bot " + text
-			}
-			msg, ok := inboundFromUpdate(Update{UpdateID: 1, Message: &Message{
-				MessageID: 10, From: &User{ID: 111}, Chat: Chat{ID: -100200, Type: "supergroup"}, Text: text,
-				ReplyToMessage: &Message{MessageID: 9, From: &User{ID: 222, FirstName: "Ada"}, Text: "selected text"},
-			}}, 999, "my_bot")
-			if !ok || msg.HasSelectedContext != mentioned || msg.CommandText != command || msg.ForceFresh != (command == "/clear") {
-				t.Fatalf("selected Telegram control = %+v", msg)
-			}
-			if mentioned && (!strings.Contains(msg.Text, "<quoted_message ") || !strings.Contains(msg.Text, "selected text") || strings.Contains(msg.Text, command)) {
-				t.Fatalf("XML quote not preserved: %q", msg.Text)
-			}
-		}
-	}
-}
-
-func TestDispatchForwardsBareControlCommands(t *testing.T) {
-	ada := &User{ID: 111, FirstName: "Ada"}
-	bob := &User{ID: 222, FirstName: "Bob"}
-
-	cases := []struct {
-		name           string
-		chat           Chat
-		seedRecent     bool
-		text           string
-		entities       []MessageEntity
-		wantHandled    bool
-		wantCommand    string
-		wantText       string
-		wantForceFresh bool
-		wantRecent     bool
-	}{
-		{
-			name:        "private bare /new",
-			chat:        Chat{ID: 555, Type: "private"},
-			text:        "/new",
-			wantHandled: true,
-			wantCommand: "/new",
-			wantText:    "",
-		},
-		{
-			name:        "private /new with bot suffix",
-			chat:        Chat{ID: 555, Type: "private"},
-			text:        "/new@my_bot",
-			wantHandled: true,
-			wantCommand: "/new",
-			wantText:    "",
-		},
-		{
-			name:           "private bare /clear",
-			chat:           Chat{ID: 555, Type: "private"},
-			text:           "/clear",
-			wantHandled:    true,
-			wantCommand:    "/clear",
-			wantText:       "",
-			wantForceFresh: true,
-		},
-		{
-			name:           "private /clear with bot suffix",
-			chat:           Chat{ID: 555, Type: "private"},
-			text:           "/clear@my_bot",
-			wantHandled:    true,
-			wantCommand:    "/clear",
-			wantText:       "",
-			wantForceFresh: true,
-		},
-		{
-			name:        "group /new with bot suffix and recent context",
-			chat:        Chat{ID: -100200, Type: "supergroup"},
-			seedRecent:  true,
-			text:        "/new@my_bot",
-			entities:    []MessageEntity{{Type: "bot_command", Offset: 0, Length: len("/new@my_bot")}},
-			wantHandled: true,
-			wantCommand: "/new",
-			wantText:    "",
-		},
-		{
-			name:        "group @mention bare /new",
-			chat:        Chat{ID: -100200, Type: "supergroup"},
-			seedRecent:  true,
-			text:        "@my_bot /new",
-			entities:    []MessageEntity{{Type: "mention", Offset: 0, Length: len("@my_bot")}},
-			wantHandled: true,
-			wantCommand: "/new",
-			wantText:    "",
-		},
-		{
-			name:           "group bare /clear without recent context",
-			chat:           Chat{ID: -100200, Type: "supergroup"},
-			text:           "/clear@my_bot",
-			entities:       []MessageEntity{{Type: "bot_command", Offset: 0, Length: len("/clear@my_bot")}},
-			wantHandled:    true,
-			wantCommand:    "/clear",
-			wantText:       "",
-			wantForceFresh: true,
-		},
-		{
-			name:           "group bare /clear does not attach ambient recent context",
-			chat:           Chat{ID: -100200, Type: "supergroup"},
-			seedRecent:     true,
-			text:           "@my_bot /clear",
-			entities:       []MessageEntity{{Type: "mention", Offset: 0, Length: len("@my_bot")}},
-			wantHandled:    true,
-			wantCommand:    "/clear",
-			wantText:       "",
-			wantForceFresh: true,
-		},
-		{
-			name:           "group /clear with body still attaches ambient recent context",
-			chat:           Chat{ID: -100200, Type: "supergroup"},
-			seedRecent:     true,
-			text:           "@my_bot /clear check staging",
-			entities:       []MessageEntity{{Type: "mention", Offset: 0, Length: len("@my_bot")}},
-			wantHandled:    true,
-			wantCommand:    "/clear check staging",
-			wantForceFresh: true,
-			wantRecent:     true,
-		},
-		{
-			name:        "group bare @mention without command or text is still dropped",
-			chat:        Chat{ID: -100200, Type: "supergroup"},
-			text:        "@my_bot",
-			entities:    []MessageEntity{{Type: "mention", Offset: 0, Length: len("@my_bot")}},
-			wantHandled: false,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var seen []channel.InboundMessage
-			c := &telegramChannel{
-				botID:       999,
-				botUsername: "my_bot",
-				handler: func(_ context.Context, msg channel.InboundMessage) error {
-					seen = append(seen, msg)
-					return nil
-				},
-				logger: testLogger(),
-				recent: newRecentContextBuffer(DefaultRecentContextSize),
-			}
-			ctx := context.Background()
-			if tc.seedRecent {
-				if err := c.dispatch(ctx, Update{UpdateID: 1, Message: &Message{
-					MessageID: 1, From: bob, Chat: tc.chat, Text: "earlier group chatter",
-				}}); err != nil {
-					t.Fatal(err)
-				}
-				seen = nil
-			}
-			u := Update{UpdateID: 2, Message: &Message{
-				MessageID: 2, From: ada, Chat: tc.chat, Text: tc.text, Entities: tc.entities,
-			}}
-			if err := c.dispatch(ctx, u); err != nil {
-				t.Fatal(err)
-			}
-			if !tc.wantHandled {
-				if len(seen) != 0 {
-					t.Fatalf("expected drop, got %+v", seen)
-				}
-				return
-			}
-			if len(seen) != 1 {
-				t.Fatalf("handler calls = %d, want 1", len(seen))
-			}
-			got := seen[0]
-			if !got.AddressedToBot {
-				t.Fatalf("AddressedToBot = false, want true")
-			}
-			if got.CommandText != tc.wantCommand {
-				t.Fatalf("CommandText = %q, want %q", got.CommandText, tc.wantCommand)
-			}
-			if got.ForceFresh != tc.wantForceFresh {
-				t.Fatalf("ForceFresh = %v, want %v", got.ForceFresh, tc.wantForceFresh)
-			}
-			if tc.wantRecent {
-				if !strings.Contains(got.Text, "<recent_context") || !strings.Contains(got.Text, "check staging") {
-					t.Fatalf("Text = %q, want recent context and instruction body", got.Text)
-				}
-			} else if got.Text != tc.wantText {
-				t.Fatalf("Text = %q, want %q", got.Text, tc.wantText)
-			}
-		})
-	}
-}

@@ -126,6 +126,14 @@ export function useLazyEditor({
 
   const onReady = useCallback(() => setReady(true), []);
 
+  /** Return to the cheap static stand-in after an editing session ends. */
+  const deactivate = useCallback(() => {
+    setActive(false);
+    setReady(false);
+    focusTargetRef.current = null;
+    focusPendingRef.current = false;
+  }, []);
+
   // Post-swap work — runs after the commit that revealed the ready editor,
   // so focus targets can resolve against a laid-out, live doc and uploads
   // insert into it.
@@ -155,5 +163,5 @@ export function useLazyEditor({
     [ready, editorRef],
   );
 
-  return { active, ready, activate, onReady, uploadOrQueue };
+  return { active, ready, activate, deactivate, onReady, uploadOrQueue };
 }

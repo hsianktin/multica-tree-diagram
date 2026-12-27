@@ -66,6 +66,10 @@ func isAccessDeniedSpawnErr(err error) bool {
 	return errors.Is(err, syscall.ERROR_ACCESS_DENIED)
 }
 
+// Windows has no exec(2)-style process replacement. The caller falls back to
+// the existing detached successor handoff below.
+func replaceDaemonProcess(_ string, _ []string) (bool, error) { return false, nil }
+
 func notifyShutdownContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(parent, os.Interrupt, sigBreak)
 }
@@ -127,9 +131,32 @@ func tailLogFile(logPath string, lines int, follow bool) error {
 	if err != nil {
 		return err
 	}
-	tailStart, err := daemonLogTailStart(f, fi.Size(), lines)
-	if err != nil {
-		return err
+	size := fi.Size()
+
+	// Find start position for the last N lines by reverse-scanning from EOF.
+	var tailStart int64
+	if size > 0 {
+		scanBuf := make([]byte, 8192)
+		nlCount := 0
+		pos := size
+	scan:
+		for pos > 0 {
+			chunk := int64(len(scanBuf))
+			if chunk > pos {
+				chunk = pos
+			}
+			pos -= chunk
+			f.ReadAt(scanBuf[:chunk], pos)
+			for i := chunk - 1; i >= 0; i-- {
+				if scanBuf[i] == '\n' {
+					nlCount++
+					if nlCount > lines {
+						tailStart = pos + i + 1
+						break scan
+					}
+				}
+			}
+		}
 	}
 
 	if _, err := f.Seek(tailStart, io.SeekStart); err != nil {

@@ -5,7 +5,7 @@ import {
   type NavigationAdapter,
 } from "@multica/views/navigation";
 import { useAuthStore } from "@multica/core/auth";
-import { workspaceSlugForPath, paths } from "@multica/core/paths";
+import { isReservedSlug } from "@multica/core/paths";
 import {
   useTabStore,
   getActiveTab,
@@ -13,15 +13,6 @@ import {
   useActiveTabUrl,
 } from "@/stores/tab-store";
 import { useWindowOverlayStore } from "@/stores/window-overlay-store";
-import {
-  handOffToWorkspaceWindow,
-  openWorkspaceInNewWindow,
-  otherWindowWorkspaces,
-} from "./workspace-windows";
-import {
-  parseDocWindowPath,
-  parseIssueWindowPath,
-} from "../../../shared/entity-window";
 
 function requireRuntimeAppUrl(scope: string): string {
   const runtimeConfig = window.desktopAPI.runtimeConfig;
@@ -31,6 +22,17 @@ function requireRuntimeAppUrl(scope: string): string {
     );
   }
   return runtimeConfig.config.appUrl;
+}
+
+/**
+ * Extract the leading workspace slug from a path, or null if the path isn't
+ * workspace-scoped (root, login, any reserved prefix).
+ */
+function extractWorkspaceSlug(path: string): string | null {
+  const first = path.split("/").filter(Boolean)[0] ?? "";
+  if (!first) return null;
+  if (isReservedSlug(first)) return null;
+  return first;
 }
 
 /**
@@ -58,7 +60,7 @@ function tryRouteToOverlay(path: string): boolean {
     overlay.open({ type: "invitations" });
     return true;
   }
-  if (path.startsWith("/invite/") && !workspaceSlugForPath(path)) {
+  if (path.startsWith("/invite/")) {
     let id = "";
     try {
       id = decodeURIComponent(path.slice("/invite/".length));
@@ -66,7 +68,7 @@ function tryRouteToOverlay(path: string): boolean {
       return true;
     }
     if (id) {
-      overlay.open({ type: "invitations", invitationId: id });
+      overlay.open({ type: "invite", invitationId: id });
       return true;
     }
   }
@@ -84,21 +86,13 @@ function tryRouteToOverlay(path: string): boolean {
  * invite-accept flow — they all call `useNavigation().push(path)` with a
  * full workspace URL, and on desktop we translate "target slug differs
  * from active" into "switch the tab-group that's visible in the TabBar".
- *
- * The target's bare Issues root (what the workspace switchers send, and where
- * web lands) resumes the workspace's last active tab instead, or Issues if it
- * has none. Any deeper path opens exactly that path. When another window
- * already shows the target workspace, that window takes the navigation.
  */
 function tryRouteToOtherWorkspace(path: string): boolean {
-  const targetSlug = workspaceSlugForPath(path);
+  const targetSlug = extractWorkspaceSlug(path);
   if (!targetSlug) return false;
   const { activeWorkspaceSlug, switchWorkspace } = useTabStore.getState();
   if (targetSlug === activeWorkspaceSlug) return false;
-  const resume = path === paths.workspace(targetSlug).issues();
-  const openPath = resume ? undefined : path;
-  if (handOffToWorkspaceWindow(targetSlug, openPath)) return true;
-  switchWorkspace(targetSlug, openPath);
+  switchWorkspace(targetSlug, path);
   return true;
 }
 
@@ -119,9 +113,9 @@ export function routeContentLinkPath(
   disposition: LinkClickIntent = "push",
 ): void {
   const store = useTabStore.getState();
-  const slug = workspaceSlugForPath(path);
+  const slug = extractWorkspaceSlug(path);
   if (slug && slug !== store.activeWorkspaceSlug) {
-    if (!handOffToWorkspaceWindow(slug, path)) store.switchWorkspace(slug, path);
+    store.switchWorkspace(slug, path);
     return;
   }
   if (disposition === "push") {
@@ -134,25 +128,6 @@ export function routeContentLinkPath(
   // Empty seed title — the tab bar derives the real title from the URL and
   // cache; a raw path would flash before that resolves.
   store.openTab(path, "", { activate: disposition === "foreground-tab" });
-}
-
-/**
- * A desktop deep link (an issue or a chat session) explicitly targets its URL,
- * including a new comment or the chat session to select.
- */
-export function routeIssueDeepLinkPath(path: string): void {
-  const store = useTabStore.getState();
-  const slug = workspaceSlugForPath(path);
-  if (!slug) return;
-  if (slug !== store.activeWorkspaceSlug) {
-    if (handOffToWorkspaceWindow(slug, path, { navigate: true })) return;
-    store.switchWorkspace(slug, path);
-  } else {
-    store.openTab(path, "", { activate: true });
-  }
-  // Ordinary opens restore a reused tab's view. A deep link must also apply
-  // this address after deduplication, through the session's history flow.
-  useTabStore.getState().navigateActiveSession(path);
 }
 
 /**
@@ -242,6 +217,11 @@ export function DesktopNavigationProvider({
         const active = getActiveTab(useTabStore.getState());
         return (active?.history.index ?? 0) > 0;
       },
+      canGoForward: () => {
+        const active = getActiveTab(useTabStore.getState());
+        if (!active) return false;
+        return active.history.index < active.history.stack.length - 1;
+      },
       pathname: location.pathname,
       searchParams: new URLSearchParams(location.search),
       // The tab's URL is the only place the fragment survives on desktop: the
@@ -250,7 +230,7 @@ export function DesktopNavigationProvider({
       openInNewTab: (
         path: string,
         title?: string,
-        opts?: { activate?: boolean; allowDuplicate?: boolean },
+        opts?: { activate?: boolean },
       ) => {
         // Cross-workspace "open in new tab" switches workspace and opens
         // the path there (focus follows the user), REGARDLESS of
@@ -262,35 +242,14 @@ export function DesktopNavigationProvider({
         // defaults to background tab (browser cmd+click semantics); callers
         // that represent an explicit "Open in new tab" CTA pass
         // `activate: true` to bring the new tab to the foreground.
-        const slug = workspaceSlugForPath(path);
+        const slug = extractWorkspaceSlug(path);
         const store = useTabStore.getState();
         if (slug && slug !== store.activeWorkspaceSlug) {
-          if (!handOffToWorkspaceWindow(slug, path)) {
-            store.switchWorkspace(slug, path);
-          }
-          return;
-        }
-        if (opts?.allowDuplicate) {
-          const tabId = store.addTab(path, title ?? "");
-          if (tabId && opts.activate) store.setActiveTab(tabId);
+          store.switchWorkspace(slug, path);
           return;
         }
         store.openTab(path, title ?? "", { activate: opts?.activate });
       },
-      openWorkspaceInNewWindow,
-      openIssueInNewWindow: (path: string, title: string) => {
-        if (!parseIssueWindowPath(path)) return;
-        if (typeof window.desktopAPI.openEntityWindow === "function") {
-          void window.desktopAPI.openEntityWindow({ path, title });
-          return;
-        }
-        void window.desktopAPI.openIssueWindow({ path, title });
-      },
-      openDocInNewWindow: (path: string, title: string) => {
-        if (!parseDocWindowPath(path)) return;
-        void window.desktopAPI.openEntityWindow?.({ path, title });
-      },
-      workspacesInOtherWindows: () => [...otherWindowWorkspaces()],
       getShareableUrl: (path: string) => `${appUrl}${path}`,
     }),
     [appUrl, location],

@@ -11,8 +11,6 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
-
-	"github.com/multica-ai/multica/server/pkg/agent"
 )
 
 // runtimeLocalMcpServerSummary is the intentionally non-secret inventory
@@ -25,16 +23,38 @@ type runtimeLocalMcpServerSummary struct {
 	Enabled   bool   `json:"enabled"`
 }
 
-// Only an absent or null config inherits. An empty object is still managed.
-func inheritsRuntimeMcpConfig(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+// redactedMCPServerNames extracts only the provider-visible server names from
+// an effective task config. It is safe for context diagnostics: definitions,
+// command arguments, URLs, headers, environment values, and tokens never leave
+// this function. Invalid or provider-native legacy shapes fail closed to an
+// empty inventory; launch still receives the original config unchanged.
+func redactedMCPServerNames(raw json.RawMessage) []string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return nil
+	}
+	servers, ok := nestedRuntimeMcpMap(document, "mcpServers")
+	if !ok {
+		servers, ok = nestedRuntimeMcpMap(document, "mcp")
+	}
+	if !ok || len(servers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // mergeRuntimeAndAgentMcpConfig builds the task-local MCP configuration used
-// when an agent has MCP servers managed by Multica. customEnv is the agent's
-// sanitized custom_env, so provider config locations follow the same
-// overrides the task's CLI process sees. Runtime servers are the
+// when an agent has MCP servers managed by Multica. Runtime servers are the
 // base layer and the agent's entries win on a same-name collision. The merge
 // happens inside the local daemon so runtime URLs, headers, commands, and env
 // values never need to leave the machine.
@@ -43,12 +63,13 @@ func inheritsRuntimeMcpConfig(raw json.RawMessage) bool {
 // A present config (including an empty mcpServers map) opts into the merged,
 // task-local config so adding one managed server no longer disables unrelated
 // runtime servers.
-func mergeRuntimeAndAgentMcpConfig(provider, cliVersion string, agentConfig json.RawMessage, customEnv map[string]string) (json.RawMessage, error) {
-	if inheritsRuntimeMcpConfig(agentConfig) {
+func mergeRuntimeAndAgentMcpConfig(provider string, agentConfig json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(agentConfig)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return agentConfig, nil
 	}
 
-	runtimeServers, supported, err := loadRuntimeMcpServerConfigs(provider, cliVersion, customEnv)
+	runtimeServers, supported, err := loadRuntimeMcpServerConfigs(provider)
 	if err != nil {
 		return nil, err
 	}
@@ -57,17 +78,16 @@ func mergeRuntimeAndAgentMcpConfig(provider, cliVersion string, agentConfig json
 	}
 
 	var agentDocument map[string]any
-	if err := json.Unmarshal(agentConfig, &agentDocument); err != nil {
+	if err := json.Unmarshal(trimmed, &agentDocument); err != nil {
 		return nil, fmt.Errorf("parse agent MCP config: %w", err)
 	}
 	agentServers := map[string]any{}
 	if servers, ok := nestedRuntimeMcpMap(agentDocument, "mcpServers"); ok {
 		agentServers = servers
-	} else if provider == "codearts" {
-		// CodeArts agents may store the provider-native top-level `mcp` map.
-		// Its individual entries can still flow through the existing
-		// OpenCode-style adapter when placed under the canonical mcpServers
-		// envelope.
+	} else if provider == "opencode" {
+		// Older OpenCode agents may store the provider-native top-level `mcp`
+		// map. Its individual entries can still flow through the existing
+		// OpenCode adapter when placed under the canonical mcpServers envelope.
 		if servers, ok := nestedRuntimeMcpMap(agentDocument, "mcp"); ok {
 			agentServers = servers
 		}
@@ -86,45 +106,6 @@ func mergeRuntimeAndAgentMcpConfig(provider, cliVersion string, agentConfig json
 		return nil, fmt.Errorf("marshal merged MCP config: %w", err)
 	}
 	return raw, nil
-}
-
-// claudeUserMcpConfigPaths returns the user config file holding Claude's
-// user-scope mcpServers and the config directory holding its plugins, as the
-// Claude child process would resolve them with customEnv layered over the
-// daemon environment. A CLAUDE_CONFIG_DIR override means Claude reads
-// $CLAUDE_CONFIG_DIR/.claude.json and never ~/.claude.json; without one it
-// reads ~/.claude.json and ~/.claude.
-//
-// ok is false for a relative override: Claude resolves it against the task
-// working directory, which these reads do not have. Falling back to the home
-// directory would copy servers the CLI itself never loads into the
-// task-local config, so callers read nothing instead.
-func claudeUserMcpConfigPaths(home string, customEnv map[string]string) (configFile, configDir string, ok bool) {
-	configured, set := agent.ClaudeConfigDirOverride(customEnv)
-	if !set {
-		return filepath.Join(home, ".claude.json"), filepath.Join(home, ".claude"), true
-	}
-	if !filepath.IsAbs(configured) {
-		return "", "", false
-	}
-	configDir = filepath.Clean(configured)
-	return filepath.Join(configDir, ".claude.json"), configDir, true
-}
-
-// codeArtsUserConfigPath returns the first CodeArts user config file present,
-// following the official launcher's codearts_cli.json/codearts_cli.jsonc order.
-func codeArtsUserConfigPath(home string) string {
-	configDir := filepath.Join(home, ".codeartsdoer")
-	candidates := []string{
-		filepath.Join(configDir, "codearts_cli.json"),
-		filepath.Join(configDir, "codearts_cli.jsonc"),
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
-	}
-	return candidates[0]
 }
 
 // codebuddyUserMcpConfigPath returns the user-scope MCP config file CodeBuddy
@@ -292,23 +273,16 @@ func stripJSONC(raw []byte) ([]byte, error) {
 // for task-local merging. Callers must never send the result to the server or
 // logs; the public capabilities endpoint continues to use the redacted summary
 // type above.
-func loadRuntimeMcpServerConfigs(provider, cliVersion string, customEnv map[string]string) (map[string]any, bool, error) {
+func loadRuntimeMcpServerConfigs(provider string) (map[string]any, bool, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, false, fmt.Errorf("resolve user home: %w", err)
 	}
 
-	var path, key, format, claudeConfigDir string
+	var path, key, format string
 	switch provider {
 	case "claude":
-		var ok bool
-		path, claudeConfigDir, ok = claudeUserMcpConfigPaths(home, customEnv)
-		if !ok {
-			return map[string]any{}, true, nil
-		}
-		key, format = "mcpServers", "json"
-	case "codearts":
-		path, key, format = codeArtsUserConfigPath(home), "mcp", "jsonc"
+		path, key, format = filepath.Join(home, ".claude.json"), "mcpServers", "json"
 	// codebuddy is deliberately absent. CodeBuddy loads its own user, project
 	// and local scopes on every launch (codebuddy.go never passes
 	// --strict-mcp-config), and a managed entry already wins a same-name
@@ -323,6 +297,12 @@ func loadRuntimeMcpServerConfigs(provider, cliVersion string, customEnv map[stri
 		path, key, format = filepath.Join(codexHome, "config.toml"), "mcp_servers", "toml"
 	case "cursor":
 		path, key, format = filepath.Join(home, ".cursor", "mcp.json"), "mcpServers", "json"
+	case "opencode":
+		configHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
+		if configHome == "" {
+			configHome = filepath.Join(home, ".config")
+		}
+		path, key, format = filepath.Join(configHome, "opencode", "opencode.json"), "mcp", "json"
 	case "openclaw":
 		path = strings.TrimSpace(os.Getenv("CLAWDBOT_CONFIG_PATH"))
 		if path == "" {
@@ -334,37 +314,29 @@ func loadRuntimeMcpServerConfigs(provider, cliVersion string, customEnv map[stri
 		}
 		key, format = "mcp.servers", "json"
 	default:
-		// opencode is intentionally absent. OpenCode loads its global
-		// opencode.json / opencode.jsonc on every launch, and the managed
-		// servers are layered on top of that: 1.x deep-merges
-		// OPENCODE_CONFIG_CONTENT over it, and 2.x adds the ACP session/new
-		// servers to the ones it already loaded. Copying the user's entries
-		// into the task config would only re-validate them against the
-		// adapter's schema, which a valid 2.x entry (object timeout,
-		// snake_case oauth) fails, taking every task down with it.
-		//
-		// pi is intentionally absent. The CLI reads ~/.pi/agent/mcp.json on its
-		// own, and a project .pi/mcp.json replaces entries with the same name.
-		// Copying the user file into the task file would start those servers twice.
-		//
-		// antigravity is intentionally absent for the same reason: agy always
-		// loads ~/.gemini/config/mcp_config.json next to the managed set.
 		return map[string]any{}, false, nil
 	}
 
-	configured, err := readRuntimeMcpServers(provider, cliVersion, path, key, format)
-	if err != nil {
-		return nil, true, err
-	}
-	servers := make(map[string]any, len(configured))
-	for name, entry := range configured {
-		servers[name] = normalizeRuntimeMcpEntry(provider, entry)
+	servers := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		cfg, err := unmarshalRuntimeMcpConfig(raw, format)
+		if err != nil {
+			return nil, true, err
+		}
+		if configured, ok := nestedRuntimeMcpMap(cfg, key); ok {
+			for name, entry := range configured {
+				servers[name] = normalizeRuntimeMcpEntry(provider, entry)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, true, fmt.Errorf("read runtime MCP config: %w", err)
 	}
 
 	if provider == "claude" {
 		// User configuration has the same precedence Claude uses: plugin
 		// servers only fill names not already defined by the user.
-		for name, entry := range loadClaudePluginMcpServerConfigs(claudeConfigDir) {
+		for name, entry := range loadClaudePluginMcpServerConfigs(home) {
 			if _, exists := servers[name]; !exists {
 				servers[name] = entry
 			}
@@ -394,37 +366,17 @@ func normalizeRuntimeMcpEntry(provider string, value any) any {
 	return entry
 }
 
-func loadClaudePluginMcpServerConfigs(configDir string) map[string]any {
+func loadClaudePluginMcpServerConfigs(home string) map[string]any {
 	out := map[string]any{}
-	for _, plugin := range listEnabledClaudePlugins(configDir) {
-		for name, entry := range readClaudePluginMcpServers(plugin.InstallPath) {
-			if _, exists := out[name]; !exists {
-				out[name] = entry
-			}
-		}
-	}
-	return out
-}
-
-// readClaudePluginMcpServers returns a plugin's MCP servers the way Claude
-// Code merges them: the default .mcp.json at the plugin root first, then each
-// source plugin.json's mcpServers declares, in order (a file path, an inline
-// map, or an array mixing both). A later definition of a name replaces the
-// earlier one as a whole. ${CLAUDE_PLUGIN_ROOT} is expanded in every entry,
-// since the task config is handed to Claude with --strict-mcp-config and
-// Claude no longer knows which plugin an entry came from. Nothing else is
-// rewritten: relative paths keep resolving against the agent's workdir, as
-// they do under Claude Code.
-func readClaudePluginMcpServers(installPath string) map[string]any {
-	out := map[string]any{}
-	add := func(servers map[string]any) {
-		for name, entry := range servers {
-			out[name] = expandClaudePluginRoot(installPath, entry)
-		}
-	}
-	addFile := func(path string) {
-		for _, resolved := range claudePluginComponentPaths(installPath, nil, path) {
-			raw, err := os.ReadFile(resolved)
+	for _, plugin := range listEnabledClaudePlugins(home) {
+		manifest, _ := readClaudePluginManifest(plugin.InstallPath)
+		paths := claudePluginComponentPaths(
+			plugin.InstallPath,
+			manifest.MCPServers,
+			filepath.Join(plugin.InstallPath, ".mcp.json"),
+		)
+		for _, path := range paths {
+			raw, err := os.ReadFile(path)
 			if err != nil {
 				continue
 			}
@@ -434,90 +386,29 @@ func readClaudePluginMcpServers(installPath string) map[string]any {
 			}
 			servers, ok := nestedRuntimeMcpMap(cfg, "mcpServers")
 			if !ok {
-				// Claude Code also accepts a file that maps server names
-				// directly, without the mcpServers wrapper.
-				servers = map[string]any{}
-				for name, entry := range cfg {
-					if _, isServer := entry.(map[string]any); isServer {
-						servers[name] = entry
-					}
+				continue
+			}
+			for name, entry := range servers {
+				if _, exists := out[name]; !exists {
+					out[name] = entry
 				}
 			}
-			add(servers)
-		}
-	}
-
-	addFile(".mcp.json")
-	manifest, _ := readClaudePluginManifest(installPath)
-	var declared any
-	if len(manifest.MCPServers) == 0 || json.Unmarshal(manifest.MCPServers, &declared) != nil {
-		return out
-	}
-	sources, isList := declared.([]any)
-	if !isList {
-		sources = []any{declared}
-	}
-	for _, source := range sources {
-		switch v := source.(type) {
-		case string:
-			addFile(v)
-		case map[string]any:
-			add(v)
 		}
 	}
 	return out
 }
 
-const claudePluginRootVar = "${CLAUDE_PLUGIN_ROOT}"
-
-// expandClaudePluginRoot substitutes ${CLAUDE_PLUGIN_ROOT} with the plugin's
-// install folder in every string of an entry, returning a copy.
-func expandClaudePluginRoot(installPath string, value any) any {
-	switch v := value.(type) {
-	case string:
-		return strings.ReplaceAll(v, claudePluginRootVar, installPath)
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = expandClaudePluginRoot(installPath, item)
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			out[key] = expandClaudePluginRoot(installPath, item)
-		}
-		return out
-	default:
-		return value
-	}
-}
-
-func listRuntimeLocalMcpServers(provider, cliVersion string) ([]runtimeLocalMcpServerSummary, bool, error) {
+func listRuntimeLocalMcpServers(provider string) ([]runtimeLocalMcpServerSummary, bool, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, false, fmt.Errorf("resolve user home: %w", err)
 	}
 
-	var path, key, source, claudeConfigDir string
+	var path, key, source string
 	var format string
 	switch provider {
 	case "claude":
-		// Inventory describes the runtime, so only the daemon environment
-		// applies; per-agent custom_env is honored by the task merge.
-		var ok bool
-		path, claudeConfigDir, ok = claudeUserMcpConfigPaths(home, nil)
-		if !ok {
-			return []runtimeLocalMcpServerSummary{}, true, nil
-		}
-		key, source, format = "mcpServers", "User config", "json"
-	case "antigravity":
-		// Inventory only. agy loads this file on every run by itself, and an
-		// entry here wins a same-name clash with a managed server, which the
-		// backend turns into a failed run (see antigravity_mcp.go).
-		path, key, source, format = filepath.Join(home, ".gemini", "config", "mcp_config.json"), "mcpServers", "User config", "json"
-	case "codearts":
-		path, key, source, format = codeArtsUserConfigPath(home), "mcp", "User config", "jsonc"
+		path, key, source, format = filepath.Join(home, ".claude.json"), "mcpServers", "User config", "json"
 	case "codebuddy":
 		path, key, source, format = codebuddyUserMcpConfigPath(home), "mcpServers", "User config", "jsonc"
 	case "kimi":
@@ -554,10 +445,6 @@ func listRuntimeLocalMcpServers(provider, cliVersion string) ([]runtimeLocalMcpS
 			path = filepath.Join(stateDir, "openclaw.json")
 		}
 		key, source, format = "mcp.servers", "User config", "json"
-	case "pi":
-		// Inventory only, same as omp. Pi already loads this file at startup,
-		// so loadRuntimeMcpServerConfigs must not merge it into the task.
-		path, key, source, format = filepath.Join(home, ".pi", "agent", "mcp.json"), "mcpServers", "User config", "json"
 	case "omp":
 		// Inventory scope: omp discovers servers from a multi-level precedence
 		// chain (.omp/mcp.json, .omp/.mcp.json, profile/user-level configs, and
@@ -573,14 +460,22 @@ func listRuntimeLocalMcpServers(provider, cliVersion string) ([]runtimeLocalMcpS
 		return []runtimeLocalMcpServerSummary{}, false, nil
 	}
 
-	servers, err := readRuntimeMcpServers(provider, cliVersion, path, key, format)
-	if err != nil {
-		return nil, true, err
+	out := make([]runtimeLocalMcpServerSummary, 0)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		cfg, err := unmarshalRuntimeMcpConfig(raw, format)
+		if err != nil {
+			return nil, true, err
+		}
+		if servers, ok := nestedRuntimeMcpMap(cfg, key); ok {
+			out = append(out, runtimeMcpSummaries(servers, source)...)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, true, fmt.Errorf("read runtime MCP config: %w", err)
 	}
-	out := runtimeMcpSummaries(servers, source)
 
 	if provider == "claude" {
-		out = append(out, listClaudePluginMcpServers(claudeConfigDir)...)
+		out = append(out, listClaudePluginMcpServers(home)...)
 	}
 
 	// User configuration wins on a same-name collision. Plugin entries are
@@ -625,143 +520,32 @@ func runtimeMcpSummaries(servers map[string]any, source string) []runtimeLocalMc
 	return out
 }
 
-func listClaudePluginMcpServers(configDir string) []runtimeLocalMcpServerSummary {
+func listClaudePluginMcpServers(home string) []runtimeLocalMcpServerSummary {
 	out := make([]runtimeLocalMcpServerSummary, 0)
-	for _, plugin := range listEnabledClaudePlugins(configDir) {
-		servers := readClaudePluginMcpServers(plugin.InstallPath)
-		if len(servers) > 0 {
+	for _, plugin := range listEnabledClaudePlugins(home) {
+		manifest, _ := readClaudePluginManifest(plugin.InstallPath)
+		paths := claudePluginComponentPaths(
+			plugin.InstallPath,
+			manifest.MCPServers,
+			filepath.Join(plugin.InstallPath, ".mcp.json"),
+		)
+		for _, path := range paths {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			var cfg map[string]any
+			if json.Unmarshal(raw, &cfg) != nil {
+				continue
+			}
+			servers, ok := nestedRuntimeMcpMap(cfg, "mcpServers")
+			if !ok {
+				continue
+			}
 			out = append(out, runtimeMcpSummaries(servers, "Claude Plugin · "+plugin.Name)...)
 		}
 	}
 	return out
-}
-
-func readRuntimeMcpDocument(path, format string) (map[string]any, error) {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read runtime MCP config: %w", err)
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		// An empty file configures no servers; agy, for one, creates it empty.
-		return nil, nil
-	}
-	cfg, err := unmarshalRuntimeMcpConfig(raw, format)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
-	}
-	return cfg, nil
-}
-
-func readRuntimeMcpServers(provider, cliVersion, path, key, format string) (map[string]any, error) {
-	cfg, err := readRuntimeMcpDocument(path, format)
-	if err != nil {
-		return nil, err
-	}
-	if provider != "opencode" {
-		servers, _ := nestedRuntimeMcpMap(cfg, key)
-		return servers, nil
-	}
-
-	overlay, err := readRuntimeMcpDocument(filepath.Join(filepath.Dir(path), "opencode.jsonc"), "jsonc")
-	if err != nil {
-		return nil, err
-	}
-	usesV2 := agent.OpenCodeVersionIsV2OrLater(cliVersion)
-	baseServers := opencodeMcpServers(cfg, key, usesV2)
-	overlayServers := opencodeMcpServers(overlay, key, usesV2)
-	if baseServers == nil {
-		return overlayServers, nil
-	}
-	// OpenCode 2.x replaces servers by name, even when both files use the
-	// legacy flat layout. Unknown versions follow the 1.x deep-merge rule.
-	if !usesV2 {
-		mergeOpenCodeMcpObjects(baseServers, overlayServers)
-	} else {
-		for name, entry := range overlayServers {
-			baseServers[name] = entry
-		}
-	}
-	return baseServers, nil
-}
-
-func mergeOpenCodeMcpObjects(base, overlay map[string]any) {
-	for name, entry := range overlay {
-		oldObject, oldOK := base[name].(map[string]any)
-		newObject, newOK := entry.(map[string]any)
-		if oldOK && newOK {
-			mergeOpenCodeMcpObjects(oldObject, newObject)
-			continue
-		}
-		base[name] = entry
-	}
-}
-
-func opencodeMcpServers(cfg map[string]any, key string, usesV2 bool) map[string]any {
-	mcp, ok := cfg[key].(map[string]any)
-	if !ok {
-		return nil
-	}
-	if usesV2 {
-		return normalizeOpenCodeV2McpServers(mcp)
-	}
-	// Keep recognizing nested inventories when CLI version detection is
-	// unavailable, including a document containing only timeout defaults.
-	if servers, ok := mcp["servers"].(map[string]any); ok && !isFlatOpenCodeMcpServer(servers) {
-		return servers
-	}
-	if !isFlatOpenCodeMcpServer(mcp["timeout"]) {
-		delete(mcp, "timeout")
-	}
-	return mcp
-}
-
-func normalizeOpenCodeV2McpServers(mcp map[string]any) map[string]any {
-	servers := make(map[string]any, len(mcp))
-	for name, value := range mcp {
-		server, ok := value.(map[string]any)
-		if !ok || !isTypedOpenCodeMcpServer(server) {
-			continue
-		}
-		// OpenCode 2.x ignores enabled-only overrides and migrates the
-		// enabled flag on complete legacy entries to disabled.
-		if server["enabled"] == false {
-			server["disabled"] = true
-		}
-		servers[name] = server
-	}
-	if native, ok := mcp["servers"].(map[string]any); ok && !isTypedOpenCodeMcpServer(native) {
-		// A legacy override named "servers" is not a nested server map.
-		if _, enabledOnly := native["enabled"].(bool); enabledOnly {
-			return servers
-		}
-		for name, value := range native {
-			if server, ok := value.(map[string]any); ok && isTypedOpenCodeMcpServer(server) {
-				servers[name] = server
-			}
-		}
-	}
-	return servers
-}
-
-func isTypedOpenCodeMcpServer(server map[string]any) bool {
-	return server["type"] == "local" || server["type"] == "remote"
-}
-
-func isFlatOpenCodeMcpServer(value any) bool {
-	server, ok := value.(map[string]any)
-	if !ok {
-		return false
-	}
-	for _, field := range []string{"type", "url", "command", "enabled", "disabled"} {
-		switch server[field].(type) {
-		case string, bool, []any:
-			return true
-		}
-	}
-	return false
 }
 
 func nestedRuntimeMcpMap(cfg map[string]any, path string) (map[string]any, bool) {
@@ -798,10 +582,6 @@ func runtimeMcpTransport(entry map[string]any) string {
 		return "stdio"
 	}
 	if _, ok := entry["url"]; ok {
-		return "http"
-	}
-	if _, ok := entry["serverUrl"]; ok {
-		// Antigravity's legacy spelling of url.
 		return "http"
 	}
 	return "unknown"

@@ -32,24 +32,24 @@ const (
 	kindQuickCreate
 	// kindChat: interactive chat session, no issue.
 	kindChat
-	// kindDocComment: answering a doc discussion (MUL-9933), no issue.
-	kindDocComment
+	// kindPropositionNode delivers its result to the bound Project Tree conversation.
+	kindPropositionNode
 )
 
 // classifyTask maps a TaskContextForEnv to the single taskKind the slim
 // brief should be assembled for. Precedence (documented for the tiebreak
 // case, although the daemon never sets two specific-kind flags at once):
-// chat → doc discussion → quick-create → autopilot run-only → issue.
+// proposition node → chat → quick-create → autopilot run-only → issue.
 //
 // Deliberately does not read ctx.TriggerCommentID: the classification must
 // not vary across runs of the same resumed session, or the brief's bytes
 // change and the prompt cache is lost from messages[0] onward (MUL-5377).
 func classifyTask(ctx TaskContextForEnv) taskKind {
 	switch {
+	case ctx.NodeID != "" || ctx.IsMainQuestion:
+		return kindPropositionNode
 	case ctx.ChatSessionID != "":
 		return kindChat
-	case ctx.DocID != "":
-		return kindDocComment
 	case ctx.QuickCreatePrompt != "":
 		return kindQuickCreate
 	case ctx.AutopilotRunID != "":
@@ -60,12 +60,13 @@ func classifyTask(ctx TaskContextForEnv) taskKind {
 }
 
 // hasIssueContext returns true for the kinds that operate on a real Multica
-// issue and therefore can read / write issue-scoped state. The slim
-// dispatcher gates one section on this predicate:
+// issue and therefore can read / pin issue-scoped state. The slim
+// dispatcher gates these two sections on this predicate:
 //
+//   - Issue Metadata
 //   - Sub-issue Creation
 //
-// It is meaningless on the issue-less kinds (chat / quick-create /
+// Both are meaningless on the issue-less kinds (chat / quick-create /
 // autopilot run-only) and would either render an empty body or steer the
 // agent into a guaranteed-failed CLI call. Note this is a kind-based
 // predicate, not a check on ctx.IssueID — kindIssue always carries an issue

@@ -33,7 +33,6 @@ import {
   issueKeys,
   issueTimelineOptions,
 } from "@/data/queries/issues";
-import { ApiError } from "@/data/api";
 import { useDeleteIssue } from "@/data/mutations/issues";
 import { pinListOptions } from "@/data/queries/pins";
 import { useCreatePin, useDeletePin } from "@/data/mutations/pins";
@@ -43,8 +42,6 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { useViewedIssuesStore } from "@/data/viewed-issues-store";
 import { useCommentSelectStore } from "@/data/comment-select-store";
 import { useReplyTargetStore } from "@/data/stores/reply-target-store";
-import { useT } from "@/lib/i18n";
-import { useIsGuest } from "@/lib/use-is-guest";
 
 export default function IssueDetail() {
   // `highlight` + `h` come from inbox deep-link (apps/mobile/app/(app)/
@@ -107,9 +104,6 @@ export default function IssueDetail() {
     !!pins?.some((p) => p.item_type === "issue" && p.item_id === issue.id);
   const createPin = useCreatePin();
   const deletePin = useDeletePin();
-  const { t } = useT("issues");
-  // A guest (MUL-9420) reads and comments: no editing, deleting, or agent runs.
-  const guest = useIsGuest();
 
   // Three-dot menu: Pin/Unpin / Copy link / Open on web (if web URL set) /
   // Delete. Mirrors apps/mobile/app/(app)/[workspace]/project/[id].tsx — same
@@ -122,81 +116,60 @@ export default function IssueDetail() {
     const issueLink = webUrl
       ? `${webUrl}/${wsSlug}/issue/${issue.identifier}`
       : null;
-    const actions = ["cancel", "pin"];
-    if (isPinned) actions[1] = "unpin";
-    if (!guest) actions.push("edit");
-    if (issueLink) actions.push("copy_link");
-    if (issueLink) actions.push("open_web");
-    if (!guest) actions.push("delete");
-    const options = actions.map((action) =>
-      action === "cancel"
-        ? t("common:actions.cancel")
-        : action === "pin"
-          ? t("menu.pin")
-          : action === "unpin"
-            ? t("menu.unpin")
-            : action === "edit"
-              ? t("menu.edit_details")
-              : action === "copy_link"
-                ? t("menu.copy_link")
-                : action === "open_web"
-                  ? t("menu.open_web")
-                  : t("menu.delete_issue"),
-    );
-    const destructiveIndex = actions.indexOf("delete");
+    const options: string[] = ["Cancel"];
+    options.push(isPinned ? "Unpin" : "Pin");
+    options.push("Edit details");
+    if (issueLink) options.push("Copy link");
+    if (issueLink) options.push("Open on web");
+    options.push("Delete issue");
+    const destructiveIndex = options.length - 1;
     ActionSheetIOS.showActionSheetWithOptions(
       {
         options,
         cancelButtonIndex: 0,
-        ...(destructiveIndex >= 0 ? { destructiveButtonIndex: destructiveIndex } : {}),
+        destructiveButtonIndex: destructiveIndex,
         title: issue.identifier,
       },
       (i) => {
-        const action = actions[i];
-        if (action === "pin") {
+        const label = options[i];
+        if (label === "Pin") {
           createPin.mutate({ item_type: "issue", item_id: issue.id });
-        } else if (action === "unpin") {
+        } else if (label === "Unpin") {
           deletePin.mutate({ itemType: "issue", itemId: issue.id });
-        } else if (action === "edit") {
+        } else if (label === "Edit details") {
           if (wsSlug) router.push(`/${wsSlug}/issue/${issue.id}/edit`);
-        } else if (action === "copy_link" && issueLink) {
+        } else if (label === "Copy link" && issueLink) {
           Clipboard.setStringAsync(issueLink);
-        } else if (action === "open_web" && issueLink) {
+        } else if (label === "Open on web" && issueLink) {
           Linking.openURL(issueLink);
-        } else if (action === "delete") {
-          confirmDelete(issue, t, () =>
+        } else if (label === "Delete issue") {
+          confirmDelete(issue, () =>
             deleteIssue.mutate(issue.id, {
               onSuccess: () => router.back(),
-              onError: (error) => Alert.alert(
-                t("delete.failed_title"),
-                error instanceof ApiError && error.status === 403
-                  ? t("delete.permission_denied")
-                  : t("delete.failed"),
-              ),
             }),
           );
         }
       },
     );
-  }, [issue, wsSlug, deleteIssue, isPinned, createPin, deletePin, guest, t]);
+  }, [issue, wsSlug, deleteIssue, isPinned, createPin, deletePin]);
 
   return (
     <View className="flex-1 bg-background">
       <Stack.Screen
         options={{
-          title: issue?.identifier ?? t("navigation:routes.issue"),
-          headerBackTitle: t("common:actions.back"),
+          title: issue?.identifier ?? "Issue",
+          headerBackTitle: "Back",
           headerRight: issue
             ? () => (
                 <View className="flex-row items-center gap-2">
                   {/* Ambient agent-working badge — renders null when no
                    *  active tasks, so it doesn't crowd the header in the
                    *  common case. See agent-header-badge.tsx. */}
-                  {!guest && <AgentHeaderBadge issueId={id} />}
+                  <AgentHeaderBadge issueId={id} />
                   <IconButton
                     name="ellipsis-horizontal"
                     onPress={onPressMore}
-                    accessibilityLabel={t("menu.issue_actions")}
+                    accessibilityLabel="Issue actions"
                   />
                 </View>
               )
@@ -210,15 +183,13 @@ export default function IssueDetail() {
       ) : detail.error || !issue ? (
         <View className="flex-1 items-center justify-center px-6 gap-3">
           <Text className="text-sm text-destructive text-center">
-            {t("errors.load_failed", {
-              message:
-                detail.error instanceof Error
-                  ? detail.error.message
-                  : "not found",
-            })}
+            Failed to load issue:{" "}
+            {detail.error instanceof Error
+              ? detail.error.message
+              : "not found"}
           </Text>
           <Button variant="outline" onPress={() => detail.refetch()}>
-            <Text>{t("common:actions.retry")}</Text>
+            <Text>Retry</Text>
           </Button>
         </View>
       ) : (
@@ -239,17 +210,13 @@ export default function IssueDetail() {
   );
 }
 
-function confirmDelete(
-  issue: Issue,
-  t: (key: string, options?: Record<string, unknown>) => string,
-  onConfirm: () => void,
-) {
+function confirmDelete(issue: Issue, onConfirm: () => void) {
   Alert.alert(
-    t("delete.title"),
-    t("delete.message", { identifier: issue.identifier }),
+    "Delete issue?",
+    `${issue.identifier} and its comments, reactions, and attachments will be permanently deleted. This cannot be undone.`,
     [
-      { text: t("common:actions.cancel"), style: "cancel" },
-      { text: t("common:actions.delete"), style: "destructive", onPress: onConfirm },
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete", style: "destructive", onPress: onConfirm },
     ],
   );
 }

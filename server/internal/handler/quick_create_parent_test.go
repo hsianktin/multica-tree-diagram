@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/multica-ai/multica/server/internal/entitlement"
+	"github.com/multica-ai/multica/server/internal/entitlement/entitlementtest"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -77,7 +80,7 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 		t.Fatalf("create local parent issue: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, localParentID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, localParentID)
 	})
 
 	// Foreign-workspace parent — must be rejected.
@@ -88,7 +91,7 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 		t.Fatalf("create foreign user: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteUserByID, foreignUserID)
+		testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, foreignUserID)
 	})
 	if err := testPool.QueryRow(ctx, `
 		INSERT INTO workspace (name, slug, description, issue_prefix)
@@ -97,7 +100,7 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 		t.Fatalf("create foreign workspace: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteWorkspaceByID, foreignWorkspaceID)
+		testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, foreignWorkspaceID)
 	})
 	if err := testPool.QueryRow(ctx, `
 		INSERT INTO issue (workspace_id, title, creator_id, creator_type, number)
@@ -110,7 +113,7 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 	// The foreign workspace cleanup above cascades, but the issue row also
 	// needs a direct cleanup in case workspace deletion ordering changes.
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, foreignParentID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, foreignParentID)
 	})
 
 	// Helper for the "must not enqueue" assertions. Each rejection subtest
@@ -128,6 +131,74 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 		}
 		return count
 	}
+
+	t.Run("research placement applies to both create routes", func(t *testing.T) {
+		project := dbfx.Project(t, "Research creation", testutil.Cols{"mode": "research"})
+		otherProject := dbfx.Project(t, "Other Research project", testutil.Cols{"mode": "research"})
+		main := dbfx.Issue(t, "Node issue", testutil.Cols{"project_id": project})
+		node := dbfx.Insert(t, "proposition_nodes", testutil.Cols{
+			"workspace_id": testWorkspaceID, "project_id": project, "relation_type": "ROOT",
+			"title": "Research node", "issue_id": main,
+		})
+		inherited := dbfx.Issue(t, "Inherited issue", testutil.Cols{"project_id": project, "parent_issue_id": main})
+		rootFallback := dbfx.Issue(t, "Unlinked issue", testutil.Cols{"project_id": project})
+		manager := dbfx.Issue(t, "Manager issue", testutil.Cols{"project_id": project})
+		dbfx.Exec(t, "UPDATE project SET manager_issue_id = $1 WHERE id = $2", manager, project)
+		dbfx.Exec(t, `UPDATE workspace
+			SET issue_counter = GREATEST(issue_counter, (SELECT MAX(number) FROM issue WHERE workspace_id = $1))
+			WHERE id = $1`, testWorkspaceID)
+
+		for _, tc := range []struct {
+			name, projectID, parentID string
+			allowed                   bool
+		}{
+			{"direct implicit project", "", main, true},
+			{"direct explicit project", project, main, true},
+			{"inherited parent", "", inherited, true},
+			{"top level", project, "", false},
+			{"root fallback parent", "", rootFallback, false},
+			{"manager parent", "", manager, false},
+			{"different project", otherProject, main, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				create := map[string]any{"title": tc.name}
+				quick := map[string]any{"agent_id": agentID, "prompt": tc.name}
+				if tc.projectID != "" {
+					create["project_id"], quick["project_id"] = tc.projectID, tc.projectID
+				}
+				if tc.parentID != "" {
+					create["parent_issue_id"], quick["parent_issue_id"] = tc.parentID, tc.parentID
+				}
+				createReq := newRequest(http.MethodPost, "/api/issues", create)
+				quickReq := newRequest(http.MethodPost, "/api/issues/quick-create", quick)
+				before := countQuickCreateTasks(t)
+				if !tc.allowed {
+					testutil.Call(t, testHandler.CreateIssue, createReq).Want(http.StatusConflict)
+					testutil.Call(t, testHandler.QuickCreateIssue, quickReq).Want(http.StatusConflict)
+					if got := countQuickCreateTasks(t); got != before {
+						t.Fatalf("rejected quick-create enqueued a task: before %d, after %d", before, got)
+					}
+					return
+				}
+
+				var created IssueResponse
+				testutil.Call(t, testHandler.CreateIssue, createReq).Want(http.StatusCreated).JSON(&created)
+				dbfx.Cleanup(t, "DELETE FROM issue WHERE id = $1", created.ID)
+				if created.ProjectID == nil || *created.ProjectID != project || created.ParentIssueID == nil || *created.ParentIssueID != tc.parentID {
+					t.Fatalf("unexpected issue placement: %+v", created)
+				}
+				if got := dbfx.Count(t, "SELECT count(*) FROM research_issue_binding WHERE issue_id = $1 AND node_id = $2 AND binding = 'inherited'", created.ID, node); got != 1 {
+					t.Fatalf("expected an inherited binding to node %s", node)
+				}
+				var queued QuickCreateIssueResponse
+				testutil.Call(t, testHandler.QuickCreateIssue, quickReq).Want(http.StatusAccepted).JSON(&queued)
+				dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE id = $1", queued.TaskID)
+				if got := dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE id = $1 AND context->>'parent_issue_id' = $2", queued.TaskID, tc.parentID); got != 1 {
+					t.Fatalf("expected quick-create task to carry parent %s", tc.parentID)
+				}
+			})
+		}
+	})
 
 	t.Run("same workspace parent enqueues with context", func(t *testing.T) {
 		attachmentID := "019ec09d-6222-722b-bdfa-427b105d80be"
@@ -149,7 +220,7 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 			t.Fatalf("decode response: %v", err)
 		}
 		t.Cleanup(func() {
-			testPool.Exec(context.Background(), testutil.DeleteTaskByID, resp.TaskID)
+			testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, resp.TaskID)
 		})
 
 		// QuickCreateContext.ParentIssueID must contain the resolved UUID —
@@ -179,6 +250,54 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 		}
 		if len(qc.AttachmentIDs) != 1 || qc.AttachmentIDs[0] != attachmentID {
 			t.Fatalf("expected attachment_ids=[%q] in context, got %#v", attachmentID, qc.AttachmentIDs)
+		}
+	})
+
+	t.Run("full workspace is rejected before enqueue", func(t *testing.T) {
+		before := countQuickCreateTasks(t)
+		var issueCount int
+		if err := testPool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM issue WHERE workspace_id = $1`,
+			testWorkspaceID,
+		).Scan(&issueCount); err != nil {
+			t.Fatalf("count workspace issues: %v", err)
+		}
+		if issueCount <= 0 {
+			t.Fatal("full-workspace test requires at least one seeded issue")
+		}
+		stub := entitlementtest.New()
+		stub.Set(uuid.MustParse(testWorkspaceID), entitlement.GateIssueCount, entitlement.Decision{
+			Gate:           entitlement.Gate{Action: entitlement.ActionEnforce, Limit: &issueCount},
+			PolicyRevision: 23,
+		})
+		priorProvider := testHandler.TaskService.Entitlements
+		testHandler.TaskService.Entitlements = stub
+		t.Cleanup(func() {
+			testHandler.TaskService.Entitlements = priorProvider
+		})
+
+		w := httptest.NewRecorder()
+		req := newRequest("POST", "/api/issues/quick-create", map[string]any{
+			"agent_id": agentID,
+			"prompt":   "This task must not be queued when the workspace is full",
+		})
+		testHandler.QuickCreateIssue(w, req)
+		if w.Code != http.StatusPaymentRequired {
+			t.Fatalf("expected 402, got %d: %s", w.Code, w.Body.String())
+		}
+		var body struct {
+			Code           string `json:"code"`
+			Limit          int    `json:"limit"`
+			PolicyRevision int    `json:"policy_revision"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+			t.Fatalf("decode issue-limit response: %v", err)
+		}
+		if body.Code != "issue_limit_reached" || body.Limit != issueCount || body.PolicyRevision != 23 {
+			t.Fatalf("unexpected issue-limit response: %+v", body)
+		}
+		if got := countQuickCreateTasks(t); got != before {
+			t.Fatalf("full workspace must not enqueue a task: expected %d, got %d", before, got)
 		}
 	})
 
@@ -303,7 +422,7 @@ func TestQuickCreateIssueParentTrustBoundary(t *testing.T) {
 			t.Fatalf("decode response: %v", err)
 		}
 		t.Cleanup(func() {
-			testPool.Exec(context.Background(), testutil.DeleteTaskByID, resp.TaskID)
+			testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, resp.TaskID)
 		})
 	})
 }

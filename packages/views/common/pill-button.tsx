@@ -1,7 +1,6 @@
 "use client";
 
-import { X as XIcon } from "@multica/ui/icons";
-import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
+import { X as XIcon } from "lucide-react";
 import { cn } from "@multica/ui/lib/utils";
 
 // Shared pill chrome. `PillButton` puts it on the button itself; the clearable
@@ -15,36 +14,26 @@ import { cn } from "@multica/ui/lib/utils";
 // `overflow-hidden` let the inner `truncate` spans actually shrink (a flex item
 // only drops `min-width: auto` once its overflow is hidden); leading icons are
 // `shrink-0`, so the text yields first.
-//
-// A pill is an xs control: it takes its height from the shared control ladder
-// (`--button-height-xs`, same caption type as `Button size="xs"`), not from
-// vertical padding — padding lets the tallest child set the height, so a row
-// of pills drifts apart. The pill also sizes what it holds to the 16px caption
-// line, so call sites never pick a tier that outgrows it: avatars through
-// `--avatar-slot-size` (read by the base avatar), label chips by dropping
-// their vertical padding.
 const PILL_CHROME =
-  "inline-flex h-[var(--button-height-xs)] items-center rounded-md border text-caption min-w-0 max-w-56 overflow-hidden transition-colors " +
-  "[--avatar-slot-size:1rem] [&_[data-slot=label-chip]]:py-0";
+  "inline-flex items-center rounded-full border text-caption min-w-0 max-w-56 overflow-hidden transition-colors";
 
 export function PillButton({
   children,
   className,
   ...props
-}: React.ComponentPropsWithRef<"button">) {
+}: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
       className={cn(
         PILL_CHROME,
-        "gap-1.5 px-2",
+        "gap-1.5 px-2.5 py-1",
         "hover:bg-accent/60 cursor-pointer",
         "data-popup-open:bg-accent data-popup-open:text-accent-foreground",
         "disabled:cursor-not-allowed disabled:hover:bg-transparent",
         className,
       )}
       {...props}
-      data-mc="pill-button"
     >
       {children}
     </button>
@@ -91,7 +80,6 @@ export function ClearablePillButton({
   const clearable = !!onClear && !disabled;
   return (
     <span
-      data-mc="pill-button"
       className={cn(
         PILL_CHROME,
         !disabled && "hover:bg-accent/60",
@@ -105,8 +93,8 @@ export function ClearablePillButton({
         type="button"
         disabled={disabled}
         className={cn(
-          "flex h-full min-w-0 items-center gap-1.5 overflow-hidden pl-2 cursor-pointer",
-          clearable ? "pr-1" : "pr-2",
+          "flex min-w-0 items-center gap-1.5 overflow-hidden py-1 pl-2.5 cursor-pointer",
+          clearable ? "pr-1" : "pr-2.5",
           "disabled:cursor-not-allowed",
         )}
         {...props}
@@ -114,19 +102,18 @@ export function ClearablePillButton({
         {children}
       </button>
       {clearable && (
-        <TooltipHint label={clearLabel}>
-          <button
-            type="button"
-            aria-label={clearLabel}
-            onClick={(e) => {
-              e.stopPropagation();
-              onClear?.();
-            }}
-            className="flex h-full shrink-0 items-center pl-0.5 pr-2 text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            <XIcon className="size-3" />
-          </button>
-        </TooltipHint>
+        <button
+          type="button"
+          aria-label={clearLabel}
+          title={clearLabel}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClear?.();
+          }}
+          className="flex shrink-0 items-center py-1 pl-0.5 pr-2 text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          <XIcon className="size-3" />
+        </button>
       )}
     </span>
   );

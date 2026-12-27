@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { canGoBackInApp } from "./in-app-history";
+import { canGoBackInApp, canGoForwardInApp } from "./in-app-history";
 
 const win = window as unknown as { navigation?: unknown };
 
@@ -43,5 +43,22 @@ describe("canGoBackInApp", () => {
     withNavigationApi({ canGoBack: "yes" });
 
     expect(canGoBackInApp()).toBe(false);
+  });
+});
+
+describe("canGoForwardInApp", () => {
+  it("reports the Navigation API's answer when the browser has one", () => {
+    withNavigationApi({ canGoBack: false, canGoForward: true });
+    expect(canGoForwardInApp()).toBe(true);
+
+    withNavigationApi({ canGoBack: true, canGoForward: false });
+    expect(canGoForwardInApp()).toBe(false);
+  });
+
+  it("reports false without the Navigation API or with a non-boolean answer", () => {
+    expect(canGoForwardInApp()).toBe(false);
+
+    withNavigationApi({ canGoForward: "yes" });
+    expect(canGoForwardInApp()).toBe(false);
   });
 });

@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Gauge } from "@multica/ui/icons";
+import { ChevronDown, Gauge } from "lucide-react";
 import type { RuntimeModelServiceTier } from "@multica/core/types";
 import { runtimeModelsOptions } from "@multica/core/runtimes";
 import {
@@ -12,7 +12,6 @@ import {
 import { SettingsRow } from "../../../settings/components/settings-layout";
 import { useT } from "../../../i18n";
 import { findModelCapabilityEntry } from "./model-capability";
-import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 
 /**
  * Full-width service-tier field for Codex agents. Capability comes from the
@@ -42,22 +41,20 @@ export function ServiceTierSettingField({
   const modelsQuery = useQuery(
     runtimeModelsOptions(runtimeOnline ? runtimeId : null),
   );
-  const models = modelsQuery.data?.models ?? [];
-  const entry = findModelCapabilityEntry(models, model, provider);
-  const tiers = entry?.service_tiers ?? [];
-  const supportsExplicitStandard = models.some(
-    (candidate) =>
-      candidate.supports_explicit_standard_service_tier === true,
+  const entry = findModelCapabilityEntry(
+    modelsQuery.data?.models ?? [],
+    model,
+    provider,
   );
+  const tiers = entry?.service_tiers ?? [];
 
-  if (tiers.length === 0 && !supportsExplicitStandard && !value) return null;
+  if (tiers.length === 0 && !value) return null;
 
   return (
     <SettingsRow label={label} size="select-wide">
       <ServiceTierPicker
         value={value}
         tiers={tiers}
-        supportsExplicitStandard={supportsExplicitStandard}
         canEdit={canEdit}
         onChange={onChange}
       />
@@ -68,33 +65,17 @@ export function ServiceTierSettingField({
 function ServiceTierPicker({
   value,
   tiers,
-  supportsExplicitStandard,
   canEdit,
   onChange,
 }: {
   value: string;
   tiers: RuntimeModelServiceTier[];
-  supportsExplicitStandard: boolean;
   canEdit: boolean;
   onChange: (next: string) => Promise<void> | void;
 }) {
   const { t } = useT("agents");
   const [open, setOpen] = useState(false);
-  const availableTiers = supportsExplicitStandard
-    ? [
-          {
-            id: "default",
-            name: t(($) => $.pickers.service_tier_standard),
-            description: t(
-              ($) => $.pickers.service_tier_standard_description,
-            ),
-          },
-          ...tiers.filter((tier) => tier.id !== "default"),
-      ]
-    : tiers;
-  const selected = value
-    ? availableTiers.find((tier) => tier.id === value)
-    : undefined;
+  const selected = value ? tiers.find((tier) => tier.id === value) : undefined;
   const triggerLabel =
     selected?.name || value || t(($) => $.pickers.service_tier_default);
   const triggerTitle = t(($) => $.pickers.service_tier_tooltip, {
@@ -124,7 +105,7 @@ function ServiceTierPicker({
       triggerRender={
         <button
           type="button"
-          className="flex min-h-10 w-full min-w-0 items-center gap-2 rounded-lg border border-input bg-transparent px-3 text-left text-body transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="flex min-h-10 w-full min-w-0 items-center gap-2 rounded-lg border border-input bg-transparent px-3 text-left text-body transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           aria-label={triggerTitle}
         />
       }
@@ -144,7 +125,7 @@ function ServiceTierPicker({
         </>
       }
     >
-      {availableTiers.map((tier) => (
+      {tiers.map((tier) => (
         <PickerItem
           key={tier.id}
           selected={tier.id === value}
@@ -163,15 +144,14 @@ function ServiceTierPicker({
         </PickerItem>
       ))}
       {value ? (
-        <TooltipHint label={t(($) => $.pickers.service_tier_clear_title)}>
-          <button
-            type="button"
-            onClick={() => void select("")}
-            className="mt-1 flex w-full items-center border-t px-3 py-2 text-left text-caption text-muted-foreground transition-colors hover:bg-accent/50"
-          >
-            {t(($) => $.pickers.service_tier_clear)}
-          </button>
-        </TooltipHint>
+        <button
+          type="button"
+          onClick={() => void select("")}
+          className="mt-1 flex w-full items-center border-t px-3 py-2 text-left text-caption text-muted-foreground transition-colors hover:bg-accent/50"
+          title={t(($) => $.pickers.service_tier_clear_title)}
+        >
+          {t(($) => $.pickers.service_tier_clear)}
+        </button>
       ) : null}
     </PropertyPicker>
   );

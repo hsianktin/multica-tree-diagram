@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
-	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -35,38 +33,23 @@ type IssueStatusResponse struct {
 	Description string  `json:"description"`
 	Category    string  `json:"category"`
 	Color       string  `json:"color"`
-	Icon        string  `json:"icon"`
 	IsSystem    bool    `json:"is_system"`
-	ParksAgent  bool    `json:"parks_agent"`
 	Position    float64 `json:"position"`
 	ArchivedAt  *string `json:"archived_at"`
 	CreatedAt   string  `json:"created_at"`
 	UpdatedAt   string  `json:"updated_at"`
 }
 
-// terminalIssueStatusKeys resolves the concrete status keys whose categories
-// carry terminal behavior. Callers pass the result into indexed status
-// predicates instead of resolving the category once per issue row.
-func (h *Handler) terminalIssueStatusKeys(ctx context.Context, workspaceID pgtype.UUID) ([]string, error) {
-	return issuestatus.ExpandCategories(ctx, h.Queries, workspaceID, []string{
-		issuestatus.CategoryDone,
-		issuestatus.CategoryClosed,
-	})
-}
-
 func issueStatusToResponse(s db.IssueStatus) IssueStatusResponse {
-	category := issuestatus.WireCategory(s.Key, s.Category)
 	return IssueStatusResponse{
 		ID:          uuidToString(s.ID),
 		WorkspaceID: uuidToString(s.WorkspaceID),
 		Key:         s.Key,
 		Name:        s.Name,
 		Description: s.Description,
-		Category:    category,
+		Category:    s.Category,
 		Color:       s.Color,
-		Icon:        s.Icon,
 		IsSystem:    s.IsSystem,
-		ParksAgent:  issuestatus.ParksAgent(s) && s.Category != issuestatus.CategoryDone && s.Category != issuestatus.CategoryClosed,
 		Position:    s.Position,
 		ArchivedAt:  timestampToPtr(s.ArchivedAt),
 		CreatedAt:   timestampToString(s.CreatedAt),
@@ -82,8 +65,6 @@ type CreateIssueStatusRequest struct {
 	Description string `json:"description"`
 	Category    string `json:"category"`
 	Color       string `json:"color"`
-	Icon        string `json:"icon"`
-	ParksAgent  *bool  `json:"parks_agent,omitempty"`
 }
 
 // UpdateIssueStatusRequest deliberately has no Key or Category field. Both are
@@ -93,9 +74,7 @@ type UpdateIssueStatusRequest struct {
 	Name        *string  `json:"name"`
 	Description *string  `json:"description"`
 	Color       *string  `json:"color"`
-	Icon        *string  `json:"icon"`
 	Position    *float64 `json:"position"`
-	ParksAgent  *bool    `json:"parks_agent,omitempty"`
 }
 
 // ListIssueStatuses returns the workspace's status catalog in display order.
@@ -167,14 +146,8 @@ func (h *Handler) CreateIssueStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "description must be at most 256 characters")
 		return
 	}
-	category, validCategory := issuestatus.ParseCategory(req.Category)
-	if !validCategory {
-		writeError(w, http.StatusBadRequest, "category must be one of: "+strings.Join(issuestatus.Categories(), ", "))
-		return
-	}
-	req.Category = category
-	if !validIssueStatusIcon(req.Icon) {
-		writeError(w, http.StatusBadRequest, "invalid status icon")
+	if !issuestatus.IsCategory(req.Category) {
+		writeError(w, http.StatusBadRequest, "category must be one of: "+strings.Join(issuestatus.Canonical(), ", "))
 		return
 	}
 	color, err := normalizeColor(req.Color)
@@ -196,21 +169,13 @@ func (h *Handler) CreateIssueStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	parksAgent := req.ParksAgent != nil && *req.ParksAgent
-	if parksAgent && !issuestatus.CanConfigureParking(explicitKey, category, false) {
-		writeError(w, http.StatusBadRequest, "terminal statuses cannot configure agent parking")
-		return
-	}
-
-	entry, badRequest, err := h.createIssueStatusEntry(r.Context(), wsUUID, req.Category, db.CreateIssueStatusEntryParams{
+	entry, badRequest, err := h.createIssueStatusEntry(r.Context(), wsUUID, db.CreateIssueStatusEntryParams{
 		WorkspaceID: wsUUID,
 		Key:         explicitKey,
 		Name:        name,
 		Description: req.Description,
-		Category:    category,
+		Category:    req.Category,
 		Color:       strings.ToLower(color),
-		Icon:        req.Icon,
-		ParksAgent:  parksAgent,
 	})
 	if badRequest != "" {
 		writeError(w, http.StatusBadRequest, badRequest)
@@ -234,21 +199,21 @@ func (h *Handler) CreateIssueStatus(w http.ResponseWriter, r *http.Request) {
 //
 // Derivation READS the catalog to choose a key nothing already owns, so the
 // read and the insert have to be a single atomic step: two admins creating a
-// Chinese-named Started status at the same instant would otherwise both
-// compute `started_2`, and the loser would be told a key they never typed was
+// Chinese-named in_review status at the same instant would otherwise both
+// compute `in_review_2`, and the loser would be told a key they never typed was
 // already taken. The EXCLUSIVE catalog lock — the same one archive takes —
 // serializes them.
 //
 // EVERY create takes that lock, including one that supplies its own key.
 // Excluding those would leave the race half-closed: an explicit-key insert of
-// `started_2` could still land between a derive's catalog read and its
+// `in_review_2` could still land between a derive's catalog read and its
 // insert, and the derive — a UI request with no key field to blame — would come
 // back 409. The lock is only contended by catalog writes, which are rare admin
 // actions, so serializing them costs nothing worth keeping the hole for.
 //
 // A non-empty second return is a caller error the handler reports as 400,
 // distinct from a nil-error success and from an infrastructure failure.
-func (h *Handler) createIssueStatusEntry(ctx context.Context, workspaceID pgtype.UUID, publicCategory string, arg db.CreateIssueStatusEntryParams) (db.IssueStatus, string, error) {
+func (h *Handler) createIssueStatusEntry(ctx context.Context, workspaceID pgtype.UUID, arg db.CreateIssueStatusEntryParams) (db.IssueStatus, string, error) {
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
 		return db.IssueStatus{}, "", err
@@ -259,24 +224,7 @@ func (h *Handler) createIssueStatusEntry(ctx context.Context, workspaceID pgtype
 	if err := qtx.LockIssueStatusCatalog(ctx, workspaceID); err != nil {
 		return db.IssueStatus{}, "", err
 	}
-	entry, badRequest, err := createIssueStatusEntryLocked(ctx, qtx, workspaceID, publicCategory, arg)
-	if badRequest != "" || err != nil {
-		return db.IssueStatus{}, badRequest, err
-	}
-	// A status created inside a workflow's editor goes through
-	// createIssueStatusEntryLocked alone and stays out of Default.
-	if err := issueworkflow.AddToDefault(ctx, qtx, workspaceID, entry.Key); err != nil {
-		return db.IssueStatus{}, "", err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return db.IssueStatus{}, "", err
-	}
-	return entry, "", nil
-}
 
-// createIssueStatusEntryLocked is createIssueStatusEntry inside a transaction
-// that already holds the exclusive catalog lock.
-func createIssueStatusEntryLocked(ctx context.Context, qtx *db.Queries, workspaceID pgtype.UUID, publicCategory string, arg db.CreateIssueStatusEntryParams) (db.IssueStatus, string, error) {
 	if arg.Key == "" {
 		// IncludeArchived, because idx_issue_status_workspace_key is NOT a
 		// partial index: a retired status still owns its key, so reusing it
@@ -292,7 +240,7 @@ func createIssueStatusEntryLocked(ctx context.Context, qtx *db.Queries, workspac
 		for _, e := range entries {
 			taken[e.Key] = true
 		}
-		key, err := issuestatus.DeriveKey(arg.Name, publicCategory, taken)
+		key, err := issuestatus.DeriveKey(arg.Name, arg.Category, taken)
 		if err != nil {
 			return db.IssueStatus{}, err.Error(), nil
 		}
@@ -303,12 +251,15 @@ func createIssueStatusEntryLocked(ctx context.Context, qtx *db.Queries, workspac
 	if err != nil {
 		return db.IssueStatus{}, "", err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return db.IssueStatus{}, "", err
+	}
 	return entry, "", nil
 }
 
-// UpdateIssueStatus edits a custom status's presentation and per-status agent
-// parking, or toggles parks_agent on built-in backlog (MUL-11419). Built-in
-// presentation fields (name, description, color, icon) remain locked.
+// UpdateIssueStatus edits a custom status's presentation. Built-in statuses are
+// immutable in v1 — name and color included — so the default workspace looks
+// and behaves identically for everyone who never opens this settings page.
 func (h *Handler) UpdateIssueStatus(w http.ResponseWriter, r *http.Request) {
 	entry, wsUUID, member, ok := h.loadIssueStatusForAdmin(w, r)
 	if !ok {
@@ -321,19 +272,12 @@ func (h *Handler) UpdateIssueStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hasPresentationFields := req.Name != nil || req.Description != nil || req.Color != nil || req.Icon != nil || req.Position != nil
 	if entry.IsSystem {
-		if entry.Key != issuestatus.Backlog || hasPresentationFields || req.ParksAgent == nil {
-			writeError(w, http.StatusForbidden, "built-in statuses cannot be modified")
-			return
-		}
+		writeError(w, http.StatusForbidden, "built-in statuses cannot be modified")
+		return
 	}
 	if entry.ArchivedAt.Valid {
 		writeError(w, http.StatusConflict, "archived statuses cannot be modified")
-		return
-	}
-	if req.ParksAgent != nil && !issuestatus.CanConfigureParking(entry.Key, entry.Category, entry.IsSystem) {
-		writeError(w, http.StatusBadRequest, "agent auto-start cannot be configured for this status")
 		return
 	}
 
@@ -363,96 +307,19 @@ func (h *Handler) UpdateIssueStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		color = pgtype.Text{String: strings.ToLower(normalized), Valid: true}
 	}
-	var icon pgtype.Text
-	if req.Icon != nil {
-		if !validIssueStatusIcon(*req.Icon) {
-			writeError(w, http.StatusBadRequest, "invalid status icon")
-			return
-		}
-		icon = pgtype.Text{String: *req.Icon, Valid: true}
-	}
 	var position pgtype.Float8
 	if req.Position != nil {
 		position = pgtype.Float8{Float64: *req.Position, Valid: true}
 	}
-	var parksAgent pgtype.Bool
-	if req.ParksAgent != nil {
-		parksAgent = pgtype.Bool{Bool: *req.ParksAgent, Valid: true}
-	}
 
-	// Enabling parking is mutually exclusive with workflow handoffs on this
-	// status. Take the exclusive catalog lock so a concurrent workflow save
-	// cannot add a handoff between this check and the update.
-	enablingParking := req.ParksAgent != nil && *req.ParksAgent && !issuestatus.ParksAgent(entry)
-	var updated db.IssueStatus
-	var err error
-	if enablingParking {
-		tx, txErr := h.TxStarter.Begin(r.Context())
-		if txErr != nil {
-			slog.Warn("UpdateIssueStatus begin failed", append(logger.RequestAttrs(r), "error", txErr)...)
-			writeError(w, http.StatusInternalServerError, "failed to update issue status")
-			return
-		}
-		defer tx.Rollback(r.Context())
-		qtx := h.Queries.WithTx(tx)
-		if lockErr := qtx.LockIssueStatusCatalog(r.Context(), wsUUID); lockErr != nil {
-			slog.Warn("UpdateIssueStatus lock failed", append(logger.RequestAttrs(r), "error", lockErr)...)
-			writeError(w, http.StatusInternalServerError, "failed to update issue status")
-			return
-		}
-		handoffWorkflows, wfErr := workflowNamesWithHandoffOnStatus(r.Context(), qtx, wsUUID, entry.Key)
-		if wfErr != nil {
-			slog.Warn("UpdateIssueStatus workflow check failed", append(logger.RequestAttrs(r), "error", wfErr)...)
-			writeError(w, http.StatusInternalServerError, "failed to check workflows using status")
-			return
-		}
-		if len(handoffWorkflows) > 0 {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":     fmt.Sprintf("cannot park status: workflow %q hands issues off on this status; remove that handoff first", handoffWorkflows[0]),
-				"code":      "status_has_workflow_handoff",
-				"workflows": handoffWorkflows,
-			})
-			return
-		}
-		if entry.IsSystem {
-			updated, err = qtx.UpdateBuiltInStatusParksAgent(r.Context(), db.UpdateBuiltInStatusParksAgentParams{
-				ID:          entry.ID,
-				WorkspaceID: wsUUID,
-				ParksAgent:  *req.ParksAgent,
-			})
-		} else {
-			updated, err = qtx.UpdateIssueStatusEntry(r.Context(), db.UpdateIssueStatusEntryParams{
-				ID:          entry.ID,
-				WorkspaceID: wsUUID,
-				Name:        name,
-				Description: description,
-				Color:       color,
-				Icon:        icon,
-				Position:    position,
-				ParksAgent:  parksAgent,
-			})
-		}
-		if err == nil {
-			err = tx.Commit(r.Context())
-		}
-	} else if entry.IsSystem {
-		updated, err = h.Queries.UpdateBuiltInStatusParksAgent(r.Context(), db.UpdateBuiltInStatusParksAgentParams{
-			ID:          entry.ID,
-			WorkspaceID: wsUUID,
-			ParksAgent:  *req.ParksAgent,
-		})
-	} else {
-		updated, err = h.Queries.UpdateIssueStatusEntry(r.Context(), db.UpdateIssueStatusEntryParams{
-			ID:          entry.ID,
-			WorkspaceID: wsUUID,
-			Name:        name,
-			Description: description,
-			Color:       color,
-			Icon:        icon,
-			Position:    position,
-			ParksAgent:  parksAgent,
-		})
-	}
+	updated, err := h.Queries.UpdateIssueStatusEntry(r.Context(), db.UpdateIssueStatusEntryParams{
+		ID:          entry.ID,
+		WorkspaceID: wsUUID,
+		Name:        name,
+		Description: description,
+		Color:       color,
+		Position:    position,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// The row moved out from under us (archived concurrently, or the
@@ -472,41 +339,10 @@ func (h *Handler) UpdateIssueStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, issueStatusToResponse(updated))
 }
 
-// workflowNamesWithHandoffOnStatus lists workspace workflows that configure a
-// handoff handler on statusKey.
-func workflowNamesWithHandoffOnStatus(ctx context.Context, q *db.Queries, wsUUID pgtype.UUID, statusKey string) ([]string, error) {
-	rows, err := q.ListIssueWorkflows(ctx, wsUUID)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, row := range rows {
-		steps, err := issueworkflow.DecodeSteps(row.Steps)
-		if err != nil {
-			continue
-		}
-		for _, step := range steps {
-			if step.StatusKey == statusKey && step.HandsOff() {
-				names = append(names, row.Name)
-				break
-			}
-		}
-	}
-	return names, nil
-}
-
-// These identifiers describe geometry, not workflow semantics. Empty selects
-// the category default. Unknown values are rejected on writes, not on reads.
-func validIssueStatusIcon(icon string) bool {
-	switch icon {
-	case "", "dotted", "circle", "half", "three_quarters", "check", "slash", "cross":
-		return true
-	default:
-		return false
-	}
-}
-
-// ArchiveIssueStatus retires an empty custom status from future assignment.
+// ArchiveIssueStatus retires a custom status from FUTURE assignment. Issues
+// already on it are deliberately left alone — see the note on the transaction
+// below, which is also what makes "no new issue can be assigned an archived
+// status" exact rather than approximate.
 func (h *Handler) ArchiveIssueStatus(w http.ResponseWriter, r *http.Request) {
 	entry, wsUUID, member, ok := h.loadIssueStatusForAdmin(w, r)
 	if !ok {
@@ -522,9 +358,17 @@ func (h *Handler) ArchiveIssueStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Count and archive under the EXCLUSIVE catalog lock. Custom-status writers
-	// re-resolve under its SHARED side, so no assignment can enter between the
-	// empty check and the archive commit. Migration is a separate user action.
+	// Archiving retires a status from FUTURE use and deliberately leaves issues
+	// already on it untouched: they keep their status, keep rendering, and keep
+	// resolving to their category's behavior (issuestatus.Effective ignores
+	// archived_at on purpose). Forcing a migration first would mean rewriting
+	// history to retire a label.
+	//
+	// The EXCLUSIVE catalog lock is still taken, and it is what makes "no NEW
+	// issue can be assigned an archived status" exact rather than approximate:
+	// an issue write targeting a custom status re-resolves it under the SHARED
+	// side of this lock (assertIssueStatusStillActive), so a write can never
+	// interleave between this archive and its own status check. (MUL-6243)
 	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
 		slog.Warn("ArchiveIssueStatus begin failed", append(logger.RequestAttrs(r), "error", err)...)
@@ -537,44 +381,6 @@ func (h *Handler) ArchiveIssueStatus(w http.ResponseWriter, r *http.Request) {
 	if err := qtx.LockIssueStatusCatalog(r.Context(), wsUUID); err != nil {
 		slog.Warn("ArchiveIssueStatus lock failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to archive issue status")
-		return
-	}
-	count, err := qtx.CountIssuesUsingStatusKey(r.Context(), db.CountIssuesUsingStatusKeyParams{
-		WorkspaceID: wsUUID,
-		Key:         entry.Key,
-	})
-	if err != nil {
-		slog.Warn("ArchiveIssueStatus count failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to check issues using status")
-		return
-	}
-	if count > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":       fmt.Sprintf("cannot archive status: %d issues still use it; move them to another status first", count),
-			"code":        "issue_status_in_use",
-			"issue_count": count,
-		})
-		return
-	}
-	// A status a project workflow lists stays active, or that workflow's
-	// projects would lose a column. Workflow edits take the same exclusive
-	// lock, so none can add the status back between this check and the
-	// archive. (MUL-7420)
-	workflowNames, err := qtx.ListIssueWorkflowNamesUsingStatusKey(r.Context(), db.ListIssueWorkflowNamesUsingStatusKeyParams{
-		WorkspaceID: wsUUID,
-		StatusKey:   entry.Key,
-	})
-	if err != nil {
-		slog.Warn("ArchiveIssueStatus workflow check failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to check workflows using status")
-		return
-	}
-	if len(workflowNames) > 0 {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":     fmt.Sprintf("cannot archive status: workflow %q still uses it; remove it from the workflow first", workflowNames[0]),
-			"code":      "issue_status_in_workflow",
-			"workflows": workflowNames,
-		})
 		return
 	}
 
@@ -591,14 +397,6 @@ func (h *Handler) ArchiveIssueStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to archive issue status")
 		return
 	}
-	if err := qtx.RemoveStatusFromDefaultIssueWorkflow(r.Context(), db.RemoveStatusFromDefaultIssueWorkflowParams{
-		WorkspaceID: wsUUID,
-		StatusKey:   entry.Key,
-	}); err != nil {
-		slog.Warn("ArchiveIssueStatus default workflow update failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to archive issue status")
-		return
-	}
 	if err := tx.Commit(r.Context()); err != nil {
 		slog.Warn("ArchiveIssueStatus commit failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to archive issue status")
@@ -608,7 +406,6 @@ func (h *Handler) ArchiveIssueStatus(w http.ResponseWriter, r *http.Request) {
 	// transaction then rolled back would have every other tab re-read the
 	// catalog and cache the pre-archive row as the new truth.
 	h.publishIssueStatusChanged(uuidToString(wsUUID), member, "archived")
-	h.publishIssueWorkflowChanged(uuidToString(wsUUID), member, "updated")
 	writeJSON(w, http.StatusOK, issueStatusToResponse(archived))
 }
 
@@ -658,19 +455,23 @@ func (h *Handler) publishIssueStatusChanged(workspaceID string, actor db.Member,
 	})
 }
 
-// ReorderIssueStatusesRequest orders a category's active statuses. IncludeSystem
-// opts into the complete set; omitted/false preserves the custom-only API used
-// by installed clients. Partial sets are rejected in either mode.
+// ReorderIssueStatusesRequest carries one category's custom statuses in their
+// new order. Reordering is scoped to a category because position is
+// intra-category: a status can only move relative to its own column.
+//
+// `ids` must name EVERY active custom status in the category. A partial order
+// is rejected rather than applied, because positions are assigned from the
+// array index: reordering a subset would write positions that collide with the
+// rows left out of it.
 type ReorderIssueStatusesRequest struct {
-	Category      string   `json:"category"`
-	IDs           []string `json:"ids"`
-	IncludeSystem bool     `json:"include_system"`
+	Category string   `json:"category"`
+	IDs      []string `json:"ids"`
 }
 
-// ReorderIssueStatuses rewrites the intra-category order of a category's
+// ReorderIssueStatuses rewrites the intra-category order of a category's custom
 // statuses, atomically.
 //
-// Everything happens inside ONE transaction holding the catalog's EXCLUSIVE lock,
+// Everything happens inside ONE transaction holding the catalog's SHARED lock,
 // which is the archive path's counterpart. That is not decoration:
 //
 //   - Validating outside the transaction leaves a window. "Validate A and B →
@@ -696,9 +497,8 @@ func (h *Handler) ReorderIssueStatuses(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	category, validCategory := issuestatus.ParseCategory(req.Category)
-	if !validCategory {
-		writeError(w, http.StatusBadRequest, "category must be one of: "+strings.Join(issuestatus.Categories(), ", "))
+	if !issuestatus.IsCategory(req.Category) {
+		writeError(w, http.StatusBadRequest, "category must be one of: "+strings.Join(issuestatus.Canonical(), ", "))
 		return
 	}
 	if len(req.IDs) == 0 {
@@ -730,30 +530,27 @@ func (h *Handler) ReorderIssueStatuses(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(r.Context())
 	qtx := h.Queries.WithTx(tx)
 
-	// Serialize reorders as well as create/archive, including legacy requests
-	// that reuse custom rows' existing slots among movable built-ins.
-	if err := qtx.LockIssueStatusCatalog(r.Context(), wsUUID); err != nil {
+	// SHARED side of the catalog lock: it does not block other reorders or
+	// issue writes, only the EXCLUSIVE archive path. That is what closes the
+	// validate-then-write window.
+	if err := qtx.LockIssueStatusCatalogShared(r.Context(), wsUUID); err != nil {
 		slog.Warn("ReorderIssueStatuses lock failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to reorder issue statuses")
 		return
 	}
 
-	// Read the authoritative set under the lock, including built-ins only when
-	// the caller opts in. No schema or response change is needed.
-	catalog, err := qtx.ListIssueStatusEntries(r.Context(), db.ListIssueStatusEntriesParams{
-		WorkspaceID:     wsUUID,
-		IncludeArchived: false,
+	// The authoritative set, read under the lock. Comparing the payload against
+	// it covers every rejection case at once: a built-in, an archived status,
+	// another category's status, another workspace's row, and — the case a
+	// per-id check misses — an active status the payload simply left out.
+	active, err := qtx.ListActiveCustomIssueStatusEntries(r.Context(), db.ListActiveCustomIssueStatusEntriesParams{
+		WorkspaceID: wsUUID,
+		Category:    req.Category,
 	})
 	if err != nil {
 		slog.Warn("ReorderIssueStatuses list failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to reorder issue statuses")
 		return
-	}
-	active := make([]db.IssueStatus, 0, len(catalog))
-	for _, entry := range catalog {
-		if entry.Category == category && (req.IncludeSystem || !entry.IsSystem) {
-			active = append(active, entry)
-		}
 	}
 	activeIDs := make(map[string]struct{}, len(active))
 	for _, entry := range active {
@@ -777,11 +574,11 @@ func (h *Handler) ReorderIssueStatuses(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			slog.Warn("load issue status for reorder failed", append(logger.RequestAttrs(r), "error", err)...)
 			writeError(w, http.StatusInternalServerError, "failed to reorder issue statuses")
-		case entry.IsSystem && !req.IncludeSystem:
-			writeError(w, http.StatusForbidden, "include_system is required to reorder built-in statuses")
+		case entry.IsSystem:
+			writeError(w, http.StatusForbidden, "built-in statuses cannot be reordered")
 		case entry.ArchivedAt.Valid:
 			writeError(w, http.StatusConflict, "archived statuses cannot be reordered")
-		case entry.Category != category:
+		case entry.Category != req.Category:
 			writeError(w, http.StatusBadRequest, "ids must all belong to the requested category")
 		default:
 			writeError(w, http.StatusConflict, "issue status catalog changed during reorder")
@@ -792,25 +589,13 @@ func (h *Handler) ReorderIssueStatuses(w http.ResponseWriter, r *http.Request) {
 	// Applying it would assign positions from the array index and collide with
 	// the omitted row, so the whole request is refused.
 	if len(active) != len(ids) {
-		writeError(w, http.StatusConflict, "ids must name every active status in the requested reorder scope")
+		writeError(w, http.StatusConflict, "ids must name every active custom status in the category")
 		return
 	}
 
-	positions := make([]float64, len(ids))
-	for i := range ids {
-		if req.IncludeSystem {
-			positions[i] = float64(i + 1)
-		} else {
-			// Old clients reorder only the custom slots, without moving built-ins
-			// or colliding with their newly configurable positions.
-			positions[i] = active[i].Position
-		}
-	}
 	affected, err := qtx.ReorderIssueStatusEntries(r.Context(), db.ReorderIssueStatusEntriesParams{
-		Ids:           ids,
-		WorkspaceID:   wsUUID,
-		Positions:     positions,
-		IncludeSystem: req.IncludeSystem,
+		Ids:         ids,
+		WorkspaceID: wsUUID,
 	})
 	if err != nil {
 		slog.Warn("ReorderIssueStatuses failed", append(logger.RequestAttrs(r), "error", err)...)

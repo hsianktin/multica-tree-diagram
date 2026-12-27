@@ -1,5 +1,5 @@
-import { ChooseRuntimePage } from "@multica/views/agents/choose-runtime-page";
+import { ChooseCreateMethodPage } from "@multica/views/agents";
 
 export default function NewAgentRoute() {
-  return <ChooseRuntimePage />;
+  return <ChooseCreateMethodPage />;
 }

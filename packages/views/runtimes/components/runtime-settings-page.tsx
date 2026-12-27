@@ -1,19 +1,14 @@
 "use client";
 
-import { FileQuestion } from "@multica/ui/icons";
-import { buttonVariants } from "@multica/ui/components/ui/button";
+import { Server } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import type { AgentRuntime } from "@multica/core/types";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
-import { CollectionPageState } from "../../layout/collection-page";
-import { AppLink } from "../../navigation";
-import { OBJECT_PAGE_BODY, ObjectPage } from "../../layout/object-page";
 import { RuntimeDetail } from "./runtime-detail";
 import { buildRuntimeMachines } from "./runtime-machines";
-import { QoderDetailPage } from "./qoder-detail-page";
 import { useT } from "../../i18n";
 
 export function RuntimeSettingsPage({
@@ -30,27 +25,17 @@ export function RuntimeSettingsPage({
   const decodedMachineId = decodeRouteParam(machineId);
   const decodedRuntimeId = decodeRouteParam(runtimeId);
 
-  const segments = [{ href: paths.runtimes(), label: t(($) => $.page.title) }];
-
   if (isLoading) {
     return (
-      <ObjectPage
-        type="runtime"
-        layoutId="multica_runtime_detail_layout"
-        segments={segments}
-        leaf={<Skeleton className="h-4 w-40" />}
-      >
-        <div className={OBJECT_PAGE_BODY}>
-          <div className="flex items-center gap-3">
-            <Skeleton className="size-12 rounded-xl" />
-            <div className="flex-1 space-y-2">
-              <Skeleton className="h-5 w-56" />
-              <Skeleton className="h-4 w-40" />
-            </div>
-          </div>
-          <Skeleton className="h-48 w-full rounded-lg" />
+      <div className="flex h-full flex-col p-6">
+        <Skeleton className="h-12 w-1/2" />
+        <div className="mt-6 grid grid-cols-3 gap-3">
+          <Skeleton className="h-20 rounded-lg" />
+          <Skeleton className="h-20 rounded-lg" />
+          <Skeleton className="h-20 rounded-lg" />
         </div>
-      </ObjectPage>
+        <Skeleton className="mt-4 h-48 w-full rounded-lg" />
+      </div>
     );
   }
 
@@ -61,34 +46,19 @@ export function RuntimeSettingsPage({
   );
   if (!target) {
     return (
-      <ObjectPage
-        type="runtime"
-        layoutId="multica_runtime_detail_layout"
-        segments={segments}
-        leaf={
-          <span className="truncate text-muted-foreground">
-            {t(($) => $.detail_page.not_found_title)}
-          </span>
-        }
-      >
-        <CollectionPageState
-          icon={FileQuestion}
-          title={t(($) => $.detail_page.not_found_title)}
-          description={t(($) => $.detail_page.not_found_hint)}
-          actions={
-            <AppLink
-              href={paths.runtimes()}
-              className={buttonVariants({ variant: "outline", size: "sm" })}
-            >
-              {t(($) => $.detail.all_runtimes)}
-            </AppLink>
-          }
+      <div className="flex h-full flex-col items-center justify-center text-muted-foreground">
+        <Server
+          aria-hidden="true"
+          className="h-10 w-10 text-faint-foreground"
         />
-      </ObjectPage>
+        <p className="mt-3 text-body">{t(($) => $.detail_page.not_found_title)}</p>
+        <p className="mt-1 text-caption text-muted-foreground">
+          {t(($) => $.detail_page.not_found_hint)}
+        </p>
+      </div>
     );
   }
   const { machine, runtime } = target;
-  if (runtime.provider === "qoder_cloud") return <QoderDetailPage />;
 
   return (
     <RuntimeDetail

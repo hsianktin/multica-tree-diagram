@@ -16,7 +16,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/multica-ai/multica/server/internal/metrics"
-	dbtestutil "github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -96,8 +95,8 @@ func seedReconcilerFixture(t *testing.T, pool *pgxpool.Pool) reconcilerFixture {
 	t.Cleanup(func() {
 		cleanupCtx := context.Background()
 		_, _ = pool.Exec(cleanupCtx, `DELETE FROM channel_media_pending_object WHERE workspace_id = $1`, f.workspaceID)
-		_, _ = pool.Exec(cleanupCtx, dbtestutil.DeleteWorkspaceByID, f.workspaceID)
-		_, _ = pool.Exec(cleanupCtx, dbtestutil.DeleteUserByID, userID)
+		_, _ = pool.Exec(cleanupCtx, `DELETE FROM workspace WHERE id = $1`, f.workspaceID)
+		_, _ = pool.Exec(cleanupCtx, `DELETE FROM "user" WHERE id = $1`, userID)
 	})
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO agent_runtime (workspace_id, name, runtime_mode, provider, owner_id)
@@ -326,6 +325,27 @@ func TestChannelMediaReconciler_LeavesFreshPendingToBind(t *testing.T) {
 	}
 }
 
+func TestChannelMediaReconciler_SettleInvariantDwarfsPipelineBudgets(t *testing.T) {
+	// The settle delay is an operational buffer with NO correctness weight —
+	// correctness comes from the 'deleting' state flip. This invariant only
+	// guarantees the reconciler is never doing wasted work while a healthy
+	// pipeline is still running: it must dwarf every inline budget.
+	const maxPipelineBudget = 45 * time.Second // engine media budget / lark download cap (see cmd/server invariant test for the cross-package assertion)
+	if ChannelMediaReconcileSettleDelay < 10*maxPipelineBudget {
+		t.Fatalf("settle %v must be >= 10x the largest pipeline budget %v", ChannelMediaReconcileSettleDelay, maxPipelineBudget)
+	}
+	if channelMediaReconcileLease <= 0 || channelMediaReconcileLease >= ChannelMediaReconcileSettleDelay {
+		t.Fatalf("lease %v must be positive and well under settle %v", channelMediaReconcileLease, ChannelMediaReconcileSettleDelay)
+	}
+	// A row is claimed immediately before its own settle, so the lease only
+	// ever needs to cover ONE row's worst case (a delete at its full timeout
+	// plus DB round-trips) — never a whole sweep. 2x margin keeps the owner
+	// comfortably ahead of expiry.
+	if channelMediaReconcileLease < 2*channelMediaReconcileDeleteTimeout {
+		t.Fatalf("lease %v must be >= 2x the per-delete timeout %v", channelMediaReconcileLease, channelMediaReconcileDeleteTimeout)
+	}
+}
+
 // Storage initialization can fail at boot (no S3, unwritable local dir) while
 // ledger rows pre-exist from an earlier boot where storage worked. A nil
 // deleter must never panic the worker — and must not claim rows either, or
@@ -408,8 +428,7 @@ func (blockingDeleter) DeleteObject(ctx context.Context, _ string) error {
 func TestChannelMediaReconciler_StalledDeleteIsBoundedAndBacksOff(t *testing.T) {
 	pool := newCancelFinalizePool(t)
 	f := seedReconcilerFixture(t, pool)
-	// Every due row the sweep reaches waits this out in full, so keep it small.
-	rec := &ChannelMediaReconciler{Queries: db.New(pool), Storage: blockingDeleter{}, deleteTimeout: 10 * time.Millisecond}
+	rec := &ChannelMediaReconciler{Queries: db.New(pool), Storage: blockingDeleter{}, deleteTimeout: 50 * time.Millisecond}
 
 	f.seedLedgerRow(t, "ws/lark/stalled", "https://cdn.test/stalled", "pending", ChannelMediaReconcileSettleDelay+time.Minute)
 

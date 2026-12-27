@@ -3,18 +3,19 @@ package migrations
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 const dingtalkRouteMigrationTestSchema = "dingtalk_route_migration_test"
 
 func TestDingTalkGroupRouteMigrationsUpDownAndCatalog(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}

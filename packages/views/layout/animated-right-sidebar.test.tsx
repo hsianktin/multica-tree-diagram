@@ -2,7 +2,6 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   configureShortcutPlatform,
-  createShortcutChord,
   useShortcutStore,
 } from "@multica/core/shortcuts";
 
@@ -52,39 +51,61 @@ describe("animated right sidebar state", () => {
     });
 
     expect(result.current.open).toBe(true);
+    expect(result.current.visualOpen).toBe(true);
+    expect(result.current.motionEnabled).toBe(false);
   });
 
-  it("toggles the panel immediately without resetting its initial size on reversal", () => {
-    const { result, rerender } = renderHook((initial) => useAnimatedRightSidebarState(initial), {
-      initialProps: true,
-    });
-    let collapsed = false;
-    const panel = {
-      collapse: vi.fn(() => { collapsed = true; }),
-      expand: vi.fn(() => { collapsed = false; }),
-      isCollapsed: () => collapsed,
-      resize: vi.fn(),
-      getSize: () => ({ inPixels: 380, asPercentage: 38 }),
-    };
-    result.current.panelRef.current = panel;
-    const content = document.createElement("div");
-    Object.defineProperty(content, "offsetWidth", { value: 380 });
-    result.current.contentRef.current = content;
+  it("enables motion only for an explicit toggle window", () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useAnimatedRightSidebarState(false));
 
-    act(() => result.current.toggle());
-    expect(panel.collapse).toHaveBeenCalledOnce();
-    expect(content.style.getPropertyValue("--exit-width")).toBe("380px");
-    expect(result.current.open).toBe(false);
-    rerender(false);
-    expect(result.current.defaultOpen).toBe(true);
+      expect(result.current.motionEnabled).toBe(false);
 
-    act(() => result.current.toggle());
-    expect(panel.expand).toHaveBeenCalledOnce();
-    expect(result.current.open).toBe(true);
+      act(() => {
+        result.current.beginToggle(true);
+      });
 
-    // A drag immediately after a toggle must still win.
-    act(() => result.current.handleResize({ inPixels: 0, asPercentage: 0 }));
-    expect(result.current.open).toBe(false);
+      expect(result.current.open).toBe(true);
+      expect(result.current.visualOpen).toBe(true);
+      expect(result.current.motionEnabled).toBe(true);
+
+      act(() => {
+        vi.runAllTimers();
+      });
+
+      expect(result.current.motionEnabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("snaps both layers and releases resize handling when a toggle prefers reduced motion", () => {
+    vi.useFakeTimers();
+    const media = vi.spyOn(window, "matchMedia");
+    try {
+      const { result } = renderHook(() => useAnimatedRightSidebarState(true));
+      act(() => result.current.beginToggle(false));
+      expect(result.current.motionEnabled).toBe(true);
+
+      // Reverse before the previous transition settles, after the OS setting changes.
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+      media.mockReturnValue({ ...reduced, matches: true });
+      act(() => result.current.beginToggle(true));
+      expect(result.current).toMatchObject({
+        open: true,
+        visualOpen: true,
+        motionEnabled: false,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      act(() => result.current.handleResize({ asPercentage: 0, inPixels: 0 }));
+      expect(result.current.open).toBe(false);
+      expect(result.current.visualOpen).toBe(false);
+    } finally {
+      media.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -132,62 +153,5 @@ describe("right sidebar shortcut", () => {
     expect(onToggle).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
     unmount();
-  });
-
-  describe("inside editable controls", () => {
-    function setup(inDialog = false) {
-      configureShortcutPlatform("macos");
-      const onToggle = vi.fn();
-      const target = document.createElement("div");
-      vi.spyOn(target, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
-      const host = document.createElement("div");
-      if (inDialog) host.setAttribute("role", "dialog");
-      const input = host.appendChild(document.createElement("textarea"));
-      document.body.append(host);
-      const { unmount } = renderHook(() => useRightSidebarShortcut({ current: target }, onToggle));
-      const press = (on: EventTarget, init: KeyboardEventInit) => {
-        const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
-        act(() => { on.dispatchEvent(event); });
-        return event;
-      };
-      return { input, onToggle, press, cleanup: () => { unmount(); host.remove(); } };
-    }
-
-    it("toggles on a Command chord", () => {
-      const { input, onToggle, press, cleanup } = setup();
-      expect(press(input, { key: "/", metaKey: true }).defaultPrevented).toBe(true);
-      expect(onToggle).toHaveBeenCalledTimes(1);
-      cleanup();
-    });
-
-    it("leaves chords the editor consumed or that belong to an IME alone", () => {
-      const { input, onToggle, press, cleanup } = setup();
-      press(input, { key: "/", metaKey: true, isComposing: true });
-      input.addEventListener("keydown", (event) => event.preventDefault());
-      press(input, { key: "/", metaKey: true });
-      expect(onToggle).not.toHaveBeenCalled();
-      cleanup();
-    });
-
-    it.each([
-      ["plain", createShortcutChord("]"), { key: "]" }],
-      ["Shift", createShortcutChord("B", { shift: true }), { key: "B", shiftKey: true }],
-      ["Option", createShortcutChord("B", { alt: true }), { key: "∫", code: "KeyB", altKey: true }],
-    ])("types a rebound %s key instead of toggling", (_name, shortcut, init) => {
-      const { input, onToggle, press, cleanup } = setup();
-      act(() => useShortcutStore.getState().setShortcut("toggleRightSidebar", shortcut));
-      expect(press(input, init).defaultPrevented).toBe(false);
-      expect(onToggle).not.toHaveBeenCalled();
-      press(document.body, init);
-      expect(onToggle).toHaveBeenCalledTimes(1);
-      cleanup();
-    });
-
-    it("does not toggle the page behind a dialog field", () => {
-      const { input, onToggle, press, cleanup } = setup(true);
-      expect(press(input, { key: "/", metaKey: true }).defaultPrevented).toBe(false);
-      expect(onToggle).not.toHaveBeenCalled();
-      cleanup();
-    });
   });
 });

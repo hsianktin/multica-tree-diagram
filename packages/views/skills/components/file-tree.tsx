@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -12,7 +12,7 @@ import {
   Pencil,
   PencilLine,
   Trash2,
-} from "@multica/ui/icons";
+} from "lucide-react";
 import { Input } from "@multica/ui/components/ui/input";
 import {
   DropdownMenu,
@@ -22,9 +22,6 @@ import {
 } from "@multica/ui/components/ui/dropdown-menu";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
-import { shouldOpenRowMenu, useRowMenu } from "../../common/point-menu";
-import { DeferredTooltip } from "@multica/ui/components/common/deferred-tooltip";
-import { isImeComposing } from "@multica/core/utils";
 
 /**
  * What a row may offer beyond selection. Absent for read-only viewers, so the
@@ -45,7 +42,9 @@ export interface FileTreeActions {
   reservedPath: string;
 }
 
+// ---------------------------------------------------------------------------
 // Tree data structures
+// ---------------------------------------------------------------------------
 
 interface FileTreeNode {
   name: string;
@@ -105,7 +104,9 @@ function getFileIcon(name: string) {
   return File;
 }
 
+// ---------------------------------------------------------------------------
 // Tree node renderer
+// ---------------------------------------------------------------------------
 
 function TreeNodeItem({
   node,
@@ -124,7 +125,7 @@ function TreeNodeItem({
 }) {
   const { t } = useT("skills");
   const [renaming, setRenaming] = useState(false);
-  const rowMenu = useRowMenu();
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const [expanded, setExpanded] = useState(true);
   const isSelected = node.path === selectedPath;
 
@@ -190,11 +191,14 @@ function TreeNodeItem({
           ? "bg-surface-selected"
           : "hover:bg-surface-hover",
       )}
-      // Right-click opens the trailing button's menu at the cursor.
+      // Right-click opens the same menu the trailing button does. The menu
+      // anchors to that button rather than the cursor, which keeps one menu
+      // per row instead of a context-menu root beside a dropdown root.
       onContextMenu={
         hasMenu
           ? (event) => {
-              if (shouldOpenRowMenu(event)) rowMenu.openAtPointer(event);
+              event.preventDefault();
+              menuButtonRef.current?.click();
             }
           : undefined
       }
@@ -207,7 +211,7 @@ function TreeNodeItem({
         className={cn(
           "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md pr-2.5 text-left text-caption transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           isSelected
-            ? "text-surface-selected-foreground"
+            ? "font-medium text-surface-selected-foreground"
             : "text-muted-foreground group-hover/row:text-foreground",
         )}
         style={{ paddingLeft: `${depth * 12 + 10}px` }}
@@ -216,44 +220,36 @@ function TreeNodeItem({
         <span className="truncate">{node.name}</span>
       </button>
       {actions && (
-        <DropdownMenu open={rowMenu.menu.open} onOpenChange={rowMenu.onOpenChange}>
-          <DeferredTooltip
-            content={t(($) => $.file_tree.actions.label, { path: node.path })}
-            trigger={
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={t(($) => $.file_tree.actions.label, {
-                      path: node.path,
-                    })}
-                    // Hidden until the row is hovered or something inside it holds
-                    // focus, so a rail of ten files is not a rail of ten buttons.
-                    // after:-inset-1 widens the hit area past the 20px glyph.
-                    //
-                    // `relative` is load-bearing, not decoration: it makes THIS
-                    // button the containing block for that ::after. Without it the
-                    // pseudo-element resolves against the row (the nearest
-                    // positioned ancestor), so the invisible hit area covered the
-                    // whole row and — being absolutely positioned, hence painted
-                    // above the in-flow name button — swallowed every click on the
-                    // file name. Selecting a supporting file opened this menu
-                    // instead (MUL-5654). opacity-0 does not opt out of hit
-                    // testing, so the row was unclickable even before hover.
-                    className="relative mr-1 shrink-0 rounded-xs p-0.5 text-faint-foreground opacity-0 transition-opacity after:absolute after:-inset-1 hover:text-foreground group-hover/row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    <MoreHorizontal className="h-3.5 w-3.5" />
-                  </button>
-                }
-              />
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <button
+                ref={menuButtonRef}
+                type="button"
+                aria-label={t(($) => $.file_tree.actions.label, {
+                  path: node.path,
+                })}
+                // Hidden until the row is hovered or something inside it holds
+                // focus, so a rail of ten files is not a rail of ten buttons.
+                // after:-inset-1 widens the hit area past the 20px glyph.
+                //
+                // `relative` is load-bearing, not decoration: it makes THIS
+                // button the containing block for that ::after. Without it the
+                // pseudo-element resolves against the row (the nearest
+                // positioned ancestor), so the invisible hit area covered the
+                // whole row and — being absolutely positioned, hence painted
+                // above the in-flow name button — swallowed every click on the
+                // file name. Selecting a supporting file opened this menu
+                // instead (MUL-5654). opacity-0 does not opt out of hit
+                // testing, so the row was unclickable even before hover.
+                className="relative mr-1 shrink-0 rounded p-0.5 text-faint-foreground opacity-0 transition-opacity after:absolute after:-inset-1 hover:text-foreground group-hover/row:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
             }
           />
-          <DropdownMenuContent
-            align={rowMenu.menu.point ? "start" : "end"}
-            anchor={rowMenu.anchor}
-            className="w-36"
-          >
+          <DropdownMenuContent align="end" className="w-36">
             <DropdownMenuItem onClick={() => actions.onEdit(node.path)}>
               <PencilLine />
               {t(($) => $.file_tree.actions.edit)}
@@ -331,7 +327,6 @@ function RenameRow({
         }}
         onBlur={submit}
         onKeyDown={(event) => {
-          if (isImeComposing(event)) return;
           if (event.key === "Enter") submit();
           if (event.key === "Escape") onDone();
         }}
@@ -346,7 +341,9 @@ function RenameRow({
   );
 }
 
+// ---------------------------------------------------------------------------
 // Public component
+// ---------------------------------------------------------------------------
 
 export function FileTree({
   filePaths,

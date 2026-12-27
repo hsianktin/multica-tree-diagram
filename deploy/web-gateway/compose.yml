@@ -1,0 +1,25 @@
+name: multica-web-gateway
+
+services:
+  gateway:
+    image: ${GATEWAY_IMAGE:?Set the release-specific Caddy image tag or digest}
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-3000}:3000"
+    environment:
+      GATEWAY_API: ${GATEWAY_API:-backend:8080}
+      GATEWAY_WEB: ${GATEWAY_WEB:-frontend:3000}
+    configs:
+      - source: routes
+        target: /etc/caddy/Caddyfile
+    networks:
+      - upstreams
+    restart: unless-stopped
+
+configs:
+  routes:
+    file: ${GATEWAY_ROUTES:-./Caddyfile}
+
+networks:
+  upstreams:
+    name: ${GATEWAY_NETWORK:-multica_default}
+    external: true

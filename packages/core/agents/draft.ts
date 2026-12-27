@@ -1,8 +1,6 @@
-import { qoderAgentId } from "./qoder-runtime-config";
 import { isRuntimeUsableForUser } from "../runtimes/access";
 import type {
   Agent,
-  AgentDetail,
   AgentInvocationTargetInput,
   AgentPermissionScope,
   AgentConversationStarter,
@@ -10,16 +8,14 @@ import type {
   RuntimeDevice,
 } from "../types";
 import {
+  AGENT_DESCRIPTION_MAX_LENGTH,
   AGENT_MAX_CONCURRENT_TASKS_MAX,
   AGENT_MAX_CONCURRENT_TASKS_MIN,
-  isAgentDescriptionWithinLimit,
 } from "./constants";
 
 // Declared with the other agent wire types so `StoredAgentDraft` can name it
 // without types/ having to import from agents/.
 export type { AgentPermissionScope };
-
-const QODER_PROVIDER = "qoder_cloud";
 
 /**
  * The in-progress configuration of an agent being created. Shared by every
@@ -32,10 +28,7 @@ export interface AgentDraft {
   instructions: string;
   conversationStarters: AgentConversationStarter[];
   avatarUrl: string | null;
-  /** Stable across edits, even while an explicit avatar overrides it. */
-  defaultAvatarUrl?: string;
   runtimeId: string;
-  qoderAgentId: string;
   model: string;
   /** Runtime-native reasoning/effort token, scoped to `model`. */
   thinkingLevel: string;
@@ -55,7 +48,6 @@ export const EMPTY_AGENT_DRAFT: AgentDraft = {
   conversationStarters: [],
   avatarUrl: null,
   runtimeId: "",
-  qoderAgentId: "",
   model: "",
   thinkingLevel: "",
   serviceTier: "",
@@ -81,7 +73,6 @@ export function applyDraftRuntimeChange(
   return {
     ...draft,
     runtimeId,
-    qoderAgentId: "",
     model: "",
     thinkingLevel: "",
     serviceTier: "",
@@ -98,12 +89,13 @@ export function applyDraftModelChange(
 }
 
 /**
- * Mirrors the server's `utf8.RuneCountInString` check. The textarea has no
- * hard cap (a UTF-16 `maxLength` would disagree with the counter on emoji),
- * so this gate is what keeps the create button from submitting into a 400.
+ * Mirrors the server's `utf8.RuneCountInString` check (agent.go:1013). The
+ * textarea's `maxLength` covers typing and pasting, but a duplicated agent or
+ * an AI-builder draft can seed a longer value programmatically — without this
+ * the create button would submit into a guaranteed 400.
  */
 export function isDraftDescriptionWithinLimit(description: string): boolean {
-  return isAgentDescriptionWithinLimit(description);
+  return [...description].length <= AGENT_DESCRIPTION_MAX_LENGTH;
 }
 
 export function buildInvocationTargets(
@@ -127,7 +119,6 @@ export function buildInvocationTargets(
 
 export function deriveDuplicateAccess(
   agent: Pick<Agent, "permission_mode" | "invocation_targets">,
-  canAddInvocationMembers = true,
 ): Pick<AgentDraft, "permissionScope" | "memberIds" | "teamIds"> {
   if (agent.permission_mode !== "public_to") {
     return {
@@ -152,7 +143,7 @@ export function deriveDuplicateAccess(
   const teamIds = targets
     .filter((target) => target.target_type === "team" && target.target_id)
     .map((target) => target.target_id as string);
-  if ((memberIds.length === 0 && teamIds.length === 0) || !canAddInvocationMembers) {
+  if (memberIds.length === 0 && teamIds.length === 0) {
     return {
       permissionScope: "private",
       memberIds: new Set(),
@@ -178,18 +169,12 @@ export function deriveDuplicateAccess(
  * the source `model` and silently persisted a cross-provider value.
  */
 export function buildDuplicateDraft(
-  source: AgentDetail,
+  source: Agent,
   options: {
     runtimes: RuntimeDevice[];
     currentUserId: string | null;
     fallbackRuntimeId: string;
     nameSuffix: string;
-    /**
-     * False when the plan lacks `agent_invocation_members`: a member list on
-     * the new agent would be refused, so the copy starts as "Only me".
-     * Defaults to true.
-     */
-    canAddInvocationMembers?: boolean;
   },
 ): AgentDraft {
   const keepsRuntime =
@@ -209,14 +194,11 @@ export function buildDuplicateDraft(
     runtimeId: keepsRuntime
       ? (source.runtime_id as string)
       : options.fallbackRuntimeId,
-    qoderAgentId: keepsRuntime ? qoderAgentId(source.runtime_config) : "",
     model: keepsRuntime ? source.model ?? "" : "",
     thinkingLevel: keepsRuntime ? source.thinking_level ?? "" : "",
     serviceTier: keepsRuntime ? source.service_tier ?? "" : "",
-    // A restricted skill can't be added to a new agent by someone who can't
-    // open it, so the copy leaves it out (see restrictedSkillsLeftOut).
-    skillIds: new Set(source.skills.filter((skill) => !skill.restricted).map((skill) => skill.id)),
-    ...deriveDuplicateAccess(source, options.canAddInvocationMembers ?? true),
+    skillIds: new Set(source.skills.map((skill) => skill.id)),
+    ...deriveDuplicateAccess(source),
   };
 }
 
@@ -229,27 +211,11 @@ export function buildDuplicateDraft(
 export function buildCreateAgentRequest(options: {
   draft: AgentDraft;
   runtimeId: string;
-  /** Provider of `runtimeId`; drafts outlive runtime switches, so fields the target runtime cannot run are dropped here. */
-  runtimeProvider?: string;
   /** Creation-source attribution for the `agent_created` analytics event. */
   template?: string;
-  duplicateSource?: AgentDetail | null;
+  duplicateSource?: Agent | null;
 }): CreateAgentRequest {
-  const { runtimeId, runtimeProvider, template, duplicateSource } = options;
-  const qoder = runtimeProvider === QODER_PROVIDER;
-  // The Qoder bridge refuses skills and execution overrides, and the form
-  // hides them once Qoder is chosen.
-  const draft: AgentDraft = qoder
-    ? {
-        ...options.draft,
-        model: "",
-        thinkingLevel: "",
-        serviceTier: "",
-        skillIds: new Set(),
-      }
-    : runtimeProvider
-      ? { ...options.draft, qoderAgentId: "" }
-      : options.draft;
+  const { draft, runtimeId, template, duplicateSource } = options;
   const request: CreateAgentRequest = {
     name: draft.name.trim(),
     description: draft.description.trim(),
@@ -262,9 +228,8 @@ export function buildCreateAgentRequest(options: {
           })),
         }
       : {}),
-    avatar_url: draft.avatarUrl ?? draft.defaultAvatarUrl,
+    avatar_url: draft.avatarUrl ?? undefined,
     runtime_id: runtimeId,
-    ...(draft.qoderAgentId ? { runtime_config: { qoder_agent_id: draft.qoderAgentId } } : {}),
     model: draft.model.trim() || undefined,
     thinking_level: draft.thinkingLevel.trim() || undefined,
     service_tier: draft.serviceTier.trim() || undefined,
@@ -275,7 +240,7 @@ export function buildCreateAgentRequest(options: {
     template,
   };
   if (duplicateSource) {
-    if (!qoder && duplicateSource.custom_args.length > 0) {
+    if (duplicateSource.custom_args.length > 0) {
       request.custom_args = duplicateSource.custom_args;
     }
     const sourceConcurrency = duplicateSource.max_concurrent_tasks;
@@ -288,9 +253,4 @@ export function buildCreateAgentRequest(options: {
     }
   }
   return request;
-}
-
-/** How many of an agent's skills a duplicate leaves out as restricted. */
-export function restrictedSkillsLeftOut(source: Pick<Agent, "skills">): number {
-  return source.skills.filter((skill) => skill.restricted).length;
 }

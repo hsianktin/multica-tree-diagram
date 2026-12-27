@@ -42,7 +42,6 @@ import {
 import { useCreateProject } from "@/data/mutations/projects";
 import { useNewProjectDraftStore } from "@/data/stores/new-project-draft-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useT } from "@/lib/i18n";
 
 /**
  * Typed map of new-project picker route pathnames. Keeps `router.push` calls
@@ -57,7 +56,6 @@ const NEW_PROJECT_PICKER_PATHNAMES = {
 
 export default function NewProject() {
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const { t } = useT("projects");
   const create = useCreateProject();
 
   const [title, setTitle] = useState("");
@@ -94,12 +92,12 @@ export default function NewProject() {
       return;
     }
     Alert.alert(
-      t("form.discard_title"),
-      t("form.discard_message"),
+      "Discard project?",
+      "Your draft will be lost.",
       [
-        { text: t("form.keep_editing"), style: "cancel" },
+        { text: "Keep editing", style: "cancel" },
         {
-          text: t("common:actions.discard"),
+          text: "Discard",
           style: "destructive",
           onPress: () => {
             resetDraft();
@@ -108,7 +106,7 @@ export default function NewProject() {
         },
       ],
     );
-  }, [dirty, resetDraft, t]);
+  }, [dirty, resetDraft]);
 
   const onCreate = useCallback(() => {
     if (!canCreate) return;
@@ -135,8 +133,8 @@ export default function NewProject() {
         },
         onError: (err) => {
           Alert.alert(
-            t("form.save_failed"),
-            err instanceof Error ? err.message : t("common:states.error"),
+            "Failed to create project",
+            err instanceof Error ? err.message : "Unknown error",
           );
         },
       },
@@ -151,16 +149,15 @@ export default function NewProject() {
     priority,
     wsSlug,
     resetDraft,
-    t,
   ]);
 
   const headerLeft = useCallback(() => {
     return (
       <Pressable onPress={onCancel} className="px-1 py-1">
-        <Text className="text-base text-brand">{t("common:actions.cancel")}</Text>
+        <Text className="text-base text-brand">Cancel</Text>
       </Pressable>
     );
-  }, [onCancel, t]);
+  }, [onCancel]);
 
   const headerRight = useCallback(() => {
     return (
@@ -170,11 +167,11 @@ export default function NewProject() {
         className={canCreate ? "px-1 py-1" : "px-1 py-1 opacity-40"}
       >
         <Text className="text-base text-brand font-semibold">
-          {create.isPending ? t("actions.creating") : t("common:actions.create")}
+          {create.isPending ? "Creating…" : "Create"}
         </Text>
       </Pressable>
     );
-  }, [canCreate, onCreate, create.isPending, t]);
+  }, [canCreate, onCreate, create.isPending]);
 
   return (
     <>
@@ -188,7 +185,7 @@ export default function NewProject() {
           contentContainerClassName="px-4 pt-4 pb-6 gap-4"
           keyboardShouldPersistTaps="handled"
         >
-              <Field label={t("form.icon_emoji")}>
+          <Field label="Icon (emoji)">
             <TextInput
               value={icon}
               onChangeText={(v) => setIcon(v.slice(0, 4))}
@@ -199,11 +196,11 @@ export default function NewProject() {
             />
           </Field>
 
-              <Field label={t("form.title")}>
+          <Field label="Title">
             <TextInput
               value={title}
               onChangeText={setTitle}
-                placeholder={t("form.title_placeholder")}
+              placeholder="Project title"
               placeholderTextColor={MOBILE_PLACEHOLDER_COLOR}
               className="text-base text-foreground bg-secondary/50 rounded-md px-3 py-2"
               autoFocus
@@ -211,11 +208,11 @@ export default function NewProject() {
             />
           </Field>
 
-              <Field label={t("form.description")}>
+          <Field label="Description">
             <AutosizeTextArea
               value={description}
               onChangeText={setDescription}
-                  placeholder={t("form.description_placeholder")}
+              placeholder="What is this project about?"
               className="bg-secondary/50 rounded-md px-3 py-2"
               minHeight={MIN_BODY_INPUT_HEIGHT_PX}
             />
@@ -223,7 +220,7 @@ export default function NewProject() {
 
           <View className="flex-row gap-2">
             <View className="flex-1">
-              <Field label={t("properties.status")}>
+              <Field label="Status">
                 <Pressable
                   onPress={() => openPicker("status")}
                   className="flex-row items-center gap-2 bg-secondary/50 rounded-md px-3 py-2.5"
@@ -236,7 +233,7 @@ export default function NewProject() {
               </Field>
             </View>
             <View className="flex-1">
-              <Field label={t("properties.priority")}>
+              <Field label="Priority">
                 <Pressable
                   onPress={() => openPicker("priority")}
                   className="flex-row items-center gap-2 bg-secondary/50 rounded-md px-3 py-2.5"

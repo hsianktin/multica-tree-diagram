@@ -1,3 +1,0 @@
--- No-op: rows created after 853 may hold NULL, so restoring NOT NULL would need
--- the backfill 853 exists to avoid. The NULL-aware trigger function is correct
--- for explicit values too. Rolling back 842 drops the column and the function.

@@ -83,8 +83,7 @@ export function DesktopClientUsageReporter({ apiUrl }: { apiUrl: string }) {
         status.state === "running" ||
         status.state === "stopped" ||
         status.state === "auth_expired" ||
-        status.state === "cli_not_found" ||
-        status.state === "recovery_paused"
+        status.state === "cli_not_found"
       ) {
         const signal = `${status.state}:${[...(status.agents ?? [])].sort().join(",")}`;
         if (lastStatusSignal.current === signal) return;

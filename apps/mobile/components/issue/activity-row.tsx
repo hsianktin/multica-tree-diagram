@@ -26,11 +26,7 @@ import { Text } from "@/components/ui/text";
 import { StatusIcon } from "@/components/ui/status-icon";
 import { PriorityIcon } from "@/components/ui/priority-icon";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
-import {
-  MOBILE_WAKEUP_ACTIVITY_ACTIONS,
-  formatActivity,
-  formatWakeupActivityChip,
-} from "@/lib/format-activity";
+import { formatActivity } from "@/lib/format-activity";
 import { timeAgo } from "@/lib/time-ago";
 import { useActorLookup } from "@/data/use-actor-name";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
@@ -96,7 +92,7 @@ function LeadIcon({
       <StatusIcon
         status={details.to}
         category={catalog.categoryOf(details.to)}
-        icon={catalog.iconOf(details.to)} color={catalog.colorOf(details.to)}
+        color={catalog.colorOf(details.to)}
         size={14}
       />
     );
@@ -114,8 +110,6 @@ function LeadIcon({
     <ActorAvatar
       type={entry.actor_type as "member" | "agent"}
       id={entry.actor_id}
-      name={entry.actor_name}
-      avatarUrl={entry.actor_avatar_url}
       size={16}
     />
   );
@@ -131,19 +125,12 @@ export function ActivityRow({ entry }: { entry: TimelineEntry }) {
     id: string | null | undefined,
   ): string =>
     getName(type as "member" | "agent" | null | undefined, id);
-  const isSystemWakeupRow =
-    MOBILE_WAKEUP_ACTIVITY_ACTIONS.has(entry.action ?? "") &&
-    entry.actor_type === "system";
-  const actorName = isSystemWakeupRow
-    ? ""
-    : entry.actor_name || resolveName(entry.actor_type, entry.actor_id);
+  const actorName = resolveName(entry.actor_type, entry.actor_id);
   const verb = formatActivity(entry, resolveName, catalog.labelOf);
-  const chip = formatWakeupActivityChip(entry, resolveName, catalog.labelOf);
   const showCoalesceBadge =
     (entry.coalesced_count ?? 1) > 1 &&
     entry.action !== "task_completed" &&
-    entry.action !== "task_failed" &&
-    entry.action !== "wakeup_checkin";
+    entry.action !== "task_failed";
 
   return (
     <View className="flex-row items-center px-4 gap-2">
@@ -154,29 +141,15 @@ export function ActivityRow({ entry }: { entry: TimelineEntry }) {
         className="text-xs text-muted-foreground flex-1"
         numberOfLines={1}
       >
-        {actorName ? (
-          <Text className="text-xs text-muted-foreground font-medium">
-            {actorName}
-          </Text>
-        ) : null}
+        <Text className="text-xs text-muted-foreground font-medium">
+          {actorName}
+        </Text>
         {verb ? (
-          <Text className="text-xs text-muted-foreground">
-            {actorName ? ` ${verb}` : verb}
-          </Text>
+          <Text className="text-xs text-muted-foreground"> {verb}</Text>
         ) : null}
       </Text>
-      {chip ? (
-        <View className="bg-muted rounded-xs px-1.5 py-0.5 max-w-[140px] shrink-0">
-          <Text
-            className="text-xs text-muted-foreground"
-            numberOfLines={1}
-          >
-            {chip}
-          </Text>
-        </View>
-      ) : null}
       {showCoalesceBadge ? (
-        <View className="bg-muted rounded-xs px-1.5 py-0.5 shrink-0">
+        <View className="bg-muted rounded px-1.5 py-0.5 shrink-0">
           <Text className="text-xs font-medium text-muted-foreground tabular-nums">
             ×{entry.coalesced_count}
           </Text>

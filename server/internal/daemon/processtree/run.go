@@ -20,7 +20,7 @@ func CombinedOutput(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	err := run(ctx, cmd, waitDelay)
+	err := run(ctx, cmd, waitDelay, nil)
 	return output.Bytes(), err
 }
 
@@ -29,7 +29,7 @@ func Output(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration) ([]byte
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := run(ctx, cmd, waitDelay)
+	err := run(ctx, cmd, waitDelay, nil)
 	if exitErr := (*exec.ExitError)(nil); errors.As(err, &exitErr) {
 		exitErr.Stderr = append([]byte(nil), stderr.Bytes()...)
 	}
@@ -38,10 +38,17 @@ func Output(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration) ([]byte
 
 // Run executes an unstarted command while owning its complete process tree.
 func Run(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration) error {
-	return run(ctx, cmd, waitDelay)
+	return run(ctx, cmd, waitDelay, nil)
 }
 
-func run(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration) error {
+// RunStarted is Run with a hook that receives the root process id once the
+// process has started (and been attached to its tree controller), before Run
+// blocks on it. The hook runs on the calling goroutine.
+func RunStarted(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration, onStart func(pid int)) error {
+	return run(ctx, cmd, waitDelay, onStart)
+}
+
+func run(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration, onStart func(pid int)) error {
 	if err := ctx.Err(); err != nil {
 		return context.Cause(ctx)
 	}
@@ -60,6 +67,9 @@ func run(ctx context.Context, cmd *exec.Cmd, waitDelay time.Duration) error {
 		_ = cmd.Wait()
 		_ = controller.finish(cmd)
 		return fmt.Errorf("attach process tree: %w", err)
+	}
+	if onStart != nil {
+		onStart(cmd.Process.Pid)
 	}
 
 	waitDone := make(chan error, 1)

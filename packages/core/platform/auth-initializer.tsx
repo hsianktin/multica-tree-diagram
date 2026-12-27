@@ -3,26 +3,19 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getApi } from "../api";
-import {
-  ACCESS_NOT_ALLOWED_CODE,
-  ApiError,
-  isAccessNotAllowedError,
-  type SessionEndReason,
-} from "../api/client";
+import { ApiError } from "../api/client";
 import { useAuthStore } from "../auth";
 import {
   captureSignupSource,
   identify as identifyAnalytics,
   initAnalytics,
+  resetAnalytics,
 } from "../analytics";
-import { billingAvailabilityOptions } from "../billing/availability";
-import { configStore, featureFlagEnabled } from "../config";
-import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "../feature-flags";
-import { normalizeCommandURL } from "../runtimes/commands";
+import { configStore } from "../config";
 import { workspaceListOptions } from "../workspace/queries";
 import { createLogger } from "../logger";
-import { clearClientSessionData } from "./session-cleanup";
 import { defaultStorage } from "./storage";
+import { setCurrentWorkspace } from "./workspace-storage";
 import type { ClientIdentity } from "./types";
 import type { StorageAdapter } from "../types/storage";
 import type { User } from "../types";
@@ -40,15 +33,14 @@ const RECOVERY_RETRY_DELAYS_MS = [
 export function AuthInitializer({
   children,
   onLogin,
+  onLogout,
   storage = defaultStorage,
   cookieAuth,
   identity,
 }: {
   children: ReactNode;
   onLogin?: () => void;
-  // No `onLogout`: every unauthenticated exit below delegates to the auth
-  // store's own teardown, which is where the logout / session-expiry
-  // callbacks live.
+  onLogout?: () => void;
   storage?: StorageAdapter;
   cookieAuth?: boolean;
   identity?: ClientIdentity;
@@ -64,12 +56,9 @@ export function AuthInitializer({
     if (configLoadedRef.current) return Promise.resolve(true);
     if (configRequestRef.current) return configRequestRef.current;
 
-    configStore.getState().setConfigStatus("loading");
-    configStore.getState().setDaemonConfigStatus("loading");
     const request = getApi()
       .getConfig()
       .then((cfg) => {
-        configStore.getState().setAttachmentPublicUrl(cfg.attachment_public_url);
         if (cfg.cdn_domain) {
           configStore.getState().setCdnConfig({
             cdnDomain: cfg.cdn_domain,
@@ -80,31 +69,17 @@ export function AuthInitializer({
         configStore.getState().setAuthConfig({
           allowSignup: cfg.allow_signup,
           googleClientId: cfg.google_client_id,
-          // Explicit self-host opt-in; absent/false keeps CLI callbacks loopback-only.
-          allowPrivateCliCallback: cfg.allow_private_cli_callback === true,
           // Old servers omit this field — treat that as "creation allowed"
           // (the managed-cloud default) rather than blocking the UI.
           workspaceCreationDisabled: cfg.workspace_creation_disabled === true,
           // Absent/false on the managed cloud and older servers → section hidden.
           vcsIntegrationAvailable: cfg.vcs_integration_available === true,
         });
-        // Legacy servers only publish both URLs for self-host. Explicit unknown
-        // or malformed targets stay closed, and absent URLs never imply Cloud.
-        const daemonSetupTarget = cfg.daemon_setup_target ?? (
-          normalizeCommandURL(cfg.daemon_server_url) && normalizeCommandURL(cfg.daemon_app_url)
-            ? "self_host"
-            : "unknown"
-        );
         configStore.getState().setDaemonConfig({
           daemonServerUrl: cfg.daemon_server_url,
           daemonAppUrl: cfg.daemon_app_url,
-          daemonSetupTarget,
         });
         configStore.getState().setFeatureFlags(cfg.feature_flags);
-        qc.setQueryData(
-          billingAvailabilityOptions().queryKey,
-          featureFlagEnabled(cfg.feature_flags, BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG),
-        );
         configStore.getState().setServerVersion(cfg.server_version);
         // Absent on every server that predates the worktree save gate, which
         // is exactly when the client must not offer the mode (#7113).
@@ -116,34 +91,9 @@ export function AuthInitializer({
         // the persistence contract explicitly.
         configStore
           .getState()
-          .setWebhookPayloadConditionsSupported(
-            cfg.webhook_payload_conditions_supported === true,
-          );
-        configStore
-          .getState()
           .setAgentConversationStartersSupported(
             cfg.agent_conversation_starters_supported === true,
           );
-        configStore
-          .getState()
-          .setIssueCreatePropertiesSupported(
-            cfg.issue_create_properties_supported === true,
-          );
-        configStore.getState().setIssueAutoTitleConfig({
-          supported: cfg.issue_auto_title_supported === true,
-          llmEnabled: cfg.issue_auto_title_llm_enabled === true,
-        });
-        // Older servers delete a comment's replies with it; promise nothing
-        // about replies unless the server declares otherwise.
-        configStore
-          .getState()
-          .setCommentDeleteKeepRepliesSupported(
-            cfg.comment_delete_keep_replies_supported === true,
-          );
-        configStore.getState().setThemeStoreEnabled(cfg.theme_store_enabled === true);
-        configStore
-          .getState()
-          .setPasskeySignInAvailable(cfg.passkey_sign_in_available === true);
         if (cfg.posthog_key) {
           initAnalytics({
             key: cfg.posthog_key,
@@ -153,20 +103,15 @@ export function AuthInitializer({
           });
         }
         configLoadedRef.current = true;
-        configStore.getState().setConfigStatus("ready");
         return true;
       })
-      .catch(() => {
-        configStore.getState().setConfigStatus("error");
-        configStore.getState().setDaemonConfigStatus("error");
-        return false;
-      })
+      .catch(() => false)
       .finally(() => {
         configRequestRef.current = null;
       });
     configRequestRef.current = request;
     return request;
-  }, [identity?.version, qc]);
+  }, [identity?.version]);
 
   useEffect(() => {
     // Stamp attribution before anything else — the signup event (server-side)
@@ -244,26 +189,11 @@ export function AuthInitializer({
     };
   }, [loadConfig]);
 
-  // A window left open must notice that billing was turned on (or off) without
-  // a reload. `focus` as well as visibility: Electron can regain focus without
-  // a visibility change. The query's stale time bounds how often this asks.
-  useEffect(() => {
-    const refresh = () => {
-      if (!configLoadedRef.current || document.visibilityState === "hidden") return;
-      void qc.prefetchQuery(billingAvailabilityOptions());
-    };
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [qc]);
-
   useEffect(() => {
     const api = getApi();
     let cancelled = false;
     let settled = false;
+    let rejected = false;
     let inFlight = false;
     let retryAfterFlight = false;
     let retryIndex = 0;
@@ -276,8 +206,6 @@ export function AuthInitializer({
         user,
         isLoading: false,
         status: "authenticated",
-        expired: false,
-        accessNotAllowed: false,
       });
       identifyAnalytics(user.id, { email: user.email, name: user.name });
       if (authRecoveryPendingRef.current) {
@@ -288,14 +216,26 @@ export function AuthInitializer({
       }
     };
 
-    const rejectSession = (reason?: SessionEndReason) => {
+    const onAuthFailure = () => {
+      onLogout?.();
+      resetAnalytics();
+      useAuthStore.setState({
+        user: null,
+        isLoading: false,
+        status: "unauthenticated",
+      });
+    };
+
+    const rejectSession = () => {
+      if (rejected) return;
+      rejected = true;
       settled = true;
       window.removeEventListener("online", retryNow);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
-      // One teardown for every dead session, whether it died at boot or
-      // under a running shell. The api client's 401 hook has normally run
-      // this already by the time we get here; the action is idempotent.
-      useAuthStore.getState().sessionExpired(reason);
+      if (!cookieAuth) {
+        setCurrentWorkspace(null, null);
+      }
+      onAuthFailure();
     };
 
     const scheduleRetry = (attempt: () => Promise<void>) => {
@@ -313,15 +253,11 @@ export function AuthInitializer({
 
     const warmWorkspaces = () => {
       void qc.fetchQuery(workspaceListOptions()).catch((err: unknown) => {
-        if (cancelled) return;
+        // Before the identity is known, getMe alone decides what a failure
+        // means; a verified session asks for the list again.
+        if (cancelled || !settled) return;
         if (err instanceof ApiError && err.status === 401) {
           rejectSession();
-          return;
-        }
-        // A valid credential the instance's access allowlist refuses will be
-        // refused on every retry; end the session instead of recovering.
-        if (isAccessNotAllowedError(err)) {
-          rejectSession(ACCESS_NOT_ALLOWED_CODE);
           return;
         }
         // Workspace consumers observe this query directly. React Query owns
@@ -339,7 +275,11 @@ export function AuthInitializer({
       inFlight = true;
 
       try {
-        const user = await api.getMe();
+        const me = api.getMe();
+        // Every page needs the workspace list next, so it does not wait for
+        // the identity round trip.
+        warmWorkspaces();
+        const user = await me;
         if (cancelled) return;
 
         // Identity verification and workspace loading are separate concerns
@@ -353,12 +293,6 @@ export function AuthInitializer({
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
           rejectSession();
-          return;
-        }
-        // A valid credential the instance's access allowlist refuses will be
-        // refused on every retry; end the session instead of recovering.
-        if (isAccessNotAllowedError(err)) {
-          rejectSession(ACCESS_NOT_ALLOWED_CODE);
           return;
         }
 
@@ -399,12 +333,13 @@ export function AuthInitializer({
     if (!cookieAuth) {
       const token = storage.getItem("multica_token");
       if (!token) {
-        // No credential to verify. Same published state as a rejected one,
-        // and the same teardown — which on desktop is what keeps a daemon
-        // running across the restart after an expiry, instead of the app
-        // treating a missing token as if the user had signed out.
         settled = true;
-        useAuthStore.getState().sessionExpired();
+        onLogout?.();
+        useAuthStore.setState({
+          user: null,
+          isLoading: false,
+          status: "unauthenticated",
+        });
       } else {
         api.setToken(token);
         window.addEventListener("online", retryNow);
@@ -422,42 +357,6 @@ export function AuthInitializer({
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryGeneration]);
-
-  // A session that ends leaves its whole client side behind: a warmed query
-  // cache whose every entry has `staleTime: Infinity`, per-workspace drafts
-  // and chat selection, the desktop tab layout. The screen it lands on offers
-  // a login form, and the next person to use it is not guaranteed to be the
-  // one who was just signed in — on a shared machine a colleague would inherit
-  // all of it, and sharing a workspace with them means the tab validator finds
-  // nothing to drop. So an expiry erases exactly what a logout erases; only
-  // the auth teardown differs (the auth store's `sessionExpired`), plus what
-  // belongs to a process outliving the session — Desktop's daemon.
-  //
-  // Keyed on being unauthenticated rather than on a transition out of
-  // `authenticated`, because the case that leaks worst never passes through
-  // `authenticated` at all: the app starts, the stale token on disk is
-  // rejected at the identity probe, and the previous session's drafts sit
-  // there waiting for whoever signs in next.
-  //
-  // This cannot sign anyone out. Reaching `unauthenticated` IS the decision to
-  // end the session, and only two things reach it: a 401 on a credential we
-  // presented, or having no credential at all. A client that cannot reach the
-  // server — offline, DNS down, 5xx — settles on `recovering` and keeps both
-  // its token and everything below (see `attempt`'s catch, which narrows to
-  // `ApiError` with status 401 before rejecting anything).
-  const authStatus = useAuthStore((state) => state.status);
-  const clearedForThisSession = useRef(false);
-  useEffect(() => {
-    if (authStatus === "authenticated") {
-      clearedForThisSession.current = false;
-      return;
-    }
-    if (authStatus !== "unauthenticated" || clearedForThisSession.current) {
-      return;
-    }
-    clearedForThisSession.current = true;
-    clearClientSessionData(qc, storage);
-  }, [authStatus, qc, storage]);
 
   return <>{children}</>;
 }

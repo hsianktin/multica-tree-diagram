@@ -127,13 +127,7 @@ func (sort resolvedIssueTableSort) cursorPredicate(w http.ResponseWriter, cursor
 	return predicate, true
 }
 
-func (h *Handler) issueTableOrderBy(
-	w http.ResponseWriter,
-	r *http.Request,
-	workspaceID pgtype.UUID,
-	sortRequest issueTableSortRequest,
-	addArg func(any) string,
-) (resolvedIssueTableSort, bool) {
+func (h *Handler) issueTableOrderBy(w http.ResponseWriter, r *http.Request, workspaceID string, sortRequest issueTableSortRequest) (resolvedIssueTableSort, bool) {
 	sortField := strings.TrimSpace(sortRequest.Field)
 	if sortField == "" {
 		sortField = "position"
@@ -161,19 +155,13 @@ func (h *Handler) issueTableOrderBy(
 		resolved.castType = "date"
 		resolved.nullsLast = true
 	case "status":
-		expr, err := h.issueStatusSortExpression(r.Context(), workspaceID, addArg)
-		if err != nil {
-			slog.Warn("resolve table status sort failed", append(logger.RequestAttrs(r), "error", err)...)
-			writeIssueTableQueryFailure(w, r, "failed to resolve table sort")
-			return resolvedIssueTableSort{}, false
-		}
-		resolved.expression = expr
+		resolved.expression = "CASE i.status WHEN 'backlog' THEN 0 WHEN 'todo' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'in_review' THEN 3 WHEN 'done' THEN 4 WHEN 'blocked' THEN 5 WHEN 'cancelled' THEN 6 ELSE 7 END"
 		resolved.castType = "integer"
 	case "priority":
 		resolved.expression = "CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END"
 		resolved.castType = "integer"
 	default:
-		expr, handled, err := h.propertySortExpr(r, util.UUIDToString(workspaceID), sortField)
+		expr, handled, err := h.propertySortExpr(r, workspaceID, sortField)
 		if !handled {
 			writeError(w, http.StatusBadRequest, "invalid query.sort.field")
 			return resolvedIssueTableSort{}, false
@@ -231,33 +219,22 @@ func normalizeIssueTableGroupKey(w http.ResponseWriter, group issueTableGroupSpe
 }
 
 func (h *Handler) ListIssueTableRows(w http.ResponseWriter, r *http.Request) {
-	r = h.withListBlockerViewer(r)
 	if h.DB == nil {
 		writeError(w, http.StatusInternalServerError, "database is unavailable")
 		return
 	}
+	baseHandler := h
 	var request issueTableRowsRequest
 	if !decodeIssueTableJSON(w, r, &request) {
 		return
 	}
-	response, ok := h.queryIssueTableRows(w, r, request)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, response)
-}
-
-// queryIssueTableRows runs one table rows request. On failure it has already
-// written the error response and returns ok=false.
-func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, request issueTableRowsRequest) (issueTableRowsResponse, bool) {
-	baseHandler := h
 	r, cancel := withIssueTableQueryTimeout(r)
 	defer cancel()
 	snapshot, tx, err := h.beginIssueTableSnapshot(r.Context())
 	if err != nil {
 		slog.Warn("ListIssueTableRows snapshot failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeIssueTableQueryFailure(w, r, "failed to start table query")
-		return issueTableRowsResponse{}, false
+		return
 	}
 	committed := false
 	defer func() {
@@ -268,22 +245,22 @@ func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, re
 	h = snapshot
 	limit, cursor, ok := normalizeIssueTablePage(w, request.Page)
 	if !ok {
-		return issueTableRowsResponse{}, false
+		return
 	}
 	groupKey, ok := normalizeIssueTableGroupKey(w, request.Group, request.GroupKey)
 	if !ok {
-		return issueTableRowsResponse{}, false
+		return
 	}
 	if !request.Hierarchy.Enabled && request.ParentID != nil {
 		writeError(w, http.StatusBadRequest, "parent_id requires hierarchy.enabled=true")
-		return issueTableRowsResponse{}, false
+		return
 	}
 	compiled, ok := h.compileIssueTableQuery(w, r, request.Query)
 	if !ok {
-		return issueTableRowsResponse{}, false
+		return
 	}
 	if !issueTableCursorMatches(w, cursor, compiled.fingerprint, groupKey, request.ParentID) {
-		return issueTableRowsResponse{}, false
+		return
 	}
 	branchIdentity := issueTableGroupIdentity(request.Group) + ":hierarchy=" + strconv.FormatBool(request.Hierarchy.Enabled)
 	if cursor != nil && cursor.BranchIdentity != branchIdentity {
@@ -291,26 +268,21 @@ func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, re
 			"error":   "cursor_query_mismatch",
 			"message": "cursor does not belong to this table branch",
 		})
-		return issueTableRowsResponse{}, false
+		return
 	}
 	group, ok := h.resolveIssueTableGroup(w, r, compiled.workspaceID, request.Group, true)
 	if !ok {
-		return issueTableRowsResponse{}, false
+		return
 	}
+	resolvedSort, ok := h.issueTableOrderBy(w, r, util.UUIDToString(compiled.workspaceID), request.Query.Sort)
+	if !ok {
+		return
+	}
+
 	args := append([]any(nil), compiled.args...)
 	addArg := func(value any) string {
 		args = append(args, value)
 		return "$" + strconv.Itoa(len(args))
-	}
-	resolvedSort, ok := h.issueTableOrderBy(
-		w,
-		r,
-		compiled.workspaceID,
-		request.Query.Sort,
-		addArg,
-	)
-	if !ok {
-		return issueTableRowsResponse{}, false
 	}
 	predicateKey := ""
 	if groupKey != nil {
@@ -318,7 +290,7 @@ func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, re
 	}
 	groupPredicate, ok := group.predicate(w, predicateKey, addArg)
 	if !ok {
-		return issueTableRowsResponse{}, false
+		return
 	}
 	branchPredicate := "TRUE"
 	if request.Hierarchy.Enabled {
@@ -331,7 +303,7 @@ func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, re
 			parentUUID, err := util.ParseUUID(*request.ParentID)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "invalid parent_id")
-				return issueTableRowsResponse{}, false
+				return
 			}
 			parentRef := addArg(parentUUID)
 			branchPredicate = fmt.Sprintf("i.parent_issue_id = %s::uuid AND EXISTS (SELECT 1 FROM membership parent WHERE parent.id = %s::uuid)", parentRef, parentRef)
@@ -339,7 +311,7 @@ func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, re
 	}
 	cursorPredicate, ok := resolvedSort.cursorPredicate(w, cursor, addArg)
 	if !ok {
-		return issueTableRowsResponse{}, false
+		return
 	}
 	limitRef := addArg(limit + 1)
 
@@ -363,14 +335,7 @@ func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, re
 		group.primary != nil &&
 		group.primary.kind == "parent" &&
 		group.secondaryFiltered {
-		visibleKeys := group.secondaryValues
-		if group.secondaryCategory {
-			visibleKeys = nil
-			for _, category := range group.secondaryValues {
-				visibleKeys = append(visibleKeys, group.categoryKeysFor(category)...)
-			}
-		}
-		visibleRef := addArg(visibleKeys)
+		visibleRef := addArg(group.secondaryValues)
 		ctePrefix += fmt.Sprintf(`membership AS NOT MATERIALIZED (
   SELECT i.*
   FROM issue i
@@ -401,10 +366,10 @@ func (h *Handler) queryIssueTableRows(w http.ResponseWriter, r *http.Request, re
 
 	query := fmt.Sprintf(`%s
 SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
-       i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.requester_user_id,
+       i.assignee_type, i.assignee_id, i.creator_type, i.creator_id,
        i.parent_issue_id, i.position, i.start_date, i.due_date, i.created_at,
 	       i.updated_at, i.last_activity_at, i.number, i.project_id, i.metadata, i.stage, i.properties,
-	       i.revision, i.duplicate_of_issue_id,
+	       i.revision,
 	       %s AS direct_child_count, i.table_sort_key
 	FROM page i
 	ORDER BY %s`, cte, childCountExpr, resolvedSort.orderBy())
@@ -413,7 +378,7 @@ SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 	if err != nil {
 		slog.Warn("ListIssueTableRows query failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeIssueTableQueryFailure(w, r, "failed to list table rows")
-		return issueTableRowsResponse{}, false
+		return
 	}
 	defer rows.Close()
 
@@ -436,7 +401,6 @@ SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 			&row.issue.AssigneeID,
 			&row.issue.CreatorType,
 			&row.issue.CreatorID,
-			&row.issue.RequesterUserID,
 			&row.issue.ParentIssueID,
 			&row.issue.Position,
 			&row.issue.StartDate,
@@ -450,18 +414,17 @@ SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 			&row.issue.Stage,
 			&row.issue.Properties,
 			&row.issue.Revision,
-			&row.issue.DuplicateOfIssueID,
 			&row.childCount,
 			&row.sortKey,
 		); err != nil {
 			writeIssueTableQueryFailure(w, r, "failed to list table rows")
-			return issueTableRowsResponse{}, false
+			return
 		}
 		scanned = append(scanned, row)
 	}
 	if err := rows.Err(); err != nil {
 		writeIssueTableQueryFailure(w, r, "failed to list table rows")
-		return issueTableRowsResponse{}, false
+		return
 	}
 	rows.Close()
 
@@ -473,7 +436,7 @@ SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 		if err := h.DB.QueryRow(r.Context(), fmt.Sprintf("SELECT COUNT(*)::bigint FROM issue i WHERE %s", compiled.where), compiled.args...).Scan(&total); err != nil {
 			slog.Warn("ListIssueTableRows total count failed", append(logger.RequestAttrs(r), "error", err)...)
 			writeIssueTableQueryFailure(w, r, "failed to count table rows")
-			return issueTableRowsResponse{}, false
+			return
 		}
 	}
 
@@ -507,23 +470,18 @@ SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 	if err := tx.Commit(r.Context()); err != nil {
 		slog.Warn("ListIssueTableRows snapshot commit failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeIssueTableQueryFailure(w, r, "failed to finish table query")
-		return issueTableRowsResponse{}, false
+		return
 	}
 	committed = true
 
 	prefix := baseHandler.getIssuePrefix(r.Context(), compiled.workspaceID)
 	issueIDs := make([]pgtype.UUID, len(scanned))
-	var originals []pgtype.UUID
-	var blockerPageIDs []pgtype.UUID
 	for index, row := range scanned {
 		issueIDs[index] = row.issue.ID
-		originals = appendDuplicateOriginal(originals, row.issue.Status, row.issue.DuplicateOfIssueID)
-		blockerPageIDs = append(blockerPageIDs, row.issue.ID)
 	}
 	labelsByIssue := baseHandler.labelsByIssue(r.Context(), compiled.workspaceID, issueIDs)
-	// One Resolver and one originals read for the page — see
-	// newStatusCategoryFiller. (MUL-6243, MUL-7349)
-	fillTableRow := baseHandler.newStatusCategoryFiller(r.Context(), compiled.workspaceID, compiled.hidden, originals, blockerPageIDs...)
+	// One Resolver for the page — see newStatusCategoryFiller. (MUL-6243)
+	fillTableRow := baseHandler.newStatusCategoryFiller(r.Context(), compiled.workspaceID)
 	responseRows := make([]issueTableRowResponse, len(scanned))
 	for index, row := range scanned {
 		issue := issueListRowToResponse(row.issue, prefix)
@@ -548,5 +506,5 @@ SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 		BranchTotal:      int64(len(responseRows)),
 		NextCursor:       nextCursor,
 	}
-	return response, true
+	writeJSON(w, http.StatusOK, response)
 }

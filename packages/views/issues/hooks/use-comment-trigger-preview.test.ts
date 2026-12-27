@@ -10,10 +10,6 @@ import {
   useCommentTriggerPreview,
 } from "./use-comment-trigger-preview";
 
-vi.mock("@multica/core/permissions", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@multica/core/permissions")>()),
-  useIsGuest: () => false,
-}));
 vi.mock("@multica/core/api", () => ({
   api: {
     previewCommentTriggers: vi.fn(),
@@ -121,29 +117,6 @@ describe("useCommentTriggerPreview", () => {
       content,
       "parent-1",
       "comment-2",
-    );
-  });
-
-  it("reports @all as static semantics while editing", async () => {
-    const content = "[@All members](mention://all/all) heads up";
-    const { result } = renderHook(
-      () =>
-        useCommentTriggerPreview({
-          issueId: "issue-1",
-          editingCommentId: "comment-1",
-          content,
-        }),
-      { wrapper: createWrapper() },
-    );
-
-    expect(result.current.hasAllMembersMention).toBe(true);
-
-    await advancePreviewDebounce();
-    expect(previewCommentTriggers).toHaveBeenCalledWith(
-      "issue-1",
-      content,
-      undefined,
-      "comment-1",
     );
   });
 
@@ -278,65 +251,8 @@ describe("useCommentTriggerPreview", () => {
 
     await advancePreviewDebounce();
 
-    expect(result.current).toEqual({
-      agents: [],
-      blocked: [],
-      hasAllMembersMention: false,
-      isCurrent: true,
-    });
+    expect(result.current).toEqual({ agents: [], blocked: [] });
     expect(previewCommentTriggers).not.toHaveBeenCalled();
-  });
-
-  it("still recognizes the static @all semantics in a note", async () => {
-    const { result } = renderHook(
-      () => useCommentTriggerPreview({
-        issueId: "issue-1",
-        content: "/note [@All members](mention://all/all) heads up",
-      }),
-      { wrapper: createWrapper() },
-    );
-
-    await advancePreviewDebounce();
-
-    expect(result.current).toEqual({
-      agents: [],
-      blocked: [],
-      hasAllMembersMention: true,
-      isCurrent: true,
-    });
-    expect(previewCommentTriggers).not.toHaveBeenCalled();
-  });
-
-  it("recognizes structured @all mentions", async () => {
-    const { result } = renderHook(
-      () => useCommentTriggerPreview({
-        issueId: "issue-1",
-        content: "[@All members](mention://all/all) heads up",
-      }),
-      { wrapper: createWrapper() },
-    );
-
-    expect(result.current.hasAllMembersMention).toBe(true);
-
-    await advancePreviewDebounce();
-    expect(previewCommentTriggers).toHaveBeenCalledWith(
-      "issue-1",
-      "[@All members](mention://all/all) heads up",
-      undefined,
-      undefined,
-    );
-  });
-
-  it("does not treat plain @all text as a structured mention", () => {
-    const { result } = renderHook(
-      () => useCommentTriggerPreview({
-        issueId: "issue-1",
-        content: "plain @all text",
-      }),
-      { wrapper: createWrapper() },
-    );
-
-    expect(result.current.hasAllMembersMention).toBe(false);
   });
 });
 
@@ -354,6 +270,12 @@ describe("commentTriggerPreviewSignature", () => {
     expect(commentTriggerPreviewSignature(`[@A](mention://agent/${agentA})`)).not.toBe(
       commentTriggerPreviewSignature(`[@A](mention://agent/${agentA}) [@B](mention://agent/${agentB})`),
     );
+  });
+
+  it("tracks a conversation the comment is sent to", () => {
+    const node = "mention://node/00000000-0000-0000-0000-000000000004";
+    expect(commentTriggerPreviewSignature(`See [Lemma](${node})`)).toBe(commentTriggerPreviewSignature("See"));
+    expect(commentTriggerPreviewSignature(`[@Lemma](${node})`)).not.toBe(commentTriggerPreviewSignature("See"));
   });
 
   it("tracks @all but ignores issue cross-references", () => {
@@ -385,4 +307,11 @@ describe("isNoteCommentDraft", () => {
     expect(isNoteCommentDraft("/ note keep this routable")).toBe(false);
     expect(isNoteCommentDraft("please /note later")).toBe(false);
   });
+});
+
+
+it("revalidates recipient preview when its schedule changes", () => {
+  const mention = "[@Walt](mention://agent/00000000-0000-0000-0000-000000000001)";
+  expect(commentTriggerPreviewSignature(mention + " #+5h")).not.toBe(commentTriggerPreviewSignature(mention + " #+6h"));
+  expect(commentTriggerPreviewSignature(mention + " #+5h task")).toBe(commentTriggerPreviewSignature(mention + " #+5h task details"));
 });

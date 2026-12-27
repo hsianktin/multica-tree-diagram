@@ -1,23 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
-  ArrowLeft,
-  ArrowDown,
-  ArrowUp,
   GripVertical,
-  Lock,
   MoreHorizontal,
   Pencil,
   Plus,
-  Zap,
-} from "@multica/ui/icons";
+} from "lucide-react";
 import { toast } from "sonner";
 import {
   DndContext,
-  KeyboardSensor,
   PointerSensor,
   closestCenter,
   useSensor,
@@ -27,27 +21,14 @@ import {
 import {
   SortableContext,
   arrayMove,
-  sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useAuthStore } from "@multica/core/auth";
-import { derivePRMergeStatus } from "@multica/core/github";
-import { useCurrentWorkspace } from "@multica/core/paths";
-import { issueStatusArchiveConflictCount, createIssueStatusListStore } from "@multica/core/issue-statuses";
-import { baselineFromQuery } from "@multica/core/issue-views/baseline";
-import { IssueSurfaceWithStore } from "../../issues/surface/issue-surface";
 import { memberListOptions } from "@multica/core/workspace/queries";
-import {
-  canConfigureStatusParking,
-  isIssueStatusEntryParked,
-  issueStatusColor,
-  compareIssueStatusEntries,
-  issueStatusListOptions,
-  normalizeIssueStatusCategory,
-} from "@multica/core/issue-statuses/queries";
+import { issueStatusColor, issueStatusListOptions } from "@multica/core/issue-statuses/queries";
 import {
   useArchiveIssueStatus,
   useCreateIssueStatus,
@@ -55,17 +36,8 @@ import {
   useUpdateIssueStatus,
 } from "@multica/core/issue-statuses/mutations";
 import { ALL_STATUSES } from "@multica/core/issues/config";
-import type {
-  BuiltInIssueStatus,
-  IssueStatusCategory,
-  IssueStatusEntry,
-  IssueStatusIcon,
-} from "@multica/core/types";
-import { ISSUE_STATUS_ICONS } from "@multica/core/types/issue-status";
-import { isImeComposing } from "@multica/core/utils";
+import type { IssueStatusCategory, IssueStatusEntry } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
-import { IconButton } from "@multica/ui/components/common/icon-button";
-import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
 import { Label as FieldLabel } from "@multica/ui/components/ui/label";
@@ -73,6 +45,7 @@ import { Switch } from "@multica/ui/components/ui/switch";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -91,7 +64,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
 import {
@@ -110,26 +82,27 @@ import { ColorPicker, COLOR_PICKER_PRESETS } from "../../common/color-picker";
 import { StatusIcon } from "../../issues/components/status-icon";
 import { useStatusLabel } from "../../issues/utils/status-label";
 import { useT } from "../../i18n";
-import { AppLink, useNavigation } from "../../navigation";
-import {
-  SettingsReadOnlyNotice,
-  SettingsTab,
-} from "./settings-layout";
-import { settingsHref } from "./settings-navigation";
+import { SettingsTab } from "./settings-layout";
 
 /**
  * Workspace issue status catalog management (MUL-6243).
  *
  * The page is organised by CATEGORY rather than as one flat list, because a
- * category is the stable lifecycle group users scan. Concrete built-ins keep
- * their distinct automation behavior inside those groups: In Progress, In
- * Review, and Blocked all appear under Started without becoming one status.
+ * category is not decoration here — it is the behavior a status inherits. A
+ * status in `todo` starts the assigned agent; one in `in_review` finalizes an
+ * autopilot run. Grouping is what makes that consequence visible at the moment
+ * the admin picks a category, which is also the only moment they can: category
+ * is immutable after creation, since changing it would silently rewrite the
+ * machine semantics of every issue already on the status.
  *
- * Every active status can be ordered within its category. Built-in definitions
- * remain locked; moving their display position does not change automation.
+ * Built-ins are shown but locked. Each one is its category's canonical
+ * definition, and the default workspace has to look identical for every user
+ * who never opens this page.
  *
- * The chrome is deliberately thin (MUL-6422): one bordered workflow list,
- * muted group headers, and row-level actions revealed only where available.
+ * The chrome is deliberately thin (MUL-6422). A category and its built-in row
+ * are the same concept seen twice, so anything the row already carries — the
+ * glyph, the behavior sentence — is noise on the header above it. What is left
+ * on a header is the label and the one action it owns.
  */
 
 interface StatusDraft {
@@ -137,45 +110,23 @@ interface StatusDraft {
   description: string;
   category: IssueStatusCategory;
   color: string;
-  icon: IssueStatusIcon | "";
-  parksAgent: boolean;
 }
-
-/** Built-ins whose note says what moving an issue there does; the rest only restate the name. */
-const BEHAVIOR_STATUSES = new Set<string>(["backlog", "todo", "in_review"]);
 
 const EMPTY_DRAFT: StatusDraft = {
   name: "",
   description: "",
-  category: "unstarted",
+  category: "todo",
   color: COLOR_PICKER_PRESETS[6]!,
-  icon: "",
-  parksAgent: false,
 };
 
-/**
- * The status library. Rendered as its own settings tab, or `embedded` under
- * Settings → Workflows (MUL-7420), where each row also says how many
- * workflows use the status.
- */
-export function IssueStatusesTab({
-  embedded,
-  workflowUsage,
-}: {
-  embedded?: { title: string };
-  workflowUsage?: (statusKey: string) => number;
-} = {}) {
+export function IssueStatusesTab() {
   const { t } = useT("settings");
   const wsId = useWorkspaceId();
-  const navigation = useNavigation();
 
   const [showArchived, setShowArchived] = useState(false);
   const [createCategory, setCreateCategory] = useState<IssueStatusCategory | null>(null);
   const [editing, setEditing] = useState<IssueStatusEntry | null>(null);
   const [pendingArchive, setPendingArchive] = useState<IssueStatusEntry | null>(null);
-  const [archiveOpen, setArchiveOpen] = useState(false);
-  const [inspection, setInspection] = useState<{ workspaceId: string; status: IssueStatusEntry } | null>(null);
-  const [inspectionOpen, setInspectionOpen] = useState(false);
 
   const { data: statuses = [], isLoading } = useQuery(issueStatusListOptions(wsId));
   const { data: members = [] } = useQuery(memberListOptions(wsId));
@@ -185,25 +136,19 @@ export function IssueStatusesTab({
     return members.find((m) => m.user_id === currentUser.id)?.role ?? null;
   }, [members, currentUser]);
   const isAdmin = myRole === "owner" || myRole === "admin";
-  // The status a merge moves issues to is set on the Code page (MUL-7726);
-  // its row carries a badge linking there.
-  const mergeTarget = derivePRMergeStatus(useCurrentWorkspace());
-  const mergeSettingsHref = settingsHref(navigation.pathname, navigation.searchParams, "code", {
-    section: "pr-merge-status",
-  });
 
   const groups = useMemo(
     () =>
       ALL_STATUSES.map((category) => {
-        const inCategory = statuses.filter(
-          (status) => normalizeIssueStatusCategory(status.category) === category,
-        );
+        const inCategory = statuses.filter((s) => s.category === category);
         return {
           category,
+          builtIn: inCategory.find((s) => s.is_system),
           // Archived rows are hidden behind a toggle rather than dropped: an
           // admin needs to see what a lingering status on an old issue is.
-          entries: inCategory.filter((s) => showArchived || !s.archived_at)
-            .sort(compareIssueStatusEntries),
+          custom: inCategory.filter(
+            (s) => !s.is_system && (showArchived || !s.archived_at),
+          ),
         };
       }),
     [statuses, showArchived],
@@ -211,60 +156,44 @@ export function IssueStatusesTab({
 
   const archivedCount = statuses.filter((s) => !s.is_system && s.archived_at).length;
 
-  const viewIssues = (status: IssueStatusEntry) => {
-    setArchiveOpen(false);
-    setInspection({ workspaceId: wsId, status });
-    setInspectionOpen(true);
-  };
-
-  // Offered only once the workspace has something archived. A permanently
-  // disabled "Show archived (0)" is a control that can never do anything.
-  const archivedToggle = archivedCount > 0 ? (
-    <label className="flex items-center justify-end gap-2 text-caption text-muted-foreground">
-      {t(($) => $.issue_statuses.show_archived, { count: archivedCount })}
-      <Switch checked={showArchived} onCheckedChange={setShowArchived} />
-    </label>
-  ) : undefined;
-
-  const body = (
-    <>
-      {myRole && !isAdmin ? <SettingsReadOnlyNotice wsId={wsId} /> : null}
+  return (
+    <SettingsTab
+      title={t(($) => $.issue_statuses.title)}
+      description={t(($) => $.issue_statuses.description)}
+    >
       <div className="space-y-4">
-        {embedded && archivedToggle}
+        {/* Offered only once the workspace has something archived. A permanently
+            disabled "Show archived (0)" is a control that can never do
+            anything. */}
+        {archivedCount > 0 && (
+          <label className="flex items-center justify-end gap-2 text-caption text-muted-foreground">
+            {t(($) => $.issue_statuses.show_archived, { count: archivedCount })}
+            <Switch checked={showArchived} onCheckedChange={setShowArchived} />
+          </label>
+        )}
 
         {isLoading ? (
           <div className="rounded-lg border border-surface-border bg-card px-4 py-12 text-center text-body text-muted-foreground">
             {t(($) => $.issue_statuses.loading)}
           </div>
         ) : (
-          // The four categories are sections of a single
-          // workflow, and separate borders made them read as unrelated
-          // settings.
+          // One list, not seven cards: the categories are sections of a single
+          // workflow, and seven separate borders made them read as seven
+          // unrelated settings.
           <div className="overflow-hidden rounded-lg border border-surface-border bg-card">
-            {groups.map((group, groupIndex) => (
+            {groups.map((group) => (
               <CategorySection
-                key={`${wsId}:${group.category}`}
+                key={group.category}
                 category={group.category}
-                entries={group.entries}
-                showAutoStartHeader={groupIndex === 0}
+                builtIn={group.builtIn}
+                custom={group.custom}
                 canManage={isAdmin}
-                workflowUsage={workflowUsage}
-                mergeTarget={mergeTarget}
-                mergeSettingsHref={mergeSettingsHref}
                 onCreate={() => setCreateCategory(group.category)}
-                onEdit={(entry) => setEditing(entry)}
-                onArchive={(entry) => {
-                  setPendingArchive(entry); setArchiveOpen(true);
-                }}
-                onViewIssues={viewIssues}
+                onEdit={setEditing}
+                onArchive={setPendingArchive}
               />
             ))}
           </div>
-        )}
-        {!isLoading && (
-          <p className="text-caption text-muted-foreground">
-            {t(($) => $.issue_statuses.auto_start_safety_note)}
-          </p>
         )}
       </div>
 
@@ -276,84 +205,52 @@ export function IssueStatusesTab({
       <StatusEditorDialog
         open={Boolean(editing)}
         onOpenChange={(open) => !open && setEditing(null)}
-        category={
-          editing ? normalizeIssueStatusCategory(editing.category) : null
-        }
+        category={editing?.category ?? null}
         status={editing}
       />
-      <ArchiveStatusDialog open={archiveOpen && pendingArchive?.workspace_id === wsId} status={pendingArchive} onClose={() => setArchiveOpen(false)} onViewIssues={viewIssues} />
-      <Dialog open={inspectionOpen && inspection?.workspaceId === wsId} onOpenChange={setInspectionOpen} onOpenChangeComplete={(open) => !open && setInspection(null)}>
-        <DialogContent className="flex h-[85%] flex-col overflow-hidden sm:max-w-6xl">
-          {inspection?.workspaceId === wsId && <StatusIssueInspection key={`${wsId}:${inspection.status.key}`} status={inspection.status} onClose={() => setInspectionOpen(false)} />}
-        </DialogContent>
-      </Dialog>
-    </>
-  );
-
-  return embedded ? (
-    <section id="status-library" className="space-y-4">
-      <h3 className="text-title-sm font-semibold">{embedded.title}</h3>
-      {body}
-    </section>
-  ) : (
-    <SettingsTab
-      title={t(($) => $.page.tabs.issue_statuses)}
-      description={isAdmin ? t(($) => $.issue_statuses.reorder_hint) : undefined}
-      scope="workspace"
-      actions={archivedToggle}
-    >
-      {body}
+      <ArchiveStatusDialog status={pendingArchive} onClose={() => setPendingArchive(null)} />
     </SettingsTab>
   );
 }
 
 function CategorySection({
   category,
-  entries,
-  showAutoStartHeader,
+  builtIn,
+  custom,
   canManage,
-  workflowUsage,
-  mergeTarget,
-  mergeSettingsHref,
   onCreate,
   onEdit,
   onArchive,
-  onViewIssues,
 }: {
   category: IssueStatusCategory;
-  entries: IssueStatusEntry[];
-  showAutoStartHeader: boolean;
+  builtIn: IssueStatusEntry | undefined;
+  custom: IssueStatusEntry[];
   canManage: boolean;
-  /** Badge the built-in Done row: PR auto-complete writes that status. */
-  workflowUsage?: (statusKey: string) => number;
-  mergeTarget: string;
-  mergeSettingsHref: string;
   onCreate: () => void;
   onEdit: (status: IssueStatusEntry) => void;
   onArchive: (status: IssueStatusEntry) => void;
-  onViewIssues: (status: IssueStatusEntry) => void;
 }) {
   const { t } = useT("settings");
   const wsId = useWorkspaceId();
   const labelOf = useStatusLabel(wsId);
   const reorder = useReorderIssueStatuses();
-  const saving = useRef(false);
 
   // Local order so the drag reads as instant even before the optimistic cache
   // write settles; resynced whenever the server list changes.
-  const [order, setOrder] = useState(entries);
-  useEffect(() => setOrder(entries), [entries]);
+  const [order, setOrder] = useState(custom);
+  useEffect(() => setOrder(custom), [custom]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const move = (from: number, to: number) => {
-    if (!canManage || saving.current || from < 0 || to < 0 || from === to ||
-      !order[from] || !order[to] || order[from].archived_at || order[to].archived_at) return;
+  const handleDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const from = order.findIndex((s) => s.id === active.id);
+    const to = order.findIndex((s) => s.id === over.id);
+    if (from < 0 || to < 0) return;
     const next = arrayMove(order, from, to);
-    saving.current = true;
     setOrder(next);
     // ACTIVE rows only. With "show archived" on, `order` also holds archived
     // rows; sending those made the server reject the request, and before the
@@ -364,46 +261,29 @@ function CategorySection({
       { category, ordered: next.filter((entry) => !entry.archived_at) },
       {
         onError: (error) => {
-          setOrder(entries);
+          setOrder(custom);
           toast.error(
             error instanceof Error ? error.message : t(($) => $.issue_statuses.reorder_failed),
           );
         },
-        onSettled: () => { saving.current = false; },
       },
     );
   };
-  const handleDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over) return;
-    move(order.findIndex((s) => s.id === active.id), order.findIndex((s) => s.id === over.id));
-  };
 
-  // Only rows that can actually move are draggable. A single active status has
+  // Only rows that can actually move are draggable. A single custom status has
   // nothing to swap with, and archived rows are frozen.
   const sortableIds = order.filter((s) => !s.archived_at).map((s) => s.id);
   const canReorder = canManage && sortableIds.length > 1;
 
   return (
-    <section
-      aria-labelledby={`issue-status-category-${category}`}
-      aria-busy={reorder.isPending}
-      className="border-b border-surface-border last:border-b-0"
-    >
+    <section className="border-b border-surface-border last:border-b-0">
       {/* Label plus the one action the header owns. The category glyph is the
           same glyph the built-in row renders directly below it, so it said
           nothing the eye had not already read. */}
-      <div className="flex items-center gap-2 bg-muted/20 px-4 py-1.5">
-        <h3
-          id={`issue-status-category-${category}`}
-          className="text-caption font-medium text-muted-foreground"
-        >
-          {t(($) => $.issue_statuses.category_labels[category])}
-        </h3>
-        {showAutoStartHeader && (
-          <span className="ml-auto text-micro font-medium text-muted-foreground">
-            {t(($) => $.issue_statuses.auto_start_column)}
-          </span>
-        )}
+      <div className="flex items-center justify-between gap-2 bg-muted/20 px-4 py-1.5">
+        <span className="text-caption font-medium text-muted-foreground">
+          {labelOf(category)}
+        </span>
         {canManage && (
           <Tooltip>
             <TooltipTrigger
@@ -411,8 +291,7 @@ function CategorySection({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  className={`shrink-0 [@media(pointer:coarse)]:size-11 ${showAutoStartHeader ? "" : "ml-auto"}`}
-                  aria-label={`${t(($) => $.issue_statuses.add)}: ${t(($) => $.issue_statuses.category_labels[category])}`}
+                  aria-label={t(($) => $.issue_statuses.add)}
                   onClick={onCreate}
                 >
                   <Plus className="size-4" />
@@ -425,41 +304,25 @@ function CategorySection({
       </div>
 
       <div className="divide-y divide-surface-border">
+        {builtIn && (
+          <BuiltInRow
+            entry={builtIn}
+            label={labelOf(builtIn.key)}
+            behavior={t(($) => $.issue_statuses.categories[category])}
+          />
+        )}
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-            {order.map((entry, index) => {
-              const activeIndex = sortableIds.indexOf(entry.id);
-              const canMove = canReorder && !reorder.isPending && activeIndex >= 0;
-              return (
-                <StatusRow
-                  key={entry.id}
-                  entry={entry}
-                  mergeBadgeHref={entry.key === mergeTarget && !entry.archived_at ? mergeSettingsHref : null}
-                  label={entry.is_system ? labelOf(entry.key) : entry.name}
-                  description={!entry.is_system
-                    ? entry.description
-                    : workflowUsage && !BEHAVIOR_STATUSES.has(entry.key)
-                      ? ""
-                      : entry.key === "backlog" && !isIssueStatusEntryParked(entry.key, entry)
-                        ? t(($) => $.issue_statuses.built_in_descriptions.backlog_auto_start)
-                        : t(($) => $.issue_statuses.built_in_descriptions[entry.key as BuiltInIssueStatus])}
-                  canManage={canManage}
-                  workflowUsage={entry.is_system ? undefined : workflowUsage?.(entry.key)}
-                  showKey={Boolean(workflowUsage)}
-                  canReorder={canReorder && !entry.archived_at}
-                  isReordering={reorder.isPending}
-                  onEdit={() => onEdit(entry)}
-                  onArchive={() => onArchive(entry)}
-                  onViewIssues={() => onViewIssues(entry)}
-                  onMoveUp={canMove && activeIndex > 0
-                    ? () => move(index, order.findIndex((s) => s.id === sortableIds[activeIndex - 1]))
-                    : undefined}
-                  onMoveDown={canMove && activeIndex < sortableIds.length - 1
-                    ? () => move(index, order.findIndex((s) => s.id === sortableIds[activeIndex + 1]))
-                    : undefined}
-                />
-              );
-            })}
+            {order.map((entry) => (
+              <CustomStatusRow
+                key={entry.id}
+                entry={entry}
+                canManage={canManage}
+                canReorder={canReorder && !entry.archived_at}
+                onEdit={() => onEdit(entry)}
+                onArchive={() => onArchive(entry)}
+              />
+            ))}
           </SortableContext>
         </DndContext>
       </div>
@@ -467,105 +330,77 @@ function CategorySection({
   );
 }
 
-function StatusRow({
+function BuiltInRow({
   entry,
-  mergeBadgeHref,
   label,
-  description,
-  canManage,
-  workflowUsage,
-  showKey,
-  canReorder,
-  isReordering,
-  onEdit,
-  onArchive,
-  onViewIssues,
-  onMoveUp,
-  onMoveDown,
+  behavior,
 }: {
   entry: IssueStatusEntry;
-  /** Where the "set when PRs merge" badge links, or null for no badge. */
-  mergeBadgeHref: string | null;
   label: string;
-  description: string;
+  behavior: string;
+}) {
+  return (
+    <div className="flex min-h-12 items-center gap-3 px-4 py-2">
+      <StatusIcon status={entry.key} category={entry.category} className="size-4" />
+      <div className="min-w-0">
+        <p className="truncate text-body font-medium">{label}</p>
+        {/* The catalog's own description is seeded in English by the server;
+            the category sentence is the translated form of the same fact, so
+            it is the one that ships. No lock icon rides along — a built-in is
+            the row with no actions menu, and seven padlocks said that seven
+            times. */}
+        <p className="truncate text-caption text-muted-foreground">{behavior}</p>
+      </div>
+    </div>
+  );
+}
+
+function CustomStatusRow({
+  entry,
+  canManage,
+  canReorder,
+  onEdit,
+  onArchive,
+}: {
+  entry: IssueStatusEntry;
   canManage: boolean;
-  /** How many workflows list a custom status; undefined for built-ins and outside Workflows. */
-  workflowUsage?: number;
-  showKey: boolean;
   canReorder: boolean;
-  isReordering: boolean;
   onEdit: () => void;
   onArchive: () => void;
-  onViewIssues: () => void;
-  onMoveUp?: () => void;
-  onMoveDown?: () => void;
 }) {
   const { t } = useT("settings");
-  const updateStatus = useUpdateIssueStatus();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: entry.id,
-    disabled: !canReorder || isReordering,
+    disabled: !canReorder,
   });
 
   const archived = Boolean(entry.archived_at);
-  const category = normalizeIssueStatusCategory(entry.category) ?? "unstarted";
-  const isTerminal = category === "done" || category === "closed";
-  const parked = isIssueStatusEntryParked(entry.key, entry);
-  const autoStartEnabled = !isTerminal && !parked;
-  const configurable = canConfigureStatusParking(entry);
-  const canToggleAutoStart = configurable && canManage && !archived;
-
-  const autoStartTooltip = isTerminal
-    ? t(($) => $.issue_statuses.auto_start_locked_terminal)
-    : !configurable
-      ? entry.key === "todo"
-        ? t(($) => $.issue_statuses.auto_start_locked_todo)
-        : t(($) => $.issue_statuses.auto_start_locked_builtin)
-      : autoStartEnabled
-        ? t(($) => $.issue_statuses.auto_start_on_hint)
-        : t(($) => $.issue_statuses.auto_start_off_hint);
-
-  const handleToggleAutoStart = (checked: boolean) => {
-    if (!canToggleAutoStart || updateStatus.isPending) return;
-    updateStatus.mutate(
-      { id: entry.id, parks_agent: !checked },
-      {
-        onError: (error) => {
-          toast.error(
-            error instanceof Error && error.message
-              ? error.message
-              : t(($) => $.issue_statuses.auto_start_update_failed),
-          );
-        },
-      },
-    );
-  };
 
   return (
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`group/row relative flex min-h-12 items-center gap-2 bg-card py-2 pl-2 pr-4 motion-reduce:transition-none! ${isDragging ? "z-10 shadow-surface" : ""} ${archived ? "opacity-60" : ""}`}
+      className={`group/row relative flex min-h-12 items-center gap-3 bg-card px-4 py-2 ${isDragging ? "z-10 shadow-[var(--surface-shadow)]" : ""} ${archived ? "opacity-60" : ""}`}
     >
-      {canReorder ? (
-        <TooltipHint label={t(($) => $.issue_statuses.actions.reorder, { name: label })}>
-          <button
-            type="button"
-            disabled={isReordering}
-            aria-label={t(($) => $.issue_statuses.actions.reorder, { name: label })}
-            className="flex size-6 shrink-0 touch-none items-center justify-center rounded-md cursor-grab text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring active:cursor-grabbing [@media(pointer:coarse)]:size-11"
-            {...attributes}
-            {...listeners}
-          >
-            <GripVertical className="size-4" />
-          </button>
-        </TooltipHint>
-      ) : <span className="size-6 shrink-0 [@media(pointer:coarse)]:size-11" />}
+      {/* The handle rides inside the row's own left padding instead of taking a
+          column of its own. A reserved gutter indents every status away from
+          the card edge — including the built-in rows, which can never be
+          dragged — and that indent is what the list reads as. (MUL-6422) */}
+      {canReorder && (
+        <button
+          type="button"
+          aria-label={t(($) => $.issue_statuses.actions.reorder, { name: entry.name })}
+          className="absolute left-0 top-1/2 flex w-4 -translate-y-1/2 cursor-grab justify-center text-faint-foreground opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical className="size-4" />
+        </button>
+      )}
       <StatusIcon
         status={entry.key}
-        category={normalizeIssueStatusCategory(entry.category) ?? "unstarted"}
+        category={entry.category}
         color={issueStatusColor(entry)}
-        icon={entry.icon}
         className="size-4"
       />
       {/* Name over description, the way the row is read. The old layout pinned
@@ -573,24 +408,7 @@ function StatusRow({
           every status nobody had described. */}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-body font-medium">{label}</span>
-          {showKey && entry.is_system && (
-            <span className="shrink-0 rounded-xs bg-muted px-1.5 py-0.5 text-micro text-muted-foreground">
-              {t(($) => $.issue_statuses.builtin_badge)}
-            </span>
-          )}
-          {showKey && (
-            <span className="shrink-0 font-mono text-caption text-muted-foreground">{entry.key}</span>
-          )}
-          {mergeBadgeHref && (
-            <AppLink
-              href={mergeBadgeHref}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-info/10 px-1.5 py-0.5 text-micro font-medium text-info transition-colors hover:bg-info/15 focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <Zap className="size-3" aria-hidden="true" />
-              {t(($) => $.issue_statuses.pr_auto_complete_badge)}
-            </AppLink>
-          )}
+          <span className="truncate text-body font-medium">{entry.name}</span>
           {archived && (
             <Tooltip>
               <TooltipTrigger
@@ -604,80 +422,32 @@ function StatusRow({
             </Tooltip>
           )}
         </div>
-        {description && (
-          <p className="truncate text-caption text-muted-foreground">{description}</p>
+        {entry.description && (
+          <p className="truncate text-caption text-muted-foreground">{entry.description}</p>
         )}
       </div>
-      {workflowUsage !== undefined && !archived && (
-        <span className="shrink-0 text-caption text-muted-foreground">
-          {workflowUsage > 0
-            ? t(($) => $.issue_statuses.workflow_usage, { count: workflowUsage })
-            : t(($) => $.issue_statuses.workflow_usage_none)}
-        </span>
-      )}
-      {!archived && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <div className="flex shrink-0 items-center gap-1.5">
-                {!configurable && (
-                  <Lock className="size-3 text-faint-foreground" aria-hidden="true" />
-                )}
-                <Switch
-                  size="sm"
-                  checked={autoStartEnabled}
-                  disabled={!canToggleAutoStart || updateStatus.isPending}
-                  onCheckedChange={handleToggleAutoStart}
-                  aria-label={t(($) => $.issue_statuses.auto_start_toggle_aria, { name: label })}
-                />
-              </div>
-            }
-          />
-          <TooltipContent className="max-w-64">{autoStartTooltip}</TooltipContent>
-        </Tooltip>
-      )}
-      {archived && <StatusIssuesButton variant="outline" onClick={onViewIssues} />}
       {canManage && !archived && (
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <IconButton
+              <Button
                 variant="ghost"
                 size="icon-sm"
-                label={t(($) => $.issue_statuses.actions.open, { name: label })}
-                className="shrink-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 data-popup-open:opacity-100 [@media(hover:hover)]:opacity-0 [@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:opacity-100"
+                aria-label={t(($) => $.issue_statuses.actions.open, { name: entry.name })}
               >
                 <MoreHorizontal className="size-4" />
-              </IconButton>
+              </Button>
             }
           />
           <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={!onMoveUp} onClick={onMoveUp}>
-              <ArrowUp className="size-4" />
-              {t(($) => $.issue_statuses.actions.move_up)}
-            </DropdownMenuItem>
-            <DropdownMenuItem disabled={!onMoveDown} onClick={onMoveDown}>
-              <ArrowDown className="size-4" />
-              {t(($) => $.issue_statuses.actions.move_down)}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            {/* Built-ins drive system behavior, so their definition is locked.
-                Say so where the actions are instead of offering them and
-                refusing afterwards. */}
-            <DropdownMenuItem disabled={entry.is_system} onClick={onEdit}>
+            <DropdownMenuItem onClick={onEdit}>
               <Pencil className="size-4" />
               {t(($) => $.issue_statuses.actions.edit)}
             </DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" disabled={entry.is_system} onClick={onArchive}>
+            <DropdownMenuItem variant="destructive" onClick={onArchive}>
               <Archive className="size-4" />
               {t(($) => $.issue_statuses.actions.archive)}
             </DropdownMenuItem>
-            {entry.is_system && (
-              <p className="flex max-w-64 gap-1.5 px-2 pb-1 pt-1.5 text-caption leading-4 text-muted-foreground">
-                <Lock className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-                {t(($) => $.issue_statuses.built_in_locked)}
-              </p>
-            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}
@@ -697,39 +467,39 @@ function StatusEditorDialog({
   status?: IssueStatusEntry | null;
 }) {
   const { t } = useT("settings");
+  const wsId = useWorkspaceId();
+  const labelOf = useStatusLabel(wsId);
   const create = useCreateIssueStatus();
   const update = useUpdateIssueStatus();
   const [draft, setDraft] = useState<StatusDraft>(EMPTY_DRAFT);
-  const [iconChanged, setIconChanged] = useState(false);
 
   const categoryItems = ALL_STATUSES.map((c) => ({
     value: c,
-    label: t(($) => $.issue_statuses.category_labels[c]),
+    label: (
+      <span className="flex items-center gap-2">
+        <StatusIcon status={c} category={c} className="size-3.5" />
+        {labelOf(c)}
+      </span>
+    ),
   }));
 
   useEffect(() => {
     if (!open) return;
-    setIconChanged(false);
     setDraft(
       status
         ? {
             name: status.name,
             description: status.description ?? "",
-            category: normalizeIssueStatusCategory(status.category) ?? "unstarted",
+            category: status.category,
             color: status.color,
-            icon: ISSUE_STATUS_ICONS.includes(status.icon as IssueStatusIcon)
-              ? status.icon as IssueStatusIcon : "",
-            parksAgent: isIssueStatusEntryParked(status.key, status),
           }
-        : { ...EMPTY_DRAFT, category: category ?? "unstarted" },
+        : { ...EMPTY_DRAFT, category: category ?? "todo" },
     );
   }, [status, category, open]);
 
-  const isTerminalDraft = draft.category === "done" || draft.category === "closed";
-
   const submit = () => {
     const name = draft.name.trim();
-    if (!name || create.isPending || update.isPending) return;
+    if (!name) return;
     const onError = (error: unknown) =>
       toast.error(
         error instanceof Error ? error.message : t(($) => $.issue_statuses.editor.save_failed),
@@ -742,9 +512,6 @@ function StatusEditorDialog({
           name,
           description: draft.description.trim(),
           color: draft.color,
-          ...(!isTerminalDraft ? { parks_agent: draft.parksAgent } : {}),
-          // Preserve an unknown future icon when only other fields are edited.
-          ...(iconChanged ? { icon: draft.icon } : {}),
         },
         { onSuccess: () => onOpenChange(false), onError },
       );
@@ -756,8 +523,6 @@ function StatusEditorDialog({
         description: draft.description.trim(),
         category: draft.category,
         color: draft.color,
-        icon: draft.icon,
-        parks_agent: isTerminalDraft ? false : draft.parksAgent,
       },
       {
         onSuccess: (created) => {
@@ -765,7 +530,7 @@ function StatusEditorDialog({
           // The key is derived server-side and is the only handle the API and
           // the CLI accept, so creation has to say what it minted. A name with
           // no ASCII to slug gets one that cannot be guessed back from the name
-          // — "客户确认" becomes `started_2` (MUL-6749) — so staying silent
+          // — "客户确认" becomes `in_review_2` (MUL-6749) — so staying silent
           // would leave the admin no way to learn it short of reopening the
           // row. The dialog is already closing; a toast is the one surface
           // still visible.
@@ -781,272 +546,170 @@ function StatusEditorDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            submit();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {status
-                ? t(($) => $.issue_statuses.editor.edit_title)
-                : t(($) => $.issue_statuses.editor.create_title)}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-5 py-2">
-            <div className="space-y-2">
-              <FieldLabel htmlFor="status-name">
-                {t(($) => $.issue_statuses.editor.name)}
-              </FieldLabel>
-              <Input
-                id="status-name"
-                type="text"
-                autoComplete="off"
-                data-1p-ignore
-                autoFocus
-                maxLength={64}
-                value={draft.name}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, name: event.target.value }))
-                }
-                placeholder={t(($) => $.issue_statuses.editor.name_placeholder)}
-              />
-              {/* The key is the string the API and the CLI take, and renaming a
-                  status does not move it — so it has to be readable somewhere.
-                  Here, not as a chip on every row: the list is for scanning
-                  names, and a slug beside each one is what turned it into a
-                  table of internals. (MUL-6422) */}
-              {status && (
-                <p className="text-caption text-muted-foreground">
-                  {t(($) => $.issue_statuses.editor.key_hint, { key: status.key })}
-                </p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <FieldLabel htmlFor="status-category">{t(($) => $.issue_statuses.editor.category)}</FieldLabel>
-              {/* Immutable after creation: changing it would alter the
-                  lifecycle of every issue already on this status. */}
-              <Select
-                items={categoryItems}
-                value={draft.category}
-                onValueChange={(value) =>
-                  value &&
-                  setDraft((current) => ({ ...current, category: value as IssueStatusCategory }))
-                }
-                disabled={Boolean(status)}
-              >
-                <SelectTrigger id="status-category">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {categoryItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+        <DialogHeader>
+          <DialogTitle>
+            {status
+              ? t(($) => $.issue_statuses.editor.edit_title)
+              : t(($) => $.issue_statuses.editor.create_title)}
+          </DialogTitle>
+          <DialogDescription>
+            {t(($) => $.issue_statuses.editor.behavior_hint, {
+              category: labelOf(draft.category),
+            })}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-5 py-2">
+          <div className="space-y-2">
+            <FieldLabel htmlFor="status-name">
+              {t(($) => $.issue_statuses.editor.name)}
+            </FieldLabel>
+            <Input
+              id="status-name"
+              autoFocus
+              maxLength={64}
+              value={draft.name}
+              onChange={(event) =>
+                setDraft((current) => ({ ...current, name: event.target.value }))
+              }
+              placeholder={t(($) => $.issue_statuses.editor.name_placeholder)}
+            />
+            {/* The key is the string the API and the CLI take, and renaming a
+                status does not move it — so it has to be readable somewhere.
+                Here, not as a chip on every row: the list is for scanning
+                names, and a slug beside each one is what turned it into a
+                table of internals. (MUL-6422) */}
+            {status && (
               <p className="text-caption text-muted-foreground">
-                {status
-                  ? t(($) => $.issue_statuses.editor.category_locked)
-                  : t(($) => $.issue_statuses.categories[draft.category])}
+                {t(($) => $.issue_statuses.editor.key_hint, { key: status.key })}
               </p>
-            </div>
-            {!isTerminalDraft && (
-              <div className="flex items-start justify-between gap-4 rounded-md border border-surface-border p-3">
-                <div className="space-y-0.5">
-                  <FieldLabel htmlFor="status-auto-start">
-                    {t(($) => $.issue_statuses.auto_start_label)}
-                  </FieldLabel>
-                  <p className="text-caption text-muted-foreground">
-                    {draft.parksAgent
-                      ? t(($) => $.issue_statuses.auto_start_off_hint)
-                      : t(($) => $.issue_statuses.auto_start_on_hint)}
-                  </p>
-                </div>
-                <Switch
-                  id="status-auto-start"
-                  checked={!draft.parksAgent}
-                  onCheckedChange={(checked) =>
-                    setDraft((current) => ({ ...current, parksAgent: !checked }))
-                  }
-                />
-              </div>
             )}
-            <div className="space-y-2">
-              <FieldLabel htmlFor="status-description">
-                {t(($) => $.issue_statuses.editor.description)}
-              </FieldLabel>
-              <Textarea
-                id="status-description"
-                rows={3}
-                maxLength={256}
-                value={draft.description}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, description: event.target.value }))
-                }
-                onKeyDown={(event) => {
-                  if (isImeComposing(event)) return;
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    event.currentTarget.form?.requestSubmit();
-                  }
-                }}
-                placeholder={t(($) => $.issue_statuses.editor.description_placeholder)}
-              />
-            </div>
-            <div className="space-y-2">
-              <FieldLabel>{t(($) => $.issue_statuses.editor.color)}</FieldLabel>
-              <ColorPicker
-                value={draft.color}
-                onChange={(color) => setDraft((current) => ({ ...current, color }))}
-                trigger={
-                  <button
-                    type="button"
-                    aria-label={t(($) => $.issue_statuses.editor.color)}
-                    className="flex h-9 items-center gap-2 rounded-md border border-surface-border px-2.5 transition-colors hover:bg-surface-hover"
-                  >
-                    <StatusIcon
-                      status={status?.key ?? ""}
-                      category={draft.category}
-                      color={draft.color}
-                      icon={draft.icon}
-                      className="size-5"
-                    />
-                    <span className="font-mono text-caption uppercase text-muted-foreground">
-                      {draft.color}
-                    </span>
-                  </button>
-                }
-              />
-            </div>
-            <fieldset className="space-y-2">
-              <legend className="text-caption font-medium">
-                {t(($) => $.issue_statuses.editor.icon)}
-              </legend>
-              <div className="flex flex-wrap gap-2">
-                {(["", ...ISSUE_STATUS_ICONS] as const).map((icon) => (
-                  <TooltipHint key={icon} label={icon ? t(($) => $.issue_statuses.editor.icon_shapes[icon]) : undefined}>
-                    <Button
-                      type="button"
-                      variant={draft.icon === icon ? "secondary" : "outline"}
-                      size={icon ? "icon" : "default"}
-                      className={`${icon ? "size-11" : "h-11"} aria-pressed:ring-2 aria-pressed:ring-ring`}
-                      aria-label={t(($) => $.issue_statuses.editor.icon_shapes[icon || "default"])}
-                      aria-pressed={draft.icon === icon}
-                      onClick={() => {
-                        setIconChanged(true);
-                        setDraft((current) => ({ ...current, icon }));
-                      }}
-                    >
-                      {icon
-                        ? <StatusIcon status="" category={draft.category} color={draft.color} icon={icon} className="size-5" />
-                        : t(($) => $.issue_statuses.editor.icon_shapes.default)}
-                    </Button>
-                  </TooltipHint>
-                ))}
-              </div>
-            </fieldset>
           </div>
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              {t(($) => $.issue_statuses.editor.cancel)}
-            </Button>
-            <Button
-              type="submit"
-              disabled={!draft.name.trim() || create.isPending || update.isPending}
+          <div className="space-y-2">
+            <FieldLabel>{t(($) => $.issue_statuses.editor.category)}</FieldLabel>
+            {/* Immutable after creation: changing it would silently rewrite the
+                platform behavior of every issue already on this status. */}
+            <Select
+              items={categoryItems}
+              value={draft.category}
+              onValueChange={(value) =>
+                value &&
+                setDraft((current) => ({ ...current, category: value as IssueStatusCategory }))
+              }
+              disabled={Boolean(status)}
             >
-              {create.isPending || update.isPending
-                ? t(($) => $.issue_statuses.editor.saving)
-                : t(($) => $.issue_statuses.editor.save)}
-            </Button>
-          </DialogFooter>
-        </form>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {categoryItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-caption text-muted-foreground">
+              {status
+                ? t(($) => $.issue_statuses.editor.category_locked)
+                : t(($) => $.issue_statuses.categories[draft.category])}
+            </p>
+          </div>
+          <div className="space-y-2">
+            <FieldLabel htmlFor="status-description">
+              {t(($) => $.issue_statuses.editor.description)}
+            </FieldLabel>
+            <Textarea
+              id="status-description"
+              rows={3}
+              maxLength={256}
+              value={draft.description}
+              onChange={(event) =>
+                setDraft((current) => ({ ...current, description: event.target.value }))
+              }
+              placeholder={t(($) => $.issue_statuses.editor.description_placeholder)}
+            />
+          </div>
+          <div className="space-y-2">
+            <FieldLabel>{t(($) => $.issue_statuses.editor.color)}</FieldLabel>
+            <ColorPicker
+              value={draft.color}
+              onChange={(color) => setDraft((current) => ({ ...current, color }))}
+              trigger={
+                <button
+                  type="button"
+                  aria-label={t(($) => $.issue_statuses.editor.color)}
+                  className="flex h-9 items-center gap-2.5 rounded-md border border-surface-border px-2.5 transition-colors hover:bg-surface-hover"
+                >
+                  <span className="size-5 rounded-full" style={{ backgroundColor: draft.color }} />
+                  <span className="font-mono text-caption uppercase text-muted-foreground">
+                    {draft.color}
+                  </span>
+                </button>
+              }
+            />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            {t(($) => $.issue_statuses.editor.cancel)}
+          </Button>
+          <Button
+            onClick={submit}
+            disabled={!draft.name.trim() || create.isPending || update.isPending}
+          >
+            {create.isPending || update.isPending
+              ? t(($) => $.issue_statuses.editor.saving)
+              : t(($) => $.issue_statuses.editor.save)}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-function StatusIssueInspection({ status, onClose }: { status: IssueStatusEntry; onClose: () => void }) {
-  const { t } = useT("settings");
-  const [store] = useState(() => createIssueStatusListStore(status.key));
-  const baseline = useMemo(() => baselineFromQuery({ statusFilters: [status.key] }), [status.key]);
-  return <>
-    <DialogHeader>
-      <DialogTitle>{status.name}</DialogTitle>
-      <Button variant="ghost" className="self-start" onClick={onClose}>
-        <ArrowLeft />{t(($) => $.issue_statuses.title)}
-      </Button>
-    </DialogHeader>
-    <IssueSurfaceWithStore store={store} baseline={baseline} scope={{ type: "workspace", actorKind: "all" }} modes={["list"]} renderHeader={() => null} batchToolbar="always" />
-  </>;
-}
-
-function StatusIssuesButton({ onClick, variant = "default", disabled = false }: { onClick: () => void; variant?: "default" | "outline"; disabled?: boolean }) {
-  const { t } = useT("settings");
-  return <Button variant={variant} disabled={disabled} onClick={onClick}>{t(($) => $.issue_statuses.archive_dialog.view_issues)}</Button>;
-}
-
 function ArchiveStatusDialog({
   status,
-  open,
   onClose,
-  onViewIssues,
 }: {
   status: IssueStatusEntry | null;
-  open: boolean;
   onClose: () => void;
-  onViewIssues: (status: IssueStatusEntry) => void;
 }) {
   const { t } = useT("settings");
   const archive = useArchiveIssueStatus();
-  const [issueCount, setIssueCount] = useState<number | null>(null);
-  useEffect(() => {
-    if (open) setIssueCount(null);
-  }, [open, status?.id]);
   return (
-    <AlertDialog open={open} onOpenChange={(nextOpen) => !nextOpen && !archive.isPending && onClose()}>
+    <AlertDialog open={Boolean(status)} onOpenChange={(open) => !open && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{issueCount !== null
-            ? t(($) => $.issue_statuses.archive_dialog.in_use_title)
-            : t(($) => $.issue_statuses.archive_dialog.title)}</AlertDialogTitle>
+          <AlertDialogTitle>{t(($) => $.issue_statuses.archive_dialog.title)}</AlertDialogTitle>
+          {/* Archiving retires a status from FUTURE assignment. Issues already
+              on it keep it and keep behaving as their category prescribes —
+              say so, or this reads like a delete. */}
           <AlertDialogDescription>
-            {issueCount !== null ? t(($) => $.issue_statuses.archive_dialog.in_use, { count: issueCount }) : t(($) => $.issue_statuses.archive_dialog.description, {
+            {t(($) => $.issue_statuses.archive_dialog.description, {
               name: status?.name ?? "",
             })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={archive.isPending}>
+          <AlertDialogCancel>
             {t(($) => $.issue_statuses.archive_dialog.cancel)}
           </AlertDialogCancel>
           <AlertDialogAction
-            variant={issueCount !== null ? "outline" : "default"}
-            disabled={archive.isPending}
             onClick={() => {
               if (!status) return;
               archive.mutate(status.id, {
                 onSuccess: onClose,
-                onError: (error) => {
-                  const count = issueStatusArchiveConflictCount(error);
-                  if (count !== null) {
-                    setIssueCount(count);
-                    return;
-                  }
+                onError: (error) =>
                   toast.error(
                     error instanceof Error
                       ? error.message
                       : t(($) => $.issue_statuses.archive_dialog.failed),
-                  );
-                },
+                  ),
               });
             }}
           >
-            {archive.isPending ? t(($) => $.issue_statuses.archive_dialog.archiving) : issueCount !== null ? t(($) => $.issue_statuses.archive_dialog.retry) : t(($) => $.issue_statuses.archive_dialog.confirm)}
+            {t(($) => $.issue_statuses.archive_dialog.confirm)}
           </AlertDialogAction>
-          {issueCount !== null && status && <StatusIssuesButton disabled={archive.isPending} onClick={() => onViewIssues(status)} />}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

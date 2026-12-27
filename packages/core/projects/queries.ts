@@ -1,137 +1,205 @@
-import { infiniteQueryOptions, queryOptions, type QueryClient } from "@tanstack/react-query";
-import { api } from "../api";
-import { useRecentContextStore } from "../chat/recent-context-store";
-import type { ListProjectsResponse } from "../types";
-import { isProjectRefused } from "./retry";
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { api, PreviewTooLargeError } from "../api";
+import type { IssueProgressTarget, PinConversation } from "../api/schemas";
+import type { CoordinationWindow } from "./coordination";
 
 export const projectKeys = {
   all: (wsId: string) => ["projects", wsId] as const,
-  replies: (wsId: string) => [...projectKeys.all(wsId), "replies"] as const,
   list: (wsId: string) => [...projectKeys.all(wsId), "list"] as const,
   detail: (wsId: string, id: string) =>
     [...projectKeys.all(wsId), "detail", id] as const,
-  checkin: (wsId: string, id: string, sessionId: string) =>
-    [...projectKeys.detail(wsId, id), "checkin", sessionId] as const,
-  members: (wsId: string, id: string) => [...projectKeys.detail(wsId, id), "members"] as const,
-  subscription: (wsId: string, id: string) =>
-    [...projectKeys.detail(wsId, id), "subscription"] as const,
-  // Under `all`, so the project events that already refresh the list refresh
-  // the owner's overview too.
-  privateOverview: (wsId: string) => [...projectKeys.all(wsId), "private-overview"] as const,
-  // Under detail so the issue mutations that invalidate projectKeys.all also
-  // refresh the activity feed.
-  activity: (wsId: string, id: string) => [...projectKeys.detail(wsId, id), "activity"] as const,
+  files: (wsId: string, id: string, path: string) => [...projectKeys.all(wsId), "files", id, path] as const,
+  reports: (wsId: string, id: string) => [...projectKeys.all(wsId), "reports", id] as const,
+  issueProgress: (wsId: string, projectId: string) =>
+    [...projectKeys.all(wsId), "issue-progress", projectId] as const,
+  tree: (wsId: string, id: string) => [...projectKeys.all(wsId), "tree", id] as const,
+  swimlanes: (wsId: string, id: string) => [...projectKeys.all(wsId), "swimlanes", id] as const,
+  messages: (wsId: string, id: string, nodeId: string | null) =>
+    [...projectKeys.all(wsId), "messages", id, nodeId] as const,
+  coordination: (wsId: string, id: string) => [...projectKeys.all(wsId), "coordination", id] as const,
+  consensus: (wsId: string, id: string) => [...projectKeys.all(wsId), "consensus", id] as const,
+  // Under `all` so any project:* realtime event (including
+  // project:manager_memory_updated) refreshes the memory views.
+  managerMemory: (wsId: string, id: string, revision?: number) =>
+    [...projectKeys.all(wsId), "manager-memory", id, revision ?? "latest"] as const,
+  managerRevisions: (wsId: string, id: string) =>
+    [...projectKeys.all(wsId), "manager-revisions", id] as const,
 };
 
-// The cached list includes archived projects: it doubles as the id → project
-// lookup for every issue row, breadcrumb and filter chip, and an issue in an
-// archived project still needs its project's name. Surfaces that offer a
-// project as a choice filter archived ones out (see isProjectArchived).
+/**
+ * Make the cached proposition tree end on a read that starts now. A read
+ * already in flight may predate a Front change this client only learns of
+ * now (an event, or the scope being confirmed after Front changes it was not
+ * subscribed to), so it must not settle as the authoritative snapshot.
+ * Invalidation cancels and restarts a refetch of cached data, but joins a
+ * first load with nothing cached; that one is cancelled and fetched again.
+ */
+export function restartProjectTreeRead(qc: QueryClient, wsId: string, projectId: string): Promise<void> {
+  const queryKey = projectKeys.tree(wsId, projectId);
+  const cached = qc.getQueryData(queryKey) !== undefined;
+  if (cached || qc.isFetching({ queryKey, exact: true }) === 0) {
+    return qc.invalidateQueries({ queryKey, exact: true, refetchType: "all" });
+  }
+  return qc
+    .cancelQueries({ queryKey, exact: true })
+    .then(() => qc.refetchQueries({ queryKey, exact: true }));
+}
+
 export function projectListOptions(wsId: string) {
   return queryOptions({
     queryKey: projectKeys.list(wsId),
-    queryFn: () => api.listProjects({ include_archived: true }),
+    queryFn: () => api.listProjects(),
     select: (data) => data.projects,
   });
-}
-
-// Drop everything read from a project that is gone for this viewer, so no
-// surface keeps showing it and a later failed refetch cannot bring it back.
-// The detail itself is left to the caller, which knows whether it is in use.
-function dropProjectReads(client: QueryClient, wsId: string, id: string) {
-  const detail = client.getQueryCache().find({ queryKey: projectKeys.detail(wsId, id), exact: true });
-  for (const query of client.getQueryCache().findAll({ queryKey: projectKeys.detail(wsId, id) })) {
-    if (query !== detail) query.reset();
-  }
-  client.setQueryData<ListProjectsResponse>(projectKeys.list(wsId), (old) =>
-    old?.projects.some((p) => p.id === id)
-      ? { ...old, projects: old.projects.filter((p) => p.id !== id), total: old.total - 1 }
-      : old,
-  );
-  useRecentContextStore.getState().forgetContext(wsId, { type: "project", id });
-  return detail;
-}
-
-/** The server announced that this viewer lost the project. */
-export function dropRevokedProject(client: QueryClient, wsId: string, id: string) {
-  const detail = dropProjectReads(client, wsId, id);
-  // A page or pin showing the project reads it again on the same event and
-  // closes on the refusal. Emptied here, it would show "not found", then
-  // loading, then "not found" again.
-  if (!detail?.isActive()) detail?.reset();
 }
 
 export function projectDetailOptions(wsId: string, id: string) {
   return queryOptions({
     queryKey: projectKeys.detail(wsId, id),
-    queryFn: async ({ client }) => {
-      try {
-        // Bind every attempt to the key's workspace rather than the ambient one.
-        return await api.getProject(id, wsId ? { workspaceId: wsId } : undefined);
-      } catch (error) {
-        // This read keeps running and reports the refusal, which pins and
-        // recent visits clean up on, so only its data goes.
-        if (isProjectRefused(error)) dropProjectReads(client, wsId, id)?.setState({ data: undefined, dataUpdatedAt: 0 });
-        throw error;
-      }
-    },
+    queryFn: () => api.getProject(id),
   });
 }
 
-// Keep polling scoped to the open panel. Verify a due time against the
-// server before calling it overdue, including after resuming a sleeping tab.
-export function projectCheckinOptions(wsId: string, id: string, sessionId: string) {
+/**
+ * Visibility depends on the viewer, so the key carries the member. States age
+ * without any event (a quiet hand-off becomes a stopped one), hence the timer.
+ */
+export function projectCoordinationOptions(wsId: string, id: string, memberId: string, window: CoordinationWindow) {
   return queryOptions({
-    queryKey: projectKeys.checkin(wsId, id, sessionId),
-    queryFn: () => api.getProjectCheckin(id),
-    enabled: !!sessionId,
+    queryKey: [...projectKeys.coordination(wsId, id), memberId, window] as const,
+    queryFn: ({ signal }) => api.getProjectCoordination(wsId, id, window, signal),
+    enabled: !!wsId && !!id && !!memberId,
+    staleTime: 15_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+}
+
+export function projectManagerMemoryOptions(wsId: string, id: string, revision?: number) {
+  return queryOptions({
+    queryKey: projectKeys.managerMemory(wsId, id, revision),
+    queryFn: () => api.getProjectManagerMemory(id, revision),
+  });
+}
+
+export function projectManagerRevisionsOptions(wsId: string, id: string) {
+  return queryOptions({
+    queryKey: projectKeys.managerRevisions(wsId, id),
+    queryFn: () => api.listProjectManagerMemoryRevisions(id, { limit: 100 }),
+  });
+}
+
+export function conversationFilePinsKey(wsId: string, conversation: PinConversation) {
+  return ["conversation-file-pins", wsId, conversation.kind, conversation.id] as const;
+}
+
+export function conversationFilePinsOptions(wsId: string, conversation: PinConversation, projectId?: string | null) {
+  return queryOptions({
+    // A conversation can move projects. Its attachment pins survive, but the
+    // server filters out paths from the previous project on the next read.
+    queryKey: [...conversationFilePinsKey(wsId, conversation), projectId || null] as const,
+    queryFn: () => api.listConversationFilePins(conversation),
+    enabled: !!wsId && !!conversation.id,
     staleTime: 0,
     retry: false,
-    networkMode: "always",
-    refetchOnMount: "always",
-    refetchInterval: ({ state }) => {
-      if (state.error) return false;
-      const run = state.data;
-      if (run?.status === "running") return 1500;
-      if (run?.overdue) return 15_000;
-      if (!run?.next_at) return false;
-      const boundary = Date.parse(run.quiet_boundary ?? "");
-      const due = Date.parse(run.next_at);
-      const ms = (Number.isFinite(boundary) ? Math.min(boundary, due) : due) - Date.now();
-      return Number.isFinite(ms) ? (ms > 0 ? ms + 100 : 15_000) : false;
+  });
+}
+
+export function projectFilesOptions(wsId: string, id: string, path: string) {
+  return queryOptions({
+    queryKey: projectKeys.files(wsId, id, path),
+    queryFn: () => api.listProjectFiles(id, path),
+  });
+}
+
+// The file can grow between listing and download. Bound retained data by
+// checking the actual response before caching a blob or decoding its text.
+async function readPreview(id: string, path: string, signal: AbortSignal, maxBytes: number, attachment?: { conversation: PinConversation; id: string }) {
+  const blob = attachment
+    ? await api.getConversationPinAttachment(attachment.conversation, attachment.id, signal)
+    : await api.getProjectFile(id, path, signal);
+  signal.throwIfAborted();
+  if (blob.size > maxBytes) throw new PreviewTooLargeError();
+  return blob;
+}
+
+export function projectFileMediaOptions(wsId: string, id: string, path: string, modified: string, attachment?: { conversation: PinConversation; id: string }) {
+  return queryOptions({
+    queryKey: [...projectKeys.files(wsId, id, path), "media", modified, attachment] as const,
+    queryFn: ({ signal }) => readPreview(id, path, signal, 25 * 1024 * 1024, attachment),
+    enabled: Boolean(path),
+    staleTime: 30_000,
+    gcTime: 0,
+  });
+}
+
+export function projectFileTextOptions(wsId: string, id: string, path: string, modified: string, attachment?: { conversation: PinConversation; id: string }) {
+  return queryOptions({
+    queryKey: [...projectKeys.files(wsId, id, path), "text", modified, attachment] as const,
+    queryFn: async ({ signal }) => {
+      const blob = await readPreview(id, path, signal, 1024 * 1024, attachment);
+      const bytes = await blob.arrayBuffer();
+      signal.throwIfAborted();
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     },
+    enabled: Boolean(path),
+    staleTime: 30_000,
+    gcTime: 0,
   });
 }
 
-// Newest first, a page at a time. Under detail, so issue changes refresh it
-// with the project detail counters.
-export function projectActivityOptions(wsId: string, id: string, pageSize = 30) {
-  return infiniteQueryOptions({
-    queryKey: [...projectKeys.activity(wsId, id), pageSize],
-    queryFn: ({ pageParam }) => api.listProjectActivity(id, { before: pageParam, limit: pageSize }),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last) => last.next_cursor ?? undefined,
-  });
-}
-
-export function projectMembersOptions(wsId: string, id: string) {
+export function projectReportsOptions(wsId: string, id: string) {
   return queryOptions({
-    queryKey: projectKeys.members(wsId, id),
-    queryFn: () => api.getProjectMembers(id),
+    queryKey: projectKeys.reports(wsId, id),
+    queryFn: () => api.projectReports(id),
+    refetchInterval: 30_000,
   });
 }
 
-export function privateProjectOverviewOptions(wsId: string) {
+export function projectReportOptions(wsId: string, id: string, kind: "status" | "final", version: number) {
   return queryOptions({
-    queryKey: projectKeys.privateOverview(wsId),
-    queryFn: () => api.listPrivateProjectsForOwner(),
-    select: (data) => data.projects,
+    queryKey: [...projectKeys.reports(wsId, id), kind, version] as const,
+    queryFn: () => api.getProjectReport(id, kind, version),
+    staleTime: Infinity,
+    enabled: version > 0,
   });
 }
 
-export function projectSubscriptionOptions(wsId: string, id: string) {
+export function projectTreeOptions(wsId: string, id: string) {
   return queryOptions({
-    queryKey: projectKeys.subscription(wsId, id),
-    queryFn: () => api.getProjectSubscription(id),
+    queryKey: projectKeys.tree(wsId, id),
+    queryFn: () => api.getProjectTree(id),
+  });
+}
+
+export function projectSwimlanesOptions(wsId: string, id: string) {
+  return queryOptions({
+    queryKey: projectKeys.swimlanes(wsId, id),
+    queryFn: ({ signal }) => api.getProjectSwimlanes(id, signal),
+    // Settling a task need not append another span. Also advance the 24-hour window.
+    refetchInterval: 30_000,
+  });
+}
+
+export function projectMessagesOptions(wsId: string, id: string, nodeId: string | null) {
+  return queryOptions({
+    queryKey: projectKeys.messages(wsId, id, nodeId),
+    queryFn: ({ signal }) => api.listProjectMessages(wsId, id, nodeId, signal),
+  });
+}
+
+export function projectConsensusOptions(wsId: string, id: string) {
+  return queryOptions({
+    queryKey: projectKeys.consensus(wsId, id),
+    queryFn: ({ signal }) => api.getProjectConsensus(id, signal),
+    retry: false,
+  });
+}
+
+export function issueProgressOptions(wsId: string, target: IssueProgressTarget) {
+  return queryOptions({
+    queryKey: [...projectKeys.issueProgress(wsId, target.projectId), target.issueId, target.nodeId ?? null] as const,
+    queryFn: ({ signal }) => api.getIssueProgress(target, signal),
+    refetchInterval: 10_000,
   });
 }

@@ -33,7 +33,6 @@ import {
   useChatUnreadMessageCount,
 } from "@/lib/unread-counts";
 import { MoreTabDropdownAnchor } from "@/components/nav/more-tab-dropdown";
-import { useT } from "@/lib/i18n";
 
 // Only override backgroundColor — @react-navigation/elements Badge internally
 // sets borderRadius = size/2, height = size, minWidth = size, so a single
@@ -46,8 +45,7 @@ const BADGE_STYLE = {
 
 export default function TabsLayout() {
   const { colorScheme } = useColorScheme();
-  const theme = THEME[colorScheme];
-  const { t } = useT("navigation");
+  const t = THEME[colorScheme];
 
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const inboxUnread = useInboxUnreadCount(wsId);
@@ -70,22 +68,23 @@ export default function TabsLayout() {
       <Tabs
         screenOptions={{
           headerShown: false,
-          tabBarActiveTintColor: theme.foreground,
-          tabBarInactiveTintColor: theme.mutedForeground,
-          tabBarStyle: { backgroundColor: theme.background },
+          tabBarActiveTintColor: t.foreground,
+          tabBarInactiveTintColor: t.mutedForeground,
+          tabBarStyle: { backgroundColor: t.background },
           tabBarLabelStyle: { fontSize: 11 },
         }}
       >
         <Tabs.Screen
           name="inbox"
           options={{
-            title: t("tabs.inbox"),
+            title: "Inbox",
             tabBarBadge: inboxBadge,
             tabBarBadgeStyle: BADGE_STYLE,
             tabBarIcon: ({ color, size, focused }) => (
               <Image
                 source={focused ? "sf:tray.fill" : "sf:tray"}
-                style={{ width: size, height: size, color }}
+                tintColor={color}
+                style={{ width: size, height: size }}
               />
             ),
           }}
@@ -93,11 +92,12 @@ export default function TabsLayout() {
         <Tabs.Screen
           name="my-issues"
           options={{
-            title: t("tabs.my_issues"),
+            title: "My Issues",
             tabBarIcon: ({ color, size, focused }) => (
               <Image
                 source={focused ? "sf:checklist" : "sf:checklist.unchecked"}
-                style={{ width: size, height: size, color }}
+                tintColor={color}
+                style={{ width: size, height: size }}
               />
             ),
           }}
@@ -105,13 +105,14 @@ export default function TabsLayout() {
         <Tabs.Screen
           name="chat"
           options={{
-            title: t("tabs.chat"),
+            title: "Chat",
             tabBarBadge: chatBadge,
             tabBarBadgeStyle: BADGE_STYLE,
             tabBarIcon: ({ color, size, focused }) => (
               <Image
                 source={focused ? "sf:bubble.left.fill" : "sf:bubble.left"}
-                style={{ width: size, height: size, color }}
+                tintColor={color}
+                style={{ width: size, height: size }}
               />
             ),
           }}
@@ -119,11 +120,12 @@ export default function TabsLayout() {
         <Tabs.Screen
           name="more"
           options={{
-            title: t("tabs.more"),
+            title: "More",
             tabBarIcon: ({ color, size }) => (
               <Image
                 source="sf:ellipsis"
-                style={{ width: size, height: size, color }}
+                tintColor={color}
+                style={{ width: size, height: size }}
               />
             ),
           }}

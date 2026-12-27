@@ -4,8 +4,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import { BlockMathExtension, InlineMathExtension } from "./math";
 
-const FINANCE_TEXT =
-  "Revenue increased from $100~$120 in Q1 to $140~$160 in Q2.";
+const INLINE_MATH = "The area is $A = \\pi r^2$ and the radius is $r$.";
 
 interface JsonNode {
   type?: string;
@@ -56,24 +55,25 @@ afterEach(() => {
 });
 
 describe("math editor extension", () => {
-  it("keeps typed single-dollar amounts as literal text", () => {
+  it("keeps typed single-dollar source intact", () => {
     editor = makeEditor();
 
-    typeText(editor, FINANCE_TEXT);
+    typeText(editor, INLINE_MATH);
 
     expect(findAll(editor.getJSON() as JsonNode, "inlineMath")).toHaveLength(0);
-    expect(editor.getText()).toBe(FINANCE_TEXT);
-    expect(unescapeMarkdownSyntax(editor.getMarkdown().trim())).toBe(FINANCE_TEXT);
+    expect(editor.getText()).toBe(INLINE_MATH);
+    expect(unescapeMarkdownSyntax(editor.getMarkdown().trim())).toBe(INLINE_MATH);
   });
 
-  it("parses single-dollar markdown as literal text", () => {
+  it("parses and round-trips single-dollar inline math", () => {
     editor = makeEditor();
 
-    editor.commands.setContent(FINANCE_TEXT, { contentType: "markdown" });
+    editor.commands.setContent(INLINE_MATH, { contentType: "markdown" });
 
-    expect(findAll(editor.getJSON() as JsonNode, "inlineMath")).toHaveLength(0);
-    expect(editor.getText()).toBe(FINANCE_TEXT);
-    expect(unescapeMarkdownSyntax(editor.getMarkdown().trim())).toBe(FINANCE_TEXT);
+    const inline = findAll(editor.getJSON() as JsonNode, "inlineMath");
+    expect(inline).toHaveLength(2);
+    expect(inline.map((node) => node.attrs?.expression)).toEqual(["A = \\pi r^2", "r"]);
+    expect(editor.getMarkdown().trim()).toBe(INLINE_MATH);
   });
 
   it("still parses explicit display math blocks", () => {

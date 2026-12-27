@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { describe, it, expect } from "vitest";
 import { BaseMentionExtension } from "./mention-extension";
 
@@ -94,6 +93,21 @@ describe("mention tokenizer", () => {
     const token = tokenize(md);
     expect(token).toBeDefined();
     expect(token!.attributes.label).toBe("Bot[v2][beta]");
+  });
+
+  it("keeps a named node link intact when editing and saving Markdown", () => {
+    const md = "[Estimate](mention://node/4c59f621-4e8a-45b7-a4a2-dc1a958018d5)";
+    expect(renderMarkdown({ attrs: tokenize(md)!.attributes })).toBe(md);
+  });
+
+  it.each(["issue", "project", "node"])("keeps the @ that sends a comment to a %s conversation", (type) => {
+    const sent = `[@A\\[1\\]](mention://${type}/aaa-bbb)`;
+    const token = tokenize(sent)!;
+    expect(token.attributes).toEqual({ label: "A[1]", type, id: "aaa-bbb", address: true });
+    expect(renderMarkdown({ attrs: token.attributes })).toBe(sent);
+    const reference = tokenize(sent.replace("[@", "["))!;
+    expect(reference.attributes).not.toHaveProperty("address");
+    expect(renderMarkdown({ attrs: reference.attributes })).toBe(sent.replace("[@", "["));
   });
 
   it("parses issue mentions without @ prefix", () => {

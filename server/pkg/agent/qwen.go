@@ -167,7 +167,7 @@ func (b *qwenBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		}
 
 		started := time.Now()
-		state := qwenStreamState{model: opts.Model, usage: make(map[string]TokenUsage), resumed: opts.ResumeSessionID != ""}
+		state := qwenStreamState{model: opts.Model, usage: make(map[string]TokenUsage)}
 		go func() {
 			<-runCtx.Done()
 			// Closing stdin releases a prompt write still blocked on a full pipe
@@ -196,7 +196,8 @@ func (b *qwenBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		if scanErr != nil {
 			_ = stdout.Close()
 		}
-		exitErr := waitOwnedProcessTree(cmd)
+		exitErr := cmd.Wait()
+		releaseProcessGroup(cmd)
 		duration := time.Since(started)
 
 		// Wait has already closed the stdin pipe, so a prompt write still
@@ -246,7 +247,6 @@ type qwenStreamEvent struct {
 }
 
 type qwenMessage struct {
-	ID      string             `json:"id,omitempty"`
 	Model   string             `json:"model,omitempty"`
 	Content []qwenContentBlock `json:"content"`
 	Usage   *qwenUsage         `json:"usage,omitempty"`
@@ -273,11 +273,6 @@ type qwenStreamState struct {
 	sessionID, model, lastAssistantText, finalResultText, lastEventType string
 	sawResult, resultIsError                                            bool
 	usage                                                               map[string]TokenUsage
-	fallbackUsage                                                       map[string]TokenUsage
-	seenUsageMessageIDs                                                 map[string]struct{}
-	anonymousUsage                                                      map[string]TokenUsage
-	hasResultUsage                                                      bool
-	resumed                                                             bool
 	eventCount, invalidEventCount, assistantEventCount, toolUseCount    int
 	unreadableAssistantCount                                            int
 }
@@ -294,7 +289,7 @@ func handleQwenEvent(event qwenStreamEvent, ch chan<- Message, state *qwenStream
 		trySend(ch, Message{Type: MessageStatus, Status: "running", SessionID: state.sessionID})
 	case "assistant":
 		state.assistantEventCount++
-		turn, model := handleQwenAssistant(event.Message, ch, state)
+		turn, model := handleQwenAssistant(event.Message, ch, state.usage)
 		if model != "" {
 			state.model = model
 		}
@@ -315,15 +310,8 @@ func handleQwenEvent(event qwenStreamEvent, ch chan<- Message, state *qwenStream
 		} else {
 			state.finalResultText = event.Result
 		}
-		// Qwen restores historical telemetry on resume, so result.usage is a
-		// session total, not this invocation's usage. Only fresh runs can use
-		// it. Resumed runs retain the deduplicated assistant-message totals;
-		// these are best effort and may omit internal calls absent from the
-		// stream. Without a run-scoped total or a baseline, the cumulative
-		// result cannot safely fill those gaps (including a result-only run).
-		if usage := qwenResultUsage(event.Usage, state.model); !state.resumed && len(usage) > 0 {
+		if usage := qwenResultUsage(event.Usage, state.model); len(usage) > 0 {
 			state.usage = usage
-			state.hasResultUsage = true
 		}
 	case "error":
 		// Be fail-closed if a later Qwen release emits a terminal error event.
@@ -333,7 +321,7 @@ func handleQwenEvent(event qwenStreamEvent, ch chan<- Message, state *qwenStream
 	}
 }
 
-func handleQwenAssistant(raw json.RawMessage, ch chan<- Message, state *qwenStreamState) (assistantTurn, string) {
+func handleQwenAssistant(raw json.RawMessage, ch chan<- Message, usage map[string]TokenUsage) (assistantTurn, string) {
 	var message qwenMessage
 	if json.Unmarshal(raw, &message) != nil {
 		// Unreadable body: understood stays false so the caller drops any
@@ -342,7 +330,7 @@ func handleQwenAssistant(raw json.RawMessage, ch chan<- Message, state *qwenStre
 	}
 	turn := assistantTurn{understood: true}
 	if message.Usage != nil && message.Model != "" {
-		state.accumulateAssistantUsage(message)
+		usage[message.Model] = qwenTokenUsage(message.Usage)
 	}
 	var text strings.Builder
 	tools := 0
@@ -377,39 +365,6 @@ func handleQwenAssistant(raw json.RawMessage, ch chan<- Message, state *qwenStre
 	return turn, message.Model
 }
 
-func (s *qwenStreamState) accumulateAssistantUsage(message qwenMessage) {
-	if s.fallbackUsage == nil {
-		s.fallbackUsage = make(map[string]TokenUsage)
-		s.seenUsageMessageIDs = make(map[string]struct{})
-		s.anonymousUsage = make(map[string]TokenUsage)
-	}
-	current := qwenTokenUsage(message.Usage)
-	var previous TokenUsage
-	if message.ID != "" {
-		// Qwen emits full assistant messages at finalization. Count the first
-		// non-empty snapshot once by ID, keeping its counters and model together.
-		if current.InputTokens == 0 && current.OutputTokens == 0 && current.CacheReadTokens == 0 {
-			return
-		}
-		if _, seen := s.seenUsageMessageIDs[message.ID]; seen {
-			return
-		}
-		s.seenUsageMessageIDs[message.ID] = struct{}{}
-	} else {
-		// Without an ID, preserve the existing latest-per-model best effort.
-		previous = s.anonymousUsage[message.Model]
-		s.anonymousUsage[message.Model] = current
-	}
-	total := s.fallbackUsage[message.Model]
-	total.InputTokens += current.InputTokens - previous.InputTokens
-	total.OutputTokens += current.OutputTokens - previous.OutputTokens
-	total.CacheReadTokens += current.CacheReadTokens - previous.CacheReadTokens
-	s.fallbackUsage[message.Model] = total
-	if !s.hasResultUsage {
-		s.usage = s.fallbackUsage
-	}
-}
-
 func handleQwenUser(raw json.RawMessage, ch chan<- Message) {
 	var message qwenMessage
 	if json.Unmarshal(raw, &message) != nil {
@@ -423,13 +378,7 @@ func handleQwenUser(raw json.RawMessage, ch chan<- Message) {
 }
 
 func qwenTokenUsage(usage *qwenUsage) TokenUsage {
-	// Qwen includes cache reads in input_tokens on both assistant and result
-	// messages. Keep the shared input and cache buckets mutually exclusive.
-	return TokenUsage{
-		InputTokens:     max(0, usage.InputTokens-usage.CacheReadInputTokens),
-		OutputTokens:    usage.OutputTokens,
-		CacheReadTokens: usage.CacheReadInputTokens,
-	}
+	return TokenUsage{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CacheReadTokens: usage.CacheReadInputTokens}
 }
 
 func qwenResultUsage(usage *qwenUsage, model string) map[string]TokenUsage {

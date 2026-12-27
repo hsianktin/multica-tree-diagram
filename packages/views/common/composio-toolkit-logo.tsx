@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { cn } from "@multica/ui/lib/utils";
-import { LarkMark } from "../settings/components/lark-mark";
 
 const COMPOSIO_LOGO_BASE_URL = "https://logos.composio.dev/api";
 
@@ -36,7 +35,6 @@ export function ComposioToolkitLogo({
   fallbackLogo?: string | null;
   className?: string;
 }) {
-  const normalizedSlug = slug.trim().toLowerCase();
   const label = name || slug;
   const initial = label.charAt(0).toUpperCase();
   const dynamicLightLogo = composioToolkitLogoUrl(slug);
@@ -51,22 +49,9 @@ export function ComposioToolkitLogo({
     setFailedDarkSources(0);
   }, [slug, fallbackLogo]);
 
-  if (normalizedSlug === "feishu") {
-    return (
-      <div
-        className={cn(
-          "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-brand/20 bg-brand/10 text-brand",
-          className,
-        )}
-      >
-        <LarkMark className="size-[62%]" />
-      </div>
-    );
-  }
-
-  const imgClassName = cn("h-8 w-8 shrink-0 rounded-xs bg-muted object-contain", className);
+  const imgClassName = cn("h-8 w-8 shrink-0 rounded bg-muted object-contain", className);
   const fallbackClassName = cn(
-    "h-8 w-8 shrink-0 items-center justify-center rounded-xs bg-muted text-caption font-semibold text-muted-foreground",
+    "h-8 w-8 shrink-0 items-center justify-center rounded bg-muted text-caption font-semibold text-muted-foreground",
     className,
   );
   const lightSrc = lightSources[failedLightSources];

@@ -37,9 +37,7 @@ const (
 // collectDrainGrace expired waiting for one. What this cap cuts short is a
 // descendant that inherited the pipe and holds it open, whose trailing output is
 // not the answer. EOF short-circuits the wait, so the normal case pays nothing.
-// Package tests shorten it together with their process fixtures; production
-// never reassigns it.
-var collectSettleGrace = 400 * time.Millisecond
+const collectSettleGrace = 400 * time.Millisecond
 
 // collectDrainGrace bounds the wait for pipe EOF *after* the direct child has
 // exited, before the tree is reaped.
@@ -62,9 +60,7 @@ var collectSettleGrace = 400 * time.Millisecond
 // buffer there is nothing left to wait for, so the normal case — a CLI that
 // prints its answer and exits, with or without a lingering helper — pays
 // nothing.
-// Package tests shorten it together with their delayed-output fixtures;
-// production never reassigns it.
-var collectDrainGrace = 2 * time.Second
+const collectDrainGrace = 2 * time.Second
 
 // collectStdoutLimit caps the answer this package will accumulate, and
 // collectStderrTail caps the diagnostic sample kept from stderr.
@@ -389,9 +385,8 @@ func (c *collector) finish() {
 		c.errR.Close()
 		// Only now: on Windows closing the job handle is what kills anything
 		// still inside it, so it must not run while the tree could still be
-		// serving output. On Linux and macOS this also stops what left the
-		// group, such as a helper that called setsid (GH #7615).
-		releaseOwnedProcessTree(c.cmd)
+		// serving output.
+		releaseProcessGroup(c.cmd)
 
 		if !treeGone || !drained || !waitReturned {
 			slog.Default().Warn("agent: collect cleanup did not converge",

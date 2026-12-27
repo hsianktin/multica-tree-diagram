@@ -19,11 +19,8 @@
 
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.mjs", "scripts/brand/*.mjs", "scripts/motion/*.mjs"],
-      "project": ["scripts/*.mjs", "scripts/brand/*.mjs", "scripts/motion/*.mjs"],
-      // scripts/theme-preview.mjs drives Tailwind through the PostCSS API; the
-      // root has no Tailwind stylesheets for the plugin to read.
-      "tailwind": false
+      "entry": ["scripts/*.mjs"],
+      "project": ["scripts/*.mjs"]
     },
 
     "apps/web": {
@@ -35,23 +32,15 @@
     },
 
     "apps/desktop": {
-      // bundle-cli.node-test.mjs runs by hand with node --test.
-      // test/electron-guard.ts is an alias target in vitest.config.ts.
-      "entry": [
-        "eslint.config.mjs",
-        "scripts/*.node-test.mjs",
-        "test/electron-guard.ts"
-      ],
+      // window-state.node-test.mjs is run by hand (`node --test`, see its
+      // header) rather than by a package script, so nothing imports it.
+      "entry": ["eslint.config.mjs", "src/main/*.node-test.mjs"],
       // Consumed by `extends` in tsconfig.node.json / tsconfig.web.json.
       // knip follows `extends` from the default tsconfig.json only.
       "ignoreDependencies": ["@multica/tsconfig"]
     },
 
     "apps/docs": {},
-
-    "apps/storybook": {
-      "entry": ["eslint.config.mjs"]
-    },
 
     // The three shared packages export raw .ts/.tsx compiled by their
     // consumers (CLAUDE.md "Project Shape"), so `entry` names only the config
@@ -72,23 +61,11 @@
     // export and knip picks that directory back up; the script reads the same
     // manifest, so the two stay in step without overlapping.
     "packages/ui": {
-      // shimmer-text-bundle.mjs is imported by e2e/shimmer-text.spec.ts, which
-      // sits outside every workspace, and hands the fixture to esbuild as an
-      // entry-point path.
-      "entry": [
-        "eslint.config.mjs",
-        "test/shimmer-text-bundle.mjs",
-        "test/shimmer-text-fixture.tsx"
-      ],
+      "entry": ["eslint.config.mjs"],
       "project": ["**/*.{ts,tsx}"]
     },
     "packages/views": {
-      // Passed to vitest as `--reporter=./test/timing-reporter.ts` when
-      // refreshing shard timings (packages/views/test/README.md).
-      "entry": ["test/timing-reporter.ts"],
-      "project": ["**/*.{ts,tsx}"]
-    },
-    "packages/ee": {
+      "entry": ["eslint.config.mjs"],
       "project": ["**/*.{ts,tsx}"]
     },
     "packages/core": {
@@ -96,11 +73,7 @@
       "project": ["**/*.{ts,tsx}"]
     },
 
-    "packages/plugin-sdk": {
-      "entry": ["eslint.config.mjs"]
-    },
     "packages/eslint-config": {},
-    "packages/tsconfig": {},
-    "packages/vitest-setup": {}
+    "packages/tsconfig": {}
   }
 }

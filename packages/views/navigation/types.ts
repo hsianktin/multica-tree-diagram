@@ -21,29 +21,13 @@ export interface NavigationAdapter {
    *     modifier-click on links and mentions should use).
    *   - `true` → foreground tab (explicit "Open in new tab" toolbar buttons,
    *     where the user is asking to move into the new context).
-   * `opts.allowDuplicate` bypasses same-workspace resource deduplication so an
-   * explicit "Open in new tab" action on an already-open doc creates and
-   * activates a fresh tab instead of silently staying on the current one.
    * Cross-workspace paths always switch workspace, regardless of `activate`.
    */
   openInNewTab?: (
     path: string,
     title?: string,
-    opts?: { activate?: boolean; allowDuplicate?: boolean },
+    opts?: { activate?: boolean },
   ) => void;
-  /** Desktop only: open an issue path in its own window. */
-  openIssueInNewWindow?: (path: string, title: string) => void;
-  /** Desktop only: open a doc path in its own window. */
-  openDocInNewWindow?: (path: string, title: string) => void;
-  /** Web only: hand an issue path to the installed desktop app. */
-  openInDesktop?: (path: string) => void;
-  /**
-   * Desktop only: show a workspace in its own window, or focus the window
-   * that already shows it.
-   */
-  openWorkspaceInNewWindow?: (slug: string) => void;
-  /** Desktop only: slugs of the workspaces other windows currently show. */
-  workspacesInOtherWindows?: () => readonly string[];
   /** Return a shareable URL for a path. Web: origin + path. Desktop: public web URL of the connected environment. */
   getShareableUrl: (path: string) => string;
   /**
@@ -62,6 +46,13 @@ export interface NavigationAdapter {
    * Read it through `useBackOrReplace()` rather than calling it directly.
    */
   canGoBack?: () => boolean;
+  /**
+   * Optional: is there an in-app page ahead of the current one, so that
+   * `forward()` stays inside Multica? Same contract as `canGoBack`: only the
+   * platform can answer, and adapters that cannot leave it undefined, which
+   * callers treat as `false`.
+   */
+  canGoForward?: () => boolean;
   /**
    * Optional: step forward through history, the inverse of `back()`. Web wires
    * this to `router.forward`; the desktop shell to the active tab's virtual

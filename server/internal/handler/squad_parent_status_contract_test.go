@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,11 +47,12 @@ func leaderCommentRuntimeBrief(t *testing.T, instructions string) string {
 // system comment ever arrives to carry an explicit status ask. The member
 // simply posts "done". The leader must still be able to close the parent out.
 func TestSquadAssignedLeaderCanWrapUpOnCommentTurn(t *testing.T) {
+	ctx := context.Background()
 	leaderID, _ := seededLeaderAgent(t)
 	squad := seedSquadForBriefing(t, leaderID, "Owning Squad", "")
 
 	// The issue is assigned to this squad → the server grants status ownership.
-	briefing := leaderBriefingForTest(t, squad, true, false)
+	briefing := buildSquadLeaderBriefing(ctx, testHandler.Queries, squad, true)
 	brief := leaderCommentRuntimeBrief(t, briefing)
 
 	if !strings.Contains(briefing, "Own the parent issue status") {
@@ -89,11 +91,12 @@ func TestSquadAssignedLeaderCanWrapUpOnCommentTurn(t *testing.T) {
 // needs its roster — but no combination of the two halves may authorize a
 // status change on someone else's issue.
 func TestGuestLeaderCannotChangeStatusOnCommentTurn(t *testing.T) {
+	ctx := context.Background()
 	leaderID, _ := seededLeaderAgent(t)
 	squad := seedSquadForBriefing(t, leaderID, "Guest Squad", "")
 
 	// The issue is assigned to someone else → no status ownership.
-	briefing := leaderBriefingForTest(t, squad, false, false)
+	briefing := buildSquadLeaderBriefing(ctx, testHandler.Queries, squad, false)
 	brief := leaderCommentRuntimeBrief(t, briefing)
 
 	// The leader still gets the coordination context it was pulled in for —

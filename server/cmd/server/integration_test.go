@@ -6,49 +6,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/realtime"
-	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/testdb"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 var (
-	testServer      *httptest.Server
+	testServer *httptest.Server
+	// testAPIHandler is testServer's handler, for tests that swap a notifier.
+	testAPIHandler  *handler.Handler
 	testPool        *pgxpool.Pool
 	testToken       string
 	testUserID      string
 	testWorkspaceID string
-
-	integrationSentCodesMu sync.Mutex
-	integrationSentCodes   = map[string]string{}
 )
-
-func lastIntegrationSentCode(t *testing.T, email string) string {
-	t.Helper()
-	integrationSentCodesMu.Lock()
-	code := integrationSentCodes[strings.ToLower(strings.TrimSpace(email))]
-	integrationSentCodesMu.Unlock()
-	if code == "" {
-		t.Fatalf("no verification code captured for %s", email)
-	}
-	return code
-}
 
 // jwtSecret is resolved at runtime via auth.JWTSecret() so it respects
 // the JWT_SECRET env var (set in .env) and stays in sync with the server.
@@ -60,21 +49,38 @@ const (
 )
 
 func TestMain(m *testing.M) {
-	ctx := context.Background()
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
+	if len(os.Args) == 2 {
+		var runHelper func() error
+		switch os.Args[1] {
+		case execenv.PreparationHelperArg:
+			runHelper = func() error {
+				return execenv.RunPreparationHelper(os.Stdin, os.Stdout, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+			}
+		case propositionProviderArg:
+			runHelper = runPropositionTestProvider
+		}
+		if runHelper != nil {
+			if err := runHelper(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
 	}
+	ctx := context.Background()
+	dbURL := testdb.URL()
 
+	// No database is a failure, not a skip: exiting 0 here reported the whole
+	// package as passing when nothing had run.
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
-		fmt.Printf("Skipping integration tests: could not connect to database: %v\n", err)
-		os.Exit(0)
+		fmt.Fprintf(os.Stderr, "FAIL: could not connect to database: %v (start it with `make db-up`, or set DATABASE_URL)\n", err)
+		os.Exit(1)
 	}
 	if err := pool.Ping(ctx); err != nil {
-		fmt.Printf("Skipping integration tests: database not reachable: %v\n", err)
+		fmt.Fprintf(os.Stderr, "FAIL: database not reachable: %v (start it with `make db-up`, or set DATABASE_URL)\n", err)
 		pool.Close()
-		os.Exit(0)
+		os.Exit(1)
 	}
 
 	testPool = pool
@@ -86,23 +92,31 @@ func TestMain(m *testing.M) {
 	}
 
 	hub := realtime.NewHub()
+	// The same scope authorizer main.go installs, so subscription checks run
+	// as in production.
+	hub.SetAuthorizer(newScopeAuthorizer(db.New(pool)))
 	go hub.Run()
 
 	bus := events.New()
 	registerListeners(bus, hub)
-	// Same wiring as main.go: HTTP writes through the test server log activity.
-	registerActivityListeners(bus, db.New(pool))
-	emailSvc := service.NewEmailService()
-	emailSvc.SetVerificationCodeSender(func(to, code string) error {
-		integrationSentCodesMu.Lock()
-		integrationSentCodes[strings.ToLower(strings.TrimSpace(to))] = code
-		integrationSentCodesMu.Unlock()
-		return nil
-	})
-	router, _ := NewRouterWithOptions(pool, hub, bus, analytics.NoopClient{}, nil, RouterOptions{
-		EmailService: emailSvc,
-	})
-	testServer = httptest.NewServer(router)
+	registerResearchManagerInbox(bus, db.New(pool))
+	router, apiHandler := NewRouterWithOptions(pool, hub, bus, analytics.NoopClient{}, nil, RouterOptions{})
+	testAPIHandler = apiHandler
+	registerProjectManagerListeners(bus, apiHandler)
+	testServer = httptest.NewUnstartedServer(router)
+	// A fixed address lets a web dev server proxy to this server, for the
+	// proposition prune replay's browser check (MULTICA_REPLAY_WEB_URL).
+	if addr := os.Getenv("MULTICA_TEST_SERVER_ADDR"); addr != "" {
+		listener, listenErr := net.Listen("tcp", addr)
+		if listenErr != nil {
+			fmt.Printf("Failed to listen on MULTICA_TEST_SERVER_ADDR %s: %v\n", addr, listenErr)
+			pool.Close()
+			os.Exit(1)
+		}
+		testServer.Listener.Close()
+		testServer.Listener = listener
+	}
+	testServer.Start()
 
 	// Generate a JWT token directly for the test user
 	testToken, err = generateTestJWT(testUserID, integrationTestEmail, integrationTestName)
@@ -185,10 +199,10 @@ func setupIntegrationTestFixture(ctx context.Context, pool *pgxpool.Pool) (strin
 }
 
 func cleanupIntegrationTestFixture(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, testutil.DeleteWorkspaceBySlug, integrationTestWorkspaceSlug); err != nil {
+	if _, err := pool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, integrationTestWorkspaceSlug); err != nil {
 		return err
 	}
-	if _, err := pool.Exec(ctx, testutil.DeleteUserByEmail, integrationTestEmail); err != nil {
+	if _, err := pool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, integrationTestEmail); err != nil {
 		return err
 	}
 	return nil
@@ -325,12 +339,12 @@ func TestSendCodeAndVerify(t *testing.T) {
 				for rows.Next() {
 					var wsID string
 					if rows.Scan(&wsID) == nil {
-						testPool.Exec(ctx, testutil.DeleteWorkspaceByID, wsID)
+						testPool.Exec(ctx, `DELETE FROM workspace WHERE id = $1`, wsID)
 					}
 				}
 			}
 		}
-		testPool.Exec(ctx, testutil.DeleteUserByEmail, email)
+		testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
 	})
 
 	// Step 1: Send code
@@ -344,19 +358,12 @@ func TestSendCodeAndVerify(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Confirm plaintext code is not stored in DB and read delivered code from email hook.
-	var storedCode, storedHash string
-	err = testPool.QueryRow(ctx, `SELECT code, code_hash FROM verification_code WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&storedCode, &storedHash)
+	// Read code from DB
+	var code string
+	err = testPool.QueryRow(ctx, `SELECT code FROM verification_code WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&code)
 	if err != nil {
-		t.Fatalf("failed to read code row from DB: %v", err)
+		t.Fatalf("failed to read code from DB: %v", err)
 	}
-	if storedCode != "" {
-		t.Fatalf("expected empty plaintext code column in DB, got %q", storedCode)
-	}
-	if storedHash == "" {
-		t.Fatal("expected non-empty code_hash in DB")
-	}
-	code := lastIntegrationSentCode(t, email)
 
 	// Step 2: Verify code
 	body, _ = json.Marshal(map[string]string{"email": email, "code": code})
@@ -404,10 +411,10 @@ func TestVerifyCodeNewUserHasNoWorkspace(t *testing.T) {
 
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM verification_code WHERE email = $1`, email)
-		testPool.Exec(ctx, testutil.DeleteUserByEmail, email)
+		testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
 	})
 
-	testPool.Exec(ctx, testutil.DeleteUserByEmail, email)
+	testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
 
 	// Send code
 	body, _ := json.Marshal(map[string]string{"email": email})
@@ -417,19 +424,12 @@ func TestVerifyCodeNewUserHasNoWorkspace(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Confirm plaintext code is not stored in DB and read delivered code from email hook.
-	var storedCode, storedHash string
-	err = testPool.QueryRow(ctx, `SELECT code, code_hash FROM verification_code WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&storedCode, &storedHash)
+	// Read code from DB
+	var code string
+	err = testPool.QueryRow(ctx, `SELECT code FROM verification_code WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&code)
 	if err != nil {
-		t.Fatalf("failed to read code row from DB: %v", err)
+		t.Fatalf("failed to read code from DB: %v", err)
 	}
-	if storedCode != "" {
-		t.Fatalf("expected empty plaintext code column in DB, got %q", storedCode)
-	}
-	if storedHash == "" {
-		t.Fatal("expected non-empty code_hash in DB")
-	}
-	code := lastIntegrationSentCode(t, email)
 
 	// Verify code
 	body, _ = json.Marshal(map[string]string{"email": email, "code": code})
@@ -467,49 +467,6 @@ func TestVerifyCodeNewUserHasNoWorkspace(t *testing.T) {
 
 	if len(workspaces) != 0 {
 		t.Fatalf("expected 0 workspaces for new user, got %d", len(workspaces))
-	}
-}
-
-func TestAuthRoutesFailClosedWhenRedisUnavailable(t *testing.T) {
-	brokenRedis := redis.NewClient(&redis.Options{
-		Addr:        "127.0.0.1:1",
-		DialTimeout: 50 * time.Millisecond,
-		ReadTimeout: 50 * time.Millisecond,
-		MaxRetries:  0,
-	})
-	defer brokenRedis.Close()
-
-	hub := realtime.NewHub()
-	go hub.Run()
-	bus := events.New()
-	emailSvc := service.NewEmailService()
-	emailSvc.SetVerificationCodeSender(func(to, code string) error { return nil })
-
-	router, _ := NewRouterWithOptions(testPool, hub, bus, analytics.NoopClient{}, brokenRedis, RouterOptions{
-		EmailService: emailSvc,
-	})
-	srv := httptest.NewServer(router)
-	defer srv.Close()
-
-	for _, tc := range []struct {
-		path    string
-		payload map[string]string
-	}{
-		{"/auth/send-code", map[string]string{"email": "redis-down@multica.ai"}},
-		{"/auth/verify-code", map[string]string{"email": "redis-down@multica.ai", "code": "123456"}},
-	} {
-		t.Run(tc.path, func(t *testing.T) {
-			body, _ := json.Marshal(tc.payload)
-			resp, err := http.Post(srv.URL+tc.path, "application/json", bytes.NewReader(body))
-			if err != nil {
-				t.Fatalf("POST %s failed: %v", tc.path, err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusServiceUnavailable {
-				respBody, _ := io.ReadAll(resp.Body)
-				t.Fatalf("POST %s with unavailable Redis: expected 503, got %d: %s", tc.path, resp.StatusCode, respBody)
-			}
-		})
 	}
 }
 
@@ -823,7 +780,7 @@ func TestDeleteWorkspaceRequiresOwner(t *testing.T) {
 
 	const slug = "integration-tests-delete-403"
 	// Best-effort cleanup from any prior run.
-	_, _ = testPool.Exec(ctx, testutil.DeleteWorkspaceBySlug, slug)
+	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
 
 	var wsID string
 	if err := testPool.QueryRow(ctx, `
@@ -834,7 +791,7 @@ func TestDeleteWorkspaceRequiresOwner(t *testing.T) {
 		t.Fatalf("create workspace: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteWorkspaceByID, wsID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, wsID)
 	})
 
 	if _, err := testPool.Exec(ctx, `
@@ -918,7 +875,7 @@ INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'member')
 	}
 	t.Cleanup(func() {
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, memberUserID)
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteUserByID, memberUserID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, memberUserID)
 	})
 	memberToken, err := generateTestJWT(memberUserID, "dingtalk-groups-member@example.test", "DingTalk group member")
 	if err != nil {
@@ -971,8 +928,8 @@ UPDATE agent SET owner_id = $2 WHERE id = $1
 		t.Fatalf("member DingTalk install request failed: %v", err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("agent-owner DingTalk install status = %d, want 400 or 403", resp.StatusCode)
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("agent-owner DingTalk install status = %d, want 400 or 503", resp.StatusCode)
 	}
 	if _, err := testPool.Exec(context.Background(), `
 UPDATE agent SET owner_id = $2 WHERE id = $1
@@ -1043,7 +1000,7 @@ RETURNING id
 		t.Fatalf("create private Agent: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteAgentByID, privateAgentID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, privateAgentID)
 	})
 	req, err = http.NewRequest(http.MethodGet, testServer.URL+"/api/agents/"+privateAgentID+"/dingtalk/groups", nil)
 	if err != nil {
@@ -1171,7 +1128,7 @@ func seedArchivedFixtureIssue(t *testing.T, title string) string {
 		t.Fatalf("failed to seed issue: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 	return issueID
 }
@@ -1457,9 +1414,8 @@ func TestUnarchiveInboxRejectsForeignItem(t *testing.T) {
 	}
 }
 
-// An issue's inbox notifications are deduplicated per issue. Opening the issue
-// used to mark only the NEWEST item read, leaving older siblings unread, and
-// rows from then are still in the database (MUL-8618 reads them lazily). The summary
+// An issue's inbox notifications are deduplicated per issue: opening the issue
+// marks only the NEWEST item read, leaving older siblings unread. The summary
 // must mirror the inbox UI (issue is read when its newest item is read), so a
 // read-newest / unread-older issue must NOT light the switcher dot (MUL-3695).
 func TestInboxUnreadSummaryDedupesByIssue(t *testing.T) {
@@ -1475,7 +1431,7 @@ func TestInboxUnreadSummaryDedupesByIssue(t *testing.T) {
 	}
 	// Deleting the issue cascades to its inbox_item rows (FK ON DELETE CASCADE).
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	// Older sibling stays unread; newer sibling is read (the one "opening the
@@ -1606,8 +1562,21 @@ func TestWebSocketIntegration(t *testing.T) {
 	readJSON(t, resp, &issue)
 	issueID := issue["id"].(string)
 
-	// Verify the broadcast carries the issue event
-	readWSMessageOfType(t, conn, "issue:created")
+	// Read the WebSocket message
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, msg, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("WebSocket read error: %v", err)
+	}
+
+	// Verify the message contains the issue event
+	var wsMsg map[string]any
+	if err := json.Unmarshal(msg, &wsMsg); err != nil {
+		t.Fatalf("failed to parse WebSocket message: %v", err)
+	}
+	if wsMsg["type"] != "issue:created" {
+		t.Fatalf("expected type 'issue:created', got '%s'", wsMsg["type"])
+	}
 
 	// Update the issue — should trigger another broadcast
 	resp = authRequest(t, "PUT", "/api/issues/"+issueID, map[string]any{
@@ -1615,36 +1584,29 @@ func TestWebSocketIntegration(t *testing.T) {
 	})
 	resp.Body.Close()
 
-	readWSMessageOfType(t, conn, "issue:updated")
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, msg, err = conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("WebSocket read error on update: %v", err)
+	}
+	var updateMsg map[string]any
+	json.Unmarshal(msg, &updateMsg)
+	if updateMsg["type"] != "issue:updated" {
+		t.Fatalf("expected type 'issue:updated', got '%s'", updateMsg["type"])
+	}
 
 	// Delete the issue — should trigger another broadcast
 	resp = authRequest(t, "DELETE", "/api/issues/"+issueID, nil)
 	resp.Body.Close()
 
-	readWSMessageOfType(t, conn, "issue:deleted")
-}
-
-// readWSMessageOfType reads frames until one of the wanted type arrives. The
-// activity listeners are wired like production, so an activity:created frame
-// for the same write can land before or after the issue event itself.
-func readWSMessageOfType(t *testing.T, conn *websocket.Conn, wantType string) map[string]any {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		conn.SetReadDeadline(deadline)
-		_, msg, err := conn.ReadMessage()
-		if err != nil {
-			t.Fatalf("WebSocket read error waiting for %s: %v", wantType, err)
-		}
-		var wsMsg map[string]any
-		if err := json.Unmarshal(msg, &wsMsg); err != nil {
-			t.Fatalf("failed to parse WebSocket message: %v", err)
-		}
-		if wsMsg["type"] == wantType {
-			return wsMsg
-		}
-		if wsMsg["type"] != "activity:created" {
-			t.Fatalf("expected type '%s', got '%s'", wantType, wsMsg["type"])
-		}
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, msg, err = conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("WebSocket read error on delete: %v", err)
+	}
+	var deleteMsg map[string]any
+	json.Unmarshal(msg, &deleteMsg)
+	if deleteMsg["type"] != "issue:deleted" {
+		t.Fatalf("expected type 'issue:deleted', got '%s'", deleteMsg["type"])
 	}
 }

@@ -9,10 +9,8 @@ import {
   HoverCardContent,
 } from "@multica/ui/components/ui/hover-card";
 import { useActorName } from "@multica/core/workspace/hooks";
-import { resolvePublicFileUrl } from "@multica/core/workspace/avatar-url";
 import { useAgentPresenceDetail } from "@multica/core/agents";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
-import { useCurrentMember } from "@multica/core/permissions";
 import { AgentProfileCard } from "../agents/components/agent-profile-card";
 import { AgentLivePeekCard } from "../agents/components/agent-live-peek-card";
 import { MemberProfileCard } from "../members/member-profile-card";
@@ -42,15 +40,6 @@ export type AgentHoverCardVariant = "profile" | "live";
 interface ActorAvatarProps {
   actorType: string;
   actorId: string;
-  /** Timeline-provided identity for actors no longer in the live directory. */
-  name?: string;
-  avatarUrl?: string | null;
-  /**
-   * Disable profile interactions after the live directory confirms that this
-   * actor no longer has a profile. Timeline surfaces opt in because their
-   * hydrated identity remains displayable after an actor leaves.
-   */
-  profileRequiresDirectoryEntry?: boolean;
   size?: AvatarSize;
   className?: string;
   /**
@@ -74,10 +63,8 @@ interface ActorAvatarProps {
    */
   hoverCardVariant?: AgentHoverCardVariant;
   /**
-   * Make the avatar click through to the actor page. Defaults on for members,
-   * agents, and squads, while picker/menu controls keep their own click
-   * behavior. Disabled until workspace membership resolves to a non-guest role,
-   * since guests cannot open actor directory pages.
+   * Make the avatar click through to the actor page. Defaults on for members
+   * and agents, while picker/menu controls keep their own click behavior.
    */
   profileLink?: boolean;
 }
@@ -85,14 +72,11 @@ interface ActorAvatarProps {
 const FOCUSABLE_ANCESTOR_SELECTOR =
   'a[href], button:not([disabled]), [role="button"]:not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"])';
 const PROFILE_LINK_CONTROL_SELECTOR =
-  'button, [role^="menuitem"], [role="option"], [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-checkbox-item"], [data-trigger="popover"]';
+  'button, [role^="menuitem"], [role="option"], [data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="popover-trigger"]';
 
 export function ActorAvatar({
   actorType,
   actorId,
-  name,
-  avatarUrl,
-  profileRequiresDirectoryEntry = false,
   size,
   className,
   enableHoverCard,
@@ -100,28 +84,13 @@ export function ActorAvatar({
   hoverCardVariant = "profile",
   profileLink,
 }: ActorAvatarProps) {
-  const {
-    getActorName,
-    getActorInitials,
-    getActorAvatarUrl,
-    hasActor,
-  } = useActorName();
-  const ws = useCurrentWorkspace();
-  const { role } = useCurrentMember(ws?.id ?? "");
-  const canOpenProfile = role !== null && role !== "guest";
+  const { getActorName, getActorInitials, getActorAvatarUrl } = useActorName();
   const paths = useWorkspacePaths();
-  const resolvedName = name ?? getActorName(actorType, actorId);
-  const resolvedAvatarUrl =
-    avatarUrl === undefined
-      ? getActorAvatarUrl(actorType, actorId)
-      : avatarUrl?.startsWith("/")
-        ? resolvePublicFileUrl(avatarUrl)
-        : avatarUrl;
   const avatar = (
     <ActorAvatarBase
-      name={resolvedName}
-      initials={getActorInitials(actorType, actorId, resolvedName)}
-      avatarUrl={resolvedAvatarUrl}
+      name={getActorName(actorType, actorId)}
+      initials={getActorInitials(actorType, actorId)}
+      avatarUrl={getActorAvatarUrl(actorType, actorId)}
       isAgent={actorType === "agent"}
       isSystem={actorType === "system"}
       isSquad={actorType === "squad"}
@@ -143,15 +112,9 @@ export function ActorAvatar({
   ) : (
     avatar
   );
-  const profileAvailable =
-    !profileRequiresDirectoryEntry || hasActor(actorType, actorId) !== false;
   const shouldLinkToProfile =
-    canOpenProfile &&
-    profileAvailable &&
-    (profileLink ??
-      (actorType === "member" ||
-        actorType === "agent" ||
-        actorType === "squad"));
+    profileLink ??
+    (actorType === "member" || actorType === "agent" || actorType === "squad");
   const profileHref = shouldLinkToProfile
     ? actorType === "member"
       ? paths.memberDetail(actorId)
@@ -167,7 +130,7 @@ export function ActorAvatar({
     dotted
   );
 
-  if (!enableHoverCard || !profileAvailable) {
+  if (!enableHoverCard) {
     return content;
   }
   if (actorType === "agent") {

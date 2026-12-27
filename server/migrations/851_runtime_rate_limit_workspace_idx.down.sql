@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS idx_runtime_rate_limit_workspace_id;

@@ -9,13 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -152,7 +149,7 @@ func TestRuntimeGC_ProtectsEveryNonTerminalTaskStatus(t *testing.T) {
 	}
 }
 
-func TestRuntimeGCCandidates_ExcludeBlockedRuntimes(t *testing.T) {
+func TestRuntimeGCCandidates_ExcludeBlockedRuntimesWithoutHidingBacklog(t *testing.T) {
 	if testPool == nil {
 		t.Skip("no database connection")
 	}
@@ -171,6 +168,12 @@ func TestRuntimeGCCandidates_ExcludeBlockedRuntimes(t *testing.T) {
 	systemAgentID := createRuntimeGCFixtureAgent(t, ctx, systemRuntimeID, "candidate-system")
 	if _, err := testPool.Exec(ctx, `UPDATE agent SET kind = 'system', system_key = $2 WHERE id = $1`, systemAgentID, "runtime_gc_candidate_"+systemAgentID); err != nil {
 		t.Fatalf("convert candidate to system agent: %v", err)
+	}
+	foreignWorkspaceID := createRuntimeGCFixtureWorkspace(t, ctx, "candidate-mismatch")
+	mismatchRuntimeID := createRuntimeGCFixtureRuntime(t, ctx, "candidate-mismatch")
+	mismatchAgentID := createRuntimeGCFixtureAgentForWorkspace(t, ctx, foreignWorkspaceID, mismatchRuntimeID, "candidate-mismatch")
+	if _, err := testPool.Exec(ctx, `UPDATE agent SET archived_at = now() WHERE id = $1`, mismatchAgentID); err != nil {
+		t.Fatalf("archive candidate workspace-mismatch agent: %v", err)
 	}
 	_ = createRuntimeGCFixtureTask(t, ctx, blockedRuntimeID, agentID, "deferred", false)
 	queries := db.New(testPool)
@@ -206,6 +209,82 @@ func TestRuntimeGCCandidates_ExcludeBlockedRuntimes(t *testing.T) {
 	}
 	if !foundArchived || !foundSystem {
 		t.Fatalf("archived/system candidates found=%v/%v, want both", foundArchived, foundSystem)
+	}
+	backlog, err := queries.CountStaleOfflineRuntimeGCBacklogByReason(ctx, db.CountStaleOfflineRuntimeGCBacklogByReasonParams{
+		StaleSeconds: offlineRuntimeTTLSeconds,
+		MaxRows:      runtimeGCBacklogScanLimit,
+	})
+	if err != nil {
+		t.Fatalf("classify runtime GC backlog: %v", err)
+	}
+	var activeBlocked, taskBlocked, workspaceMismatch int64
+	for _, row := range backlog {
+		switch row.Reason {
+		case "active_agent":
+			activeBlocked = row.Count
+		case "non_terminal_task":
+			taskBlocked = row.Count
+		case "workspace_mismatch":
+			workspaceMismatch = row.Count
+		}
+	}
+	if activeBlocked < 1 {
+		t.Fatalf("active-agent backlog = %d, want at least 1", activeBlocked)
+	}
+	if taskBlocked < 1 {
+		t.Fatalf("non-terminal-task backlog = %d, want at least 1", taskBlocked)
+	}
+	if workspaceMismatch < 1 {
+		t.Fatalf("workspace-mismatch backlog = %d, want at least 1", workspaceMismatch)
+	}
+	legacyBlocked, err := queries.CountStaleOfflineRuntimesBlockedByTasks(ctx, db.CountStaleOfflineRuntimesBlockedByTasksParams{
+		StaleSeconds: offlineRuntimeTTLSeconds,
+		MaxRows:      runtimeGCBacklogScanLimit,
+	})
+	if err != nil {
+		t.Fatalf("count legacy task-blocked runtimes: %v", err)
+	}
+
+	// The second task predicate must remain independently indexable: a task can
+	// be pinned to an online runtime after a historical move while its archived
+	// owner is still bound to this stale runtime. Only the agent-id path should
+	// classify the stale runtime as task-blocked.
+	pinnedOwnerRuntimeID := createRuntimeGCFixtureRuntime(t, ctx, "candidate-agent-task-owner")
+	pinnedAgentID := createRuntimeGCFixtureAgent(t, ctx, pinnedOwnerRuntimeID, "candidate-agent-task-owner")
+	if _, err := testPool.Exec(ctx, `UPDATE agent SET archived_at = now() WHERE id = $1`, pinnedAgentID); err != nil {
+		t.Fatalf("archive candidate agent-task owner: %v", err)
+	}
+	onlineTaskRuntimeID := createRuntimeGCFixtureRuntime(t, ctx, "candidate-agent-task-target")
+	if _, err := testPool.Exec(ctx, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id = $1`, onlineTaskRuntimeID); err != nil {
+		t.Fatalf("mark task target runtime online: %v", err)
+	}
+	_ = createRuntimeGCFixtureTask(t, ctx, onlineTaskRuntimeID, pinnedAgentID, "deferred", false)
+
+	afterPinnedTask, err := queries.CountStaleOfflineRuntimeGCBacklogByReason(ctx, db.CountStaleOfflineRuntimeGCBacklogByReasonParams{
+		StaleSeconds: offlineRuntimeTTLSeconds,
+		MaxRows:      runtimeGCBacklogScanLimit,
+	})
+	if err != nil {
+		t.Fatalf("classify runtime GC backlog after pinned agent task: %v", err)
+	}
+	var taskBlockedAfter int64
+	for _, row := range afterPinnedTask {
+		if row.Reason == "non_terminal_task" {
+			taskBlockedAfter = row.Count
+		}
+	}
+	if taskBlockedAfter != taskBlocked+1 {
+		t.Fatalf("non-terminal-task backlog after agent-owned pinned task = %d, want %d", taskBlockedAfter, taskBlocked+1)
+	}
+	legacyBlockedAfter, err := queries.CountStaleOfflineRuntimesBlockedByTasks(ctx, db.CountStaleOfflineRuntimesBlockedByTasksParams{
+		StaleSeconds: offlineRuntimeTTLSeconds,
+		MaxRows:      runtimeGCBacklogScanLimit,
+	})
+	if err != nil {
+		t.Fatalf("recount legacy task-blocked runtimes: %v", err)
+	}
+	if legacyBlockedAfter != legacyBlocked {
+		t.Fatalf("legacy blocked count changed from %d to %d for the broader agent-owned task case", legacyBlocked, legacyBlockedAfter)
 	}
 }
 
@@ -300,174 +379,6 @@ func TestRuntimeGC_DeletesSystemAgentAndRuntime(t *testing.T) {
 	}
 }
 
-// Retention GC removes a machine nobody chose to give up on, so it keeps every
-// Builder conversation its creator can return to (a message or a saved
-// configuration) by unbinding the carrier, and still removes untouched ones.
-func TestRuntimeGC_KeepsBuilderConversationsUnbound(t *testing.T) {
-	if testPool == nil {
-		t.Skip("no database connection")
-	}
-	ctx := context.Background()
-	runtimeID := createRuntimeGCFixtureRuntime(t, ctx, "builder-conversations")
-	newCarrier := func(suffix string) (string, string) {
-		t.Helper()
-		agentID := createRuntimeGCFixtureAgent(t, ctx, runtimeID, suffix)
-		if _, err := testPool.Exec(ctx, `
-			UPDATE agent SET kind = 'system', system_key = 'agent_builder:' || $2 WHERE id = $1
-		`, agentID, uuid.NewString()); err != nil {
-			t.Fatalf("convert fixture to builder carrier: %v", err)
-		}
-		var sessionID string
-		if err := testPool.QueryRow(ctx, `
-			INSERT INTO chat_session (workspace_id, agent_id, creator_id, title, runtime_id)
-			VALUES ($1, $2, $3, 'Create an agent', $4)
-			RETURNING id
-		`, testWorkspaceID, agentID, testUserID, runtimeID).Scan(&sessionID); err != nil {
-			t.Fatalf("insert builder session: %v", err)
-		}
-		t.Cleanup(func() {
-			_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_builder_draft WHERE chat_session_id = $1`, sessionID)
-			_, _ = testPool.Exec(context.Background(), testutil.DeleteChatSessionByID, sessionID)
-		})
-		return agentID, sessionID
-	}
-	keptAgent, keptSession := newCarrier("builder-with-draft")
-	if _, err := testPool.Exec(ctx, `
-		INSERT INTO agent_builder_draft (chat_session_id, workspace_id, draft)
-		VALUES ($1, $2, '{"name":"Kept"}'::jsonb)
-	`, keptSession, testWorkspaceID); err != nil {
-		t.Fatalf("insert builder draft: %v", err)
-	}
-	blankAgent, blankSession := newCarrier("builder-untouched")
-
-	result, err := gcRuntime(ctx, testPool, db.New(testPool), parseUUID(runtimeID))
-	if err != nil {
-		t.Fatalf("gcRuntime: %v", err)
-	}
-	if !result.deleted || result.skipReason != "" {
-		t.Fatalf("gc result deleted=%v skip_reason=%q, want deleted", result.deleted, result.skipReason)
-	}
-	var keptUnbound bool
-	var keptDrafts, keptSessions, blankAgents, blankSessions int
-	if err := testPool.QueryRow(ctx, `
-		SELECT
-			(SELECT runtime_id IS NULL FROM agent WHERE id = $1),
-			(SELECT count(*) FROM agent_builder_draft WHERE chat_session_id = $2),
-			(SELECT count(*) FROM chat_session WHERE id = $2),
-			(SELECT count(*) FROM agent WHERE id = $3),
-			(SELECT count(*) FROM chat_session WHERE id = $4)
-	`, keptAgent, keptSession, blankAgent, blankSession).Scan(&keptUnbound, &keptDrafts, &keptSessions, &blankAgents, &blankSessions); err != nil {
-		t.Fatalf("inspect builder rows: %v", err)
-	}
-	if !keptUnbound || keptDrafts != 1 || keptSessions != 1 {
-		t.Fatalf("kept conversation: unbound=%v drafts=%d sessions=%d", keptUnbound, keptDrafts, keptSessions)
-	}
-	if blankAgents != 0 || blankSessions != 0 {
-		t.Fatalf("untouched conversation left behind: agents=%d sessions=%d", blankAgents, blankSessions)
-	}
-}
-
-// A system agent bound to the candidate can own an unfinished run pinned to
-// another runtime. Teardown deletes that agent, which would cascade to the
-// run, so GC keeps the runtime like manual retirement does.
-func TestRuntimeGC_SystemAgentTaskOnAnotherRuntimeKeepsRuntime(t *testing.T) {
-	if testPool == nil {
-		t.Skip("no database connection")
-	}
-	ctx := context.Background()
-	runtimeID := createRuntimeGCFixtureRuntime(t, ctx, "system-task-elsewhere")
-	otherRuntimeID := createRuntimeGCFixtureRuntime(t, ctx, "system-task-host")
-	agentID := createRuntimeGCFixtureAgent(t, ctx, runtimeID, "system-task-elsewhere")
-	if _, err := testPool.Exec(ctx, `
-		UPDATE agent SET kind = 'system', system_key = $2 WHERE id = $1
-	`, agentID, "runtime_gc_probe_"+agentID); err != nil {
-		t.Fatalf("convert fixture to system agent: %v", err)
-	}
-	var taskID string
-	if err := testPool.QueryRow(ctx, `
-		INSERT INTO agent_task_queue (agent_id, runtime_id, status, priority)
-		VALUES ($1, $2, 'queued', 0)
-		RETURNING id
-	`, agentID, otherRuntimeID).Scan(&taskID); err != nil {
-		t.Fatalf("insert task on another runtime: %v", err)
-	}
-
-	result, err := gcRuntime(ctx, testPool, db.New(testPool), parseUUID(runtimeID))
-	if err != nil {
-		t.Fatalf("gcRuntime: %v", err)
-	}
-	if result.deleted || result.skipReason != obsmetrics.RuntimeGCSkipNonTerminalTask {
-		t.Fatalf("gc result deleted=%v skip_reason=%q, want skipped for a non-terminal task", result.deleted, result.skipReason)
-	}
-	var runtimes, agents int
-	var status string
-	if err := testPool.QueryRow(ctx, `
-		SELECT
-			(SELECT count(*) FROM agent_runtime WHERE id = $1),
-			(SELECT count(*) FROM agent WHERE id = $2),
-			(SELECT status FROM agent_task_queue WHERE id = $3)
-	`, runtimeID, agentID, taskID).Scan(&runtimes, &agents, &status); err != nil {
-		t.Fatalf("inspect rows: %v", err)
-	}
-	if runtimes != 1 || agents != 1 || status != "queued" {
-		t.Fatalf("runtime rows=%d system agent rows=%d task status=%q, want all kept", runtimes, agents, status)
-	}
-}
-
-// A chat send holds its session and agent and then waits for the runtime that
-// GC has locked. GC must give way instead of waiting on the session behind it.
-func TestRuntimeGC_YieldsToBusyDependency(t *testing.T) {
-	if testPool == nil {
-		t.Skip("no database connection")
-	}
-	ctx := context.Background()
-	runtimeID := createRuntimeGCFixtureRuntime(t, ctx, "busy-dependency")
-	agentID := createRuntimeGCFixtureAgent(t, ctx, runtimeID, "busy-dependency")
-	if _, err := testPool.Exec(ctx, `
-		UPDATE agent SET kind = 'system', system_key = 'agent_builder:' || $2 WHERE id = $1
-	`, agentID, uuid.NewString()); err != nil {
-		t.Fatalf("convert fixture to builder carrier: %v", err)
-	}
-	var sessionID string
-	if err := testPool.QueryRow(ctx, `
-		INSERT INTO chat_session (workspace_id, agent_id, creator_id, title, runtime_id)
-		VALUES ($1, $2, $3, 'Create an agent', $4)
-		RETURNING id
-	`, testWorkspaceID, agentID, testUserID, runtimeID).Scan(&sessionID); err != nil {
-		t.Fatalf("insert builder session: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteChatSessionByID, sessionID)
-	})
-
-	holder, err := testPool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin holder: %v", err)
-	}
-	defer holder.Rollback(context.Background())
-	if _, err := holder.Exec(ctx, `SELECT id FROM chat_session WHERE id = $1 FOR UPDATE`, sessionID); err != nil {
-		t.Fatalf("hold session lock: %v", err)
-	}
-
-	result, err := gcRuntime(t.Context(), testPool, db.New(testPool), parseUUID(runtimeID))
-	if err != nil {
-		t.Fatalf("gcRuntime: %v", err)
-	}
-	if result.deleted || result.skipReason != obsmetrics.RuntimeGCSkipDependencyBusy {
-		t.Fatalf("gc result deleted=%v skip_reason=%q, want skipped as busy", result.deleted, result.skipReason)
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release holder: %v", err)
-	}
-	result, err = gcRuntime(ctx, testPool, db.New(testPool), parseUUID(runtimeID))
-	if err != nil {
-		t.Fatalf("gcRuntime after release: %v", err)
-	}
-	if !result.deleted {
-		t.Fatalf("gc after release deleted=%v skip_reason=%q, want deleted", result.deleted, result.skipReason)
-	}
-}
-
 func TestRuntimeGC_ProfileBackedInstanceKeepsProfile(t *testing.T) {
 	if testPool == nil {
 		t.Skip("no database connection")
@@ -475,7 +386,6 @@ func TestRuntimeGC_ProfileBackedInstanceKeepsProfile(t *testing.T) {
 	ctx := context.Background()
 	profileID := createRuntimeGCFixtureProfile(t, ctx, "preserved")
 	runtimeID := createRuntimeGCFixtureRuntime(t, ctx, "profile-backed")
-	workspaceFixture(t).Exec(t, `UPDATE runtime_profile SET daemon_id = $2 WHERE id = $1`, profileID, "gc-bound-machine")
 	if _, err := testPool.Exec(ctx, `UPDATE agent_runtime SET profile_id = $2 WHERE id = $1`, runtimeID, profileID); err != nil {
 		t.Fatalf("bind runtime profile: %v", err)
 	}
@@ -493,63 +403,6 @@ func TestRuntimeGC_ProfileBackedInstanceKeepsProfile(t *testing.T) {
 	}
 	if profiles != 1 {
 		t.Fatalf("runtime profile rows=%d, want preserved", profiles)
-	}
-}
-
-func TestRuntimeGC_LegacyProfileProtectsOnlyCreatorsMachines(t *testing.T) {
-	if testPool == nil {
-		t.Skip("no database connection")
-	}
-	for _, tc := range []struct {
-		name, dependency                    string
-		creatorOwns, noCreator, wantDeleted bool
-	}{
-		{name: "creator anchor", creatorOwns: true},
-		{name: "other member copy", wantDeleted: true},
-		{name: "unknown creator", noCreator: true, wantDeleted: true},
-		{name: "other member active agent", dependency: "agent"},
-		{name: "other member unfinished task", dependency: "task"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fx := workspaceFixture(t)
-			var creator any = testUserID
-			if tc.noCreator {
-				creator = nil
-			} else if !tc.creatorOwns {
-				creator = fx.User(t, "Profile creator", uuid.NewString()+"@example.com")
-				fx.Member(t, testWorkspaceID, creator.(string), "member")
-			}
-			profile := fx.Insert(t, "runtime_profile", testutil.Cols{"workspace_id": testWorkspaceID, "display_name": "Legacy GC " + uuid.NewString(), "protocol_family": "codex", "command_name": "codex", "created_by": creator})
-			runtime := fx.Runtime(t, "Legacy offline machine", testutil.Cols{"daemon_id": "legacy-gc-" + uuid.NewString(), "runtime_mode": "local", "profile_id": profile, "status": "offline", "last_seen_at": testutil.Raw("now()-interval '10 days'")})
-			if tc.dependency != "" {
-				cols := testutil.Cols{}
-				if tc.dependency == "task" {
-					cols["archived_at"] = testutil.Raw("now()")
-				}
-				agent := fx.Agent(t, "Protected agent", runtime, cols)
-				if tc.dependency == "task" {
-					fx.Task(t, agent, testutil.Cols{"runtime_id": runtime})
-				}
-			}
-			candidates, err := db.New(testPool).ListStaleOfflineRuntimeGCCandidates(context.Background(), db.ListStaleOfflineRuntimeGCCandidatesParams{StaleSeconds: offlineRuntimeTTLSeconds, MaxPerTick: 1000})
-			if err != nil {
-				t.Fatal(err)
-			}
-			found := false
-			for _, candidate := range candidates {
-				found = found || candidate == parseUUID(runtime)
-			}
-			if found != tc.wantDeleted {
-				t.Fatalf("GC candidate=%v, want %v", found, tc.wantDeleted)
-			}
-			result, err := gcRuntime(context.Background(), testPool, db.New(testPool), parseUUID(runtime))
-			if err != nil || result.deleted != tc.wantDeleted {
-				t.Fatalf("GC result=%+v, err=%v, want deleted=%v", result, err, tc.wantDeleted)
-			}
-			if n := fx.Count(t, `SELECT count(*) FROM agent_runtime WHERE id=$1`, runtime); (n == 0) != tc.wantDeleted {
-				t.Fatalf("runtime rows=%d, want deleted=%v", n, tc.wantDeleted)
-			}
-		})
 	}
 }
 
@@ -591,19 +444,14 @@ func TestRuntimeGCBatch_PublishesSystemActorAndDeduplicatesWorkspaceRefresh(t *t
 	}
 	ctx := context.Background()
 	workspaceID := createRuntimeGCFixtureWorkspace(t, ctx, "events")
-	runtimeA := createRuntimeGCFixtureRuntimeForWorkspace(t, ctx, workspaceID, "events-a")
-	runtimeB := createRuntimeGCFixtureRuntimeForWorkspace(t, ctx, workspaceID, "events-b")
+	_ = createRuntimeGCFixtureRuntimeForWorkspace(t, ctx, workspaceID, "events-a")
+	_ = createRuntimeGCFixtureRuntimeForWorkspace(t, ctx, workspaceID, "events-b")
 	publisher := &recordingRuntimeGCPublisher{}
 
 	gcRuntimesWithBudget(ctx, testPool, db.New(testPool), nil, publisher, 5*time.Second)
 
 	var teardownCalls, refreshCalls int
-	gone := make(map[string]int)
 	for _, call := range publisher.calls {
-		if call.kind == "runtime_gone" {
-			gone[call.runtimeID]++
-			continue
-		}
 		if call.workspaceID != workspaceID {
 			continue
 		}
@@ -624,9 +472,6 @@ func TestRuntimeGCBatch_PublishesSystemActorAndDeduplicatesWorkspaceRefresh(t *t
 	}
 	if teardownCalls != 2 || refreshCalls != 1 {
 		t.Fatalf("workspace GC events: teardown=%d refresh=%d, want 2 and 1", teardownCalls, refreshCalls)
-	}
-	if gone[runtimeA] != 1 || gone[runtimeB] != 1 {
-		t.Fatalf("runtime-gone notifications = %v, want one each for %s and %s", gone, runtimeA, runtimeB)
 	}
 }
 
@@ -668,10 +513,7 @@ func TestRuntimeGC_RuntimeLockRejectsConcurrentEnqueue(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	runtimeID := createRuntimeGCFixtureRuntime(t, ctx, "enqueue-race")
-	// A bound agent now routes to its current runtime instead of this stale
-	// hint. Use an unbound agent so the enqueue still targets the runtime
-	// being deleted and exercises the owner fence's lock and refusal.
-	agentID := testutil.New(testPool, testWorkspaceID, testUserID).Agent(t, "runtime-gc-enqueue-race", "")
+	agentID := runtimeGCFixtureAgentID(t, ctx)
 
 	locked := make(chan struct{})
 	proceed := make(chan struct{})
@@ -770,7 +612,6 @@ type runtimeGCPublishCall struct {
 	action                string
 	publishRuntimeRefresh bool
 	cancelledTasks        int
-	runtimeID             string
 }
 
 type recordingRuntimeGCPublisher struct {
@@ -796,13 +637,6 @@ func (p *recordingRuntimeGCPublisher) PublishRuntimeRefresh(workspaceID, actorTy
 		actorType:   actorType,
 		actorID:     actorID,
 		action:      action,
-	})
-}
-
-func (p *recordingRuntimeGCPublisher) NotifyRuntimeGone(runtimeID string) {
-	p.calls = append(p.calls, runtimeGCPublishCall{
-		kind:      "runtime_gone",
-		runtimeID: runtimeID,
 	})
 }
 
@@ -921,8 +755,8 @@ func createRuntimeGCFixtureRuntimeForWorkspace(t *testing.T, ctx context.Context
 		t.Fatalf("create runtime fixture: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteTasksWhere(`runtime_id = $1`), runtimeID)
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, runtimeID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE runtime_id = $1`, runtimeID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 	})
 	return runtimeID
 }
@@ -945,8 +779,8 @@ func createRuntimeGCFixtureAgentForWorkspace(t *testing.T, ctx context.Context, 
 		t.Fatalf("create agent fixture: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteTasksWhere(`agent_id = $1`), agentID)
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteAgentByID, agentID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE agent_id = $1`, agentID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, agentID)
 	})
 	return agentID
 }
@@ -980,7 +814,7 @@ func createRuntimeGCFixtureWorkspace(t *testing.T, ctx context.Context, suffix s
 		t.Fatalf("create workspace fixture: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteWorkspaceByID, workspaceID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, workspaceID)
 	})
 	return workspaceID
 }
@@ -1013,7 +847,7 @@ func createRuntimeGCFixtureTask(t *testing.T, ctx context.Context, runtimeID, ag
 		t.Fatalf("create %s task fixture: %v", status, err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 	})
 	return taskID
 }

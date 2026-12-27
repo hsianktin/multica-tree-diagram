@@ -98,14 +98,6 @@ func TestHermesTurnTextPrependsNoticeOnlyWhenResumeMissed(t *testing.T) {
 			}
 		})
 	}
-
-	const fullBaseline = "do the thing\n\n## On Behalf Of\n\n## Managed Git Identity\n\n## Connected Apps\n"
-	if got := hermesTurnTextWithFallback("do the thing", fullBaseline, true, false, notice); got != notice+fullBaseline {
-		t.Fatalf("hermesTurnTextWithFallback(missed) = %q, want %q", got, notice+fullBaseline)
-	}
-	if got := hermesTurnTextWithFallback("do the thing", fullBaseline, true, true, notice); got != "do the thing" {
-		t.Fatalf("hermesTurnTextWithFallback(landed) = %q, want slim prompt", got)
-	}
 }
 
 // TestHermesBackendSurfacesSilentSessionRebind is the end-to-end shape of
@@ -131,10 +123,13 @@ func TestHermesBackendSurfacesSilentSessionRebind(t *testing.T) {
 			wantNotice:    true,
 		},
 		{
-			name:          "real resume says nothing",
+			name:          "real resume gets the compact prompt",
 			servedID:      "ses_old",
 			wantSessionID: "ses_old",
-			wantNotice:    false,
+		},
+		{
+			name:          "unverifiable resume keeps the full prompt",
+			wantSessionID: "ses_old",
 		},
 	}
 
@@ -181,6 +176,7 @@ done
 			defer cancel()
 			session, err := backend.Execute(ctx, "do the thing", ExecOptions{
 				ResumeSessionID:        "ses_old",
+				ConfirmedResumePrompt:  "answer the follow-up",
 				ResumeExpected:         true,
 				ResumeContinuityNotice: notice,
 				Timeout:                10 * time.Second,
@@ -221,8 +217,15 @@ done
 			if gotNotice := strings.HasPrefix(text, notice); gotNotice != tt.wantNotice {
 				t.Fatalf("prompt carries notice = %v, want %v (prompt %q)", gotNotice, tt.wantNotice, text)
 			}
-			if !strings.HasSuffix(text, "do the thing") {
-				t.Fatalf("prompt %q lost the original task text", text)
+			want := "answer the follow-up"
+			if tt.servedID == "" {
+				want = "do the thing"
+			}
+			if tt.wantNotice {
+				want = notice + "do the thing"
+			}
+			if text != want {
+				t.Fatalf("prompt = %q, want %q", text, want)
 			}
 		})
 	}

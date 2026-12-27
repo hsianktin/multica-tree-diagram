@@ -1,34 +1,12 @@
-export { canDeleteProject } from "./deletion-permissions";
-export { projectLastActivityAt } from "./activity";
-export { isProjectActivityShown, useShowsProjectActivity } from "./activity-refresh";
-export {
-  PROJECTS_PAGE_SCOPE,
-  projectsPagePrefsFromDoc,
-  useProjectsPagePrefsSync,
-  type ProjectsPagePrefs,
-} from "./page-prefs";
-export { projectKeys, projectListOptions, projectDetailOptions, projectSubscriptionOptions } from "./queries";
-export {
-  useCreateProject,
-  useUpdateProject,
-  useDeleteProject,
-  useArchiveProject,
-  useRestoreProject,
-  useSetProjectSubscription,
-  useCompactProjectChat,
-  ProjectDeletionOfflineError,
-} from "./mutations";
-export { isProjectArchived, selectableProjects } from "./archive";
-export { createOverviewDraft } from "./overview-draft";
+export { projectKeys, projectListOptions, projectDetailOptions } from "./queries";
+export { useCreateProject, useUpdateProject, useDeleteProject } from "./mutations";
 export { useProjectDraftStore } from "./draft-store";
 export {
   useProjectViewStore,
   PROJECT_SORT_DEFAULT_DIRECTION,
   PROJECT_DEFAULT_HIDDEN_COLUMNS,
   EMPTY_PROJECT_FILTERS,
-  boardGroupBy,
-  type ProjectLayout,
-  type ProjectGroupBy,
+  type ProjectViewMode,
   type ProjectSortField,
   type ProjectSortDirection,
   type ProjectColumnKey,
@@ -41,3 +19,15 @@ export {
   useUpdateProjectResource,
   useDeleteProjectResource,
 } from "./resource-queries";
+export { useProjectGalleryStore, type ProjectGalleryState } from "./stores/gallery-store";
+export {
+  useConsensusViewStore,
+  consensusViewScope,
+  normalizeConsensusFilter,
+  EMPTY_CONSENSUS_FILTER,
+  EMPTY_CONSENSUS_SCOPE,
+  type ConsensusFilter,
+  type SavedConsensusView,
+  type ConsensusViewScopeState,
+  type ConsensusViewState,
+} from "./stores/consensus-view-store";

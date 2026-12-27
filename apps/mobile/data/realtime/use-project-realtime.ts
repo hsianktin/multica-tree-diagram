@@ -4,15 +4,14 @@
  *
  * Filters every event by id match (`project.id === projectId` for project
  * events, `issue.project_id === projectId` for issue events) so the hook
- * only mutates the caches it owns.
+ * only mutates the caches it owns (apps/mobile/CLAUDE.md "Realtime → Mount
+ * strategy").
  *
  * Handles:
- *   - project:updated → patch the shared fields, then refetch the detail for
- *                       this member's own Lead Agent, chat and check-in.
+ *   - project:updated → replace detail cache (payload is full Project).
  *   - project:deleted → drop detail + resources, then fire `onDeleted` so
  *                       the screen pops back instead of stranding the user
  *                       on a 404 page.
- *   - project:access_revoked → the same: this member lost the project.
  *   - issue:updated/created/deleted → patch the related-issues cache so
  *                       the list under the project stays in sync.
  *                       Listing-level hooks (use-my-issues-realtime) only
@@ -25,7 +24,7 @@
  * `project:created` is not relevant to the per-record hook (no id match).
  */
 import { useQueryClient } from "@tanstack/react-query";
-import type { Issue, Project } from "@multica/core/types";
+import type { Issue } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
 import { projectKeys } from "@/data/queries/projects";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
@@ -59,24 +58,18 @@ export function useProjectRealtime(
         qc.invalidateQueries({ queryKey: issueListKey });
       };
 
-      const leaveProject = (payload: { project_id: string }) => {
-        if (payload.project_id !== projectId) return;
-        clearProjectDetail(qc, wsId, projectId);
-        removeFromProjectsList(qc, wsId, projectId);
-        onDeleted?.();
-      };
-
       return [
         // Project-level events
         ws.on("project:updated", (payload) => {
-          // Changes to this member's own chat or check-in arrive with an id only.
-          const project: Project | undefined = payload.project;
-          if (project && project.id !== projectId) return;
-          if (project) patchProjectDetail(qc, wsId, project);
-          qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, projectId) });
+          if (payload.project.id !== projectId) return;
+          patchProjectDetail(qc, wsId, payload.project);
         }),
-        ws.on("project:deleted", leaveProject),
-        ws.on("project:access_revoked", leaveProject),
+        ws.on("project:deleted", (payload) => {
+          if (payload.project_id !== projectId) return;
+          clearProjectDetail(qc, wsId, projectId);
+          removeFromProjectsList(qc, wsId, projectId);
+          onDeleted?.();
+        }),
 
         // Issue events for issues IN this project — patch the byProject
         // cache directly so the list stays fresh without a refetch.

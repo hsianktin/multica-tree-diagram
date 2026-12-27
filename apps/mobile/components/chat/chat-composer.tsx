@@ -9,11 +9,6 @@
  *     session, `sending` flips true and we replace the Send button slot
  *     with a Stop affordance (filled foreground bg + stop glyph). Tap →
  *     `onStop()` cancels the in-flight task.
- *   - **Send during a reply**: when the server accepts follow-ups
- *     (`allowSendWhileSending`), typed content swaps Stop for Send, which
- *     follows the device default (add to the running reply unless changed
- *     in Settings). Long-pressing Send offers the other mode for that one
- *     message. Mirrors web's ChatInput action slot and context menu.
  *   - **Mention picker mode=chat**: chat is user ↔ single agent so
  *     @member / @agent / @squad / @all are noise + would notify the
  *     wrong people. Picker route honors `?mode=chat` and surfaces only
@@ -34,14 +29,12 @@
 import { useCallback } from "react";
 import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
+import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import { hasActiveSkillRef } from "@multica/core/markdown";
 import { MessageComposer } from "@/components/composer/message-composer";
-import type { RunningReplyMode } from "@/lib/composer-actions";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
-import { useT } from "@/lib/i18n";
 
 interface Props {
   /** Current draft text (controlled). Empty string = no draft. */
@@ -51,11 +44,7 @@ interface Props {
   /** Send the serialised markdown content + the completed attachments'
    *  server ids. Caller resets the input by setting `value=""` after a
    *  successful send. */
-  onSend: (
-    content: string,
-    attachmentIds: string[],
-    options?: { queue?: boolean },
-  ) => Promise<void> | void;
+  onSend: (content: string, attachmentIds: string[]) => Promise<void> | void;
   /** Cancel the in-flight agent task. Only callable while `sending===true`. */
   onStop: () => void;
   /** True while an agent task is running for the active session. The
@@ -63,13 +52,6 @@ interface Props {
   sending: boolean;
   /** Queued tasks remain busy, but do not expose Stop without draft restore. */
   allowStop?: boolean;
-  /** The server accepts sends while `sending` (queue-capable). Older
-   *  servers keep the composer stop-only during a run. */
-  allowSendWhileSending?: boolean;
-  /** Server-confirmed steering capability for the active turn. */
-  canSteerWhileSending?: boolean;
-  /** User's preferred default reply mode while an agent is running. */
-  defaultReplyMode?: RunningReplyMode;
   /** Hard-disable typing + send. Used when there's no usable agent in the
    *  workspace or the session is archived (legacy). */
   disabled?: boolean;
@@ -86,28 +68,22 @@ export function ChatComposer({
   onStop,
   sending,
   allowStop = true,
-  allowSendWhileSending = false,
-  canSteerWhileSending,
-  defaultReplyMode = "steer",
   disabled = false,
   disabledReason,
 }: Props) {
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const { t } = useT("chat");
 
   const onSubmit = useCallback(
     async ({
       content,
       attachmentIds,
-      queue,
     }: {
       content: string;
       attachmentIds: string[];
-      queue: boolean;
     }) => {
       // `onSend` may be sync or async; await is safe in both cases. If it
       // throws, MessageComposer's catch restores text + chips.
-      await onSend(content, attachmentIds, queue ? { queue: true } : undefined);
+      await onSend(content, attachmentIds);
     },
     [onSend],
   );
@@ -128,33 +104,19 @@ export function ChatComposer({
         pathname: "/[workspace]/mention-picker",
         params: { workspace: wsSlug ?? "", mode: "chat" },
       }}
-      placeholder={
-        sending && !allowSendWhileSending
-          ? t("composer.working")
-          : t("composer.message")
-      }
+      placeholder={sending ? "Agent is working…" : "Message…"}
       pillLabel={
         sending
-          ? t("composer.working")
+          ? "Agent is working…"
           : disabled
-            ? (disabledReason ?? t("composer.unavailable"))
-            : t("composer.message")
+            ? (disabledReason ?? "Chat unavailable")
+            : "Message…"
       }
       pillIcon="chatbubble-ellipses-outline"
       disabled={disabled}
       disabledReason={disabledReason}
       isSending={sending}
       renderStop={allowStop ? () => <StopButton onPress={handleStop} /> : undefined}
-      allowSubmitWhileSending={allowSendWhileSending}
-      canSteerWhileSending={canSteerWhileSending === true && !hasActiveSkillRef(value)}
-      defaultReplyMode={defaultReplyMode}
-      queueAction={{
-        queueAccessibilityLabel: t("composer.queue"),
-        steerAccessibilityLabel: t("composer.steer"),
-        queueLabel: t("composer.after_run"),
-        steerLabel: t("composer.steer"),
-        cancelLabel: t("common:actions.cancel"),
-      }}
       manageKeyboard={false}
     />
   );
@@ -162,7 +124,6 @@ export function ChatComposer({
 
 function StopButton({ onPress }: { onPress: () => void }) {
   const { colorScheme } = useColorScheme();
-  const { t } = useT("chat");
   const theme = THEME[colorScheme];
   return (
     <Animated.View
@@ -175,7 +136,7 @@ function StopButton({ onPress }: { onPress: () => void }) {
         className="h-8 w-8 items-center justify-center rounded-full bg-foreground active:opacity-80"
         hitSlop={12}
         accessibilityRole="button"
-        accessibilityLabel={t("composer.stop_agent")}
+        accessibilityLabel="Stop agent"
       >
         <View
           style={{

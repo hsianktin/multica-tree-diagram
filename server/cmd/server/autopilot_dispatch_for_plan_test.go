@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -59,7 +58,7 @@ func TestDispatchAutopilotForPlanIsIdempotent(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		if _, err := testPool.Exec(context.Background(),
-			testutil.DeleteAutopilotByID, ap.ID); err != nil {
+			`DELETE FROM autopilot WHERE id = $1`, ap.ID); err != nil {
 			t.Logf("cleanup autopilot: %v", err)
 		}
 	})
@@ -70,10 +69,6 @@ func TestDispatchAutopilotForPlanIsIdempotent(t *testing.T) {
 		Enabled:        true,
 		CronExpression: pgtype.Text{String: "*/5 * * * *", Valid: true},
 		Timezone:       pgtype.Text{String: "UTC", Valid: true},
-		// MUL-6951: the trigger's creator is the human its runs act as, and
-		// dispatch fails closed without one.
-		CreatedByType: pgtype.Text{String: "member", Valid: true},
-		CreatedByID:   ap.CreatedByID,
 	})
 	if err != nil {
 		t.Fatalf("CreateAutopilotTrigger: %v", err)
@@ -187,12 +182,11 @@ func TestDispatchAutopilotSuppressesRecentDuplicateIssue(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		bg := context.Background()
-		_, _ = testPool.Exec(bg, testutil.DeleteAutopilotByID, ap.ID)
-		_, _ = testPool.Exec(bg, testutil.DeleteIssuesWhere(`workspace_id = $1 AND title = $2`), testWorkspaceID, title)
+		_, _ = testPool.Exec(bg, `DELETE FROM autopilot WHERE id = $1`, ap.ID)
+		_, _ = testPool.Exec(bg, `DELETE FROM issue WHERE workspace_id = $1 AND title = $2`, testWorkspaceID, title)
 	})
 
-	dupTrigger := seedAutopilotScheduleTrigger(t, queries, ap)
-	first, err := autopilotSvc.DispatchAutopilot(ctx, ap, dupTrigger, "manual", nil)
+	first, err := autopilotSvc.DispatchAutopilot(ctx, ap, pgtype.UUID{}, "manual", nil)
 	if err != nil {
 		t.Fatalf("first DispatchAutopilot: %v", err)
 	}
@@ -200,7 +194,7 @@ func TestDispatchAutopilotSuppressesRecentDuplicateIssue(t *testing.T) {
 		t.Fatalf("first dispatch = %+v, want issue_created with issue_id", first)
 	}
 
-	second, err := autopilotSvc.DispatchAutopilot(ctx, ap, dupTrigger, "manual", nil)
+	second, err := autopilotSvc.DispatchAutopilot(ctx, ap, pgtype.UUID{}, "manual", nil)
 	if err != nil {
 		t.Fatalf("second DispatchAutopilot: %v", err)
 	}
@@ -311,7 +305,7 @@ func TestDispatchAutopilotForPlanRecoversPartialRun(t *testing.T) {
 			}
 			t.Cleanup(func() {
 				if _, err := testPool.Exec(context.Background(),
-					testutil.DeleteAutopilotByID, ap.ID); err != nil {
+					`DELETE FROM autopilot WHERE id = $1`, ap.ID); err != nil {
 					t.Logf("cleanup autopilot: %v", err)
 				}
 			})
@@ -322,9 +316,6 @@ func TestDispatchAutopilotForPlanRecoversPartialRun(t *testing.T) {
 				Enabled:        true,
 				CronExpression: pgtype.Text{String: "*/5 * * * *", Valid: true},
 				Timezone:       pgtype.Text{String: "UTC", Valid: true},
-				// MUL-6951: see the sibling fixture above.
-				CreatedByType: pgtype.Text{String: "member", Valid: true},
-				CreatedByID:   ap.CreatedByID,
 			})
 			if err != nil {
 				t.Fatalf("CreateAutopilotTrigger: %v", err)

@@ -1,20 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api } from "@/data/api";
 
-export const agentListOptions = (wsId: string | null, opts?: { includeArchived?: boolean }) =>
+export const agentListOptions = (wsId: string | null) =>
   queryOptions({
-    queryKey: opts?.includeArchived
-      ? ["agents", wsId, { includeArchived: true }] as const
-      : ["agents", wsId] as const,
-    queryFn: ({ signal }) => api.listAgents({ signal, includeArchived: opts?.includeArchived }),
+    queryKey: ["agents", wsId] as const,
+    queryFn: ({ signal }) => api.listAgents({ signal }),
     enabled: !!wsId,
-    // Mirrors Web/Desktop: projected unstable ages offline without an event, so
-    // poll only then. daemon:register and reconnect cover other transitions.
-    refetchInterval: (query) =>
-      query.state.data?.some(
-        (agent) =>
-          !agent.archived_at && agent.runtime_availability === "unstable",
-      )
-        ? 30_000
-        : false,
   });

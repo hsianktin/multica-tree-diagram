@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 func newTimezoneTestUser(t *testing.T, email string) string {
@@ -21,7 +19,7 @@ func newTimezoneTestUser(t *testing.T, email string) string {
 		t.Fatalf("insert test user: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(ctx, testutil.DeleteUserByID, userID)
+		testPool.Exec(ctx, `DELETE FROM "user" WHERE id = $1`, userID)
 	})
 	return userID
 }

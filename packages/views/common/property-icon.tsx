@@ -42,18 +42,17 @@ import {
   Wrench,
   X,
   Zap,
-  type IconComponent,
-} from "@multica/ui/icons";
-import { DeferredTooltip } from "./deferred-tooltip";
+  type LucideIcon,
+} from "lucide-react";
 
 interface PropertyIconOption {
   value: string;
   label: string;
-  Icon: IconComponent;
+  Icon: LucideIcon;
 }
 
 /**
- * A deliberately small icon catalog that starts with the same symbols used
+ * A deliberately small Lucide catalog that starts with the same symbols used
  * by built-in issue properties. Persist stable keys rather than SVG data or
  * component names so the visual implementation can evolve independently.
  */
@@ -156,24 +155,20 @@ export function PropertyIconPicker({
         {PROPERTY_ICON_OPTIONS.map((option) => {
           const selected = option.value === value;
           return (
-            <DeferredTooltip
+            <button
               key={option.value}
-              content={option.label}
-              trigger={
-                <button
-                  type="button"
-                  aria-label={option.label}
-                  aria-pressed={selected}
-                  className={cn(
-                    "flex size-9 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                    selected && "bg-brand/10 text-brand ring-1 ring-inset ring-brand/25",
-                  )}
-                  onClick={() => onSelect(option.value)}
-                >
-                  <option.Icon className="size-4" />
-                </button>
-              }
-            />
+              type="button"
+              aria-label={option.label}
+              aria-pressed={selected}
+              title={option.label}
+              className={cn(
+                "flex size-9 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                selected && "bg-brand/10 text-brand ring-1 ring-inset ring-brand/25",
+              )}
+              onClick={() => onSelect(option.value)}
+            >
+              <option.Icon className="size-4" />
+            </button>
           );
         })}
       </div>

@@ -13,10 +13,10 @@ import (
 func TestWaitReasonForStatus(t *testing.T) {
 	t.Parallel()
 
-	held := pgtype.Text{String: "NuvioTV (held by task a1b2c3d4)", Valid: true}
+	held := pgtype.Text{String: "Demoapp (held by task a1b2c3d4)", Valid: true}
 
 	t.Run("returned while the task is parked", func(t *testing.T) {
-		if got := waitReasonForStatus("waiting_local_directory", held); got != "NuvioTV (held by task a1b2c3d4)" {
+		if got := waitReasonForStatus("waiting_local_directory", held); got != "Demoapp (held by task a1b2c3d4)" {
 			t.Fatalf("wait reason = %q, want the stored text", got)
 		}
 	})

@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	publicapiv1 "github.com/multica-ai/multica/server/pkg/publicapi/v1"
 )
 
@@ -78,27 +77,6 @@ func pluginInstallTokenRequest(method, path, token string, body any, params map[
 	request.Header.Del("X-User-ID")
 	request.Header.Set("Authorization", "Bearer "+token)
 	return request
-}
-
-func TestPluginActionRequiresTheFeatureFlag(t *testing.T) {
-	withPluginsV1Flag(t, testHandler, false)
-	recorder := httptest.NewRecorder()
-
-	testHandler.GetPluginContext(recorder, pluginInstallTokenRequest(http.MethodGet, "/v1/context", "mpi_invalid", nil, nil))
-
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("status=%d body=%s, want 403", recorder.Code, recorder.Body.String())
-	}
-	if got := recorder.Header().Get("Retry-After"); got != "" {
-		t.Fatalf("Retry-After=%q, want empty for a non-retryable feature gate", got)
-	}
-	var problem publicapiv1.Problem
-	if err := json.Unmarshal(recorder.Body.Bytes(), &problem); err != nil {
-		t.Fatalf("decode feature flag problem: %v", err)
-	}
-	if problem.Status != http.StatusForbidden || problem.Code != "plugin_api_disabled" || problem.Title != "Forbidden" {
-		t.Fatalf("unexpected feature flag problem: %+v", problem)
-	}
 }
 
 func TestPluginInstallTokenRunsIssueCommentWorkflow(t *testing.T) {
@@ -430,10 +408,10 @@ func createIssueInForeignWorkspace(t *testing.T) string {
 		t.Fatalf("seed foreign issue: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssuesWhere(`workspace_id = $1`), workspaceID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE workspace_id = $1`, workspaceID)
 		testPool.Exec(context.Background(), `DELETE FROM member WHERE workspace_id = $1`, workspaceID)
-		testPool.Exec(context.Background(), testutil.DeleteWorkspaceByID, workspaceID)
-		testPool.Exec(context.Background(), testutil.DeleteUserByID, ownerID)
+		testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, workspaceID)
+		testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, ownerID)
 	})
 	return issueID
 }

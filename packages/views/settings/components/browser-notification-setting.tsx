@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   getWebNotificationPermission,
   isWebNotificationSupported,
+  openWebNotificationSettings,
   requestWebNotificationPermission,
   type WebNotificationPermission,
 } from "@multica/core/platform";
@@ -11,15 +12,6 @@ import { Button } from "@multica/ui/components/ui/button";
 import { isDesktopShell } from "../../platform";
 import { useT } from "../../i18n";
 import { SettingsCard, SettingsRow } from "./settings-layout";
-
-/**
- * Whether the browser-permission row exists on this platform: web only, and
- * only where the Notification API is present. The settings search index reads
- * this too, so search never offers a row the page will not render.
- */
-export function browserNotificationSettingAvailable(): boolean {
-  return !isDesktopShell() && isWebNotificationSupported();
-}
 
 /**
  * Web-only control for the browser permission that native notification banners
@@ -40,10 +32,14 @@ export function BrowserNotificationSetting() {
   useEffect(() => {
     setMounted(true);
     setPermission(getWebNotificationPermission());
+    const refreshPermission = () => setPermission(getWebNotificationPermission());
+    window.addEventListener("multica:native-notification-permission", refreshPermission);
+    return () =>
+      window.removeEventListener("multica:native-notification-permission", refreshPermission);
   }, []);
 
   // Pre-mount, on desktop, or where the API is missing → nothing to manage.
-  if (!mounted || !browserNotificationSettingAvailable()) return null;
+  if (!mounted || isDesktopShell() || !isWebNotificationSupported()) return null;
 
   const handleEnable = async () => {
     setPermission(await requestWebNotificationPermission());
@@ -59,7 +55,6 @@ export function BrowserNotificationSetting() {
   return (
     <SettingsCard>
       <SettingsRow
-        anchor="browser"
         label={t(($) => $.notifications.browser.label)}
         description={statusHint}
       >
@@ -72,6 +67,11 @@ export function BrowserNotificationSetting() {
             <span className="shrink-0 text-caption font-medium text-muted-foreground">
               {t(($) => $.notifications.browser.enabled_badge)}
             </span>
+          )}
+          {permission === "denied" && (
+            <Button size="sm" variant="outline" onClick={() => openWebNotificationSettings()}>
+              {t(($) => $.notifications.browser.open_settings)}
+            </Button>
           )}
       </SettingsRow>
     </SettingsCard>

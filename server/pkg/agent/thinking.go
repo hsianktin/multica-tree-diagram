@@ -1,14 +1,9 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +39,7 @@ type thinkingCacheKey struct {
 }
 
 type thinkingCacheEntry struct {
-	value     claudeEffortHelp
+	value     map[string]*ModelThinking // keyed by model ID
 	expiresAt time.Time
 }
 
@@ -55,17 +50,17 @@ var (
 	thinkingCache   = map[thinkingCacheKey]thinkingCacheEntry{}
 )
 
-func thinkingCacheGet(key thinkingCacheKey) (claudeEffortHelp, bool) {
+func thinkingCacheGet(key thinkingCacheKey) (map[string]*ModelThinking, bool) {
 	thinkingCacheMu.Lock()
 	defer thinkingCacheMu.Unlock()
 	entry, ok := thinkingCache[key]
 	if !ok || time.Now().After(entry.expiresAt) {
-		return claudeEffortHelp{}, false
+		return nil, false
 	}
 	return entry.value, true
 }
 
-func thinkingCachePut(key thinkingCacheKey, value claudeEffortHelp) {
+func thinkingCachePut(key thinkingCacheKey, value map[string]*ModelThinking) {
 	thinkingCacheMu.Lock()
 	defer thinkingCacheMu.Unlock()
 	thinkingCache[key] = thinkingCacheEntry{value: value, expiresAt: time.Now().Add(thinkingDiscoveryTTL)}
@@ -81,14 +76,11 @@ func resetThinkingCacheForTests() {
 
 // ── Claude ───────────────────────────────────────────────────────────
 //
-// Live discovery (claude_models.go) gets each model's effort levels from the
-// CLI itself. This section only serves the static catalog used when that
-// discovery fails: `claude --help` advertises `--effort <level>` with the full
-// superset in parentheses, and every static model offers that superset. There
-// is deliberately no per-model table — a fallback catalog is a picker
-// affordance, not something the daemon validates against, so narrowing it per
-// model would only be one more list to keep in step with new models
-// (MUL-7691).
+// `claude --help` advertises `--effort <level>` with the full superset
+// in parentheses; we parse that line to learn which levels the CLI
+// version on this host accepts. Per-model gaps (Opus-only `xhigh`,
+// session-only `max`) come from a hand-maintained table because the
+// CLI does not expose model→effort mappings programmatically.
 
 // claudeEffortRe matches the help line emitted by `claude --help`:
 //
@@ -108,48 +100,50 @@ var claudeEffortLabel = map[string]string{
 	"max":    "Max",
 }
 
-// claudeStaticEffortFallback is the conservative picker used when
-// `claude --help` cannot be captured at all (binary missing, timeout).
-// Picked from the lowest-common-denominator across recent Claude Code
-// releases.
+// claudeModelEffortAllow restricts the level set per model where the
+// upstream documentation says only some are valid. Empty / missing
+// model → use the parsed superset as-is (current Claude Code default).
+// Update this map when Anthropic publishes a new model that does not
+// support `xhigh` / `max`.
+var claudeModelEffortAllow = map[string]map[string]bool{
+	// Opus is the only model that publicly supports xhigh; the help
+	// list still includes it for Sonnet / Haiku so we filter here.
+	"claude-opus-5":             {"low": true, "medium": true, "high": true, "xhigh": true, "max": true},
+	"claude-opus-4-8":           {"low": true, "medium": true, "high": true, "xhigh": true, "max": true},
+	"claude-opus-4-7":           {"low": true, "medium": true, "high": true, "xhigh": true, "max": true},
+	"claude-opus-4-6":           {"low": true, "medium": true, "high": true, "xhigh": true, "max": true},
+	"claude-sonnet-4-6":         {"low": true, "medium": true, "high": true, "max": true},
+	"claude-sonnet-4-5":         {"low": true, "medium": true, "high": true, "max": true},
+	"claude-haiku-4-5-20251001": {"low": true, "medium": true, "high": true},
+}
+
+// claudeStaticEffortFallback is the conservative subset used when
+// parsing the `--effort` help line fails (binary missing, output drift,
+// etc.). Picked from the lowest-common-denominator across recent
+// Claude Code releases.
 var claudeStaticEffortFallback = []string{"low", "medium", "high"}
 
 // claudeStaticEffortFullSuperset is what `claude --help` listed on
-// 2.1.121. The picker offers it when help names `--effort` but its value
-// list no longer parses — we'd rather over-offer and let the CLI reject
-// than artificially block valid combinations.
+// 2.1.121. Used as the catalog superset when a model isn't in the
+// per-model allow-list — we'd rather over-offer and let the CLI
+// reject than artificially block valid combinations.
 var claudeStaticEffortFullSuperset = []string{"low", "medium", "high", "xhigh", "max"}
 
-// claudeEffortHelp is what one `claude --help` run established about
-// `--effort`.
-type claudeEffortHelp struct {
-	// flag is the binary's own vocabulary, surfaced as
-	// Catalog.CLIThinkingLevels: nil when help could not establish it, a
-	// non-nil empty slice when the binary predates the flag.
-	flag []string
-	// picker is what the static catalog offers every model.
-	picker []string
-}
-
-// annotateClaudeThinking gives every static model the effort picker read
-// from `claude --help` and returns the binary's own `--effort` vocabulary
-// (see claudeEffortHelp.flag). Errors are silently absorbed so a missing
-// CLI doesn't break model listing.
-func annotateClaudeThinking(ctx context.Context, models []Model, cmd Command) []string {
-	help := loadClaudeEffortHelp(ctx, cmd)
-	levels := claudeThinkingLevels(help.picker)
-	if len(levels) > 0 {
-		for i := range models {
-			models[i].Thinking = &ModelThinking{
-				SupportedLevels: append([]ThinkingLevel(nil), levels...),
-				DefaultLevel:    "medium",
-			}
+// annotateClaudeThinking populates each entry's Thinking field by
+// running `claude --help` once and projecting the parsed superset
+// through claudeModelEffortAllow. Errors are silently absorbed so a
+// missing CLI doesn't break model listing — the UI just hides the
+// picker for that model.
+func annotateClaudeThinking(ctx context.Context, models []Model, cmd Command) {
+	mapping := loadClaudeThinkingByModel(ctx, cmd)
+	for i := range models {
+		if t, ok := mapping[models[i].ID]; ok && t != nil {
+			models[i].Thinking = t
 		}
 	}
-	return help.flag
 }
 
-func loadClaudeEffortHelp(ctx context.Context, cmd Command) claudeEffortHelp {
+func loadClaudeThinkingByModel(ctx context.Context, cmd Command) map[string]*ModelThinking {
 	if cmd.Path == "" {
 		cmd.Path = "claude"
 	}
@@ -158,45 +152,59 @@ func loadClaudeEffortHelp(ctx context.Context, cmd Command) claudeEffortHelp {
 	if cached, ok := thinkingCacheGet(key); ok {
 		return cached
 	}
-	help := readClaudeEffortHelp(ctx, cmd)
-	thinkingCachePut(key, help)
-	return help
+
+	superset := claudeEffortSuperset(ctx, cmd)
+	result := map[string]*ModelThinking{}
+	for _, m := range claudeStaticModels() {
+		allow := claudeModelEffortAllow[m.ID]
+		levels := projectClaudeLevels(superset, allow)
+		if len(levels) == 0 {
+			continue
+		}
+		result[m.ID] = &ModelThinking{
+			SupportedLevels: levels,
+			DefaultLevel:    "medium",
+		}
+	}
+	thinkingCachePut(key, result)
+	return result
 }
 
-// readClaudeEffortHelp runs `claude --help`. When its output can't be
-// captured at all the binary's vocabulary is unknown, and the picker still
-// gets the conservative static subset so it stays usable.
-func readClaudeEffortHelp(ctx context.Context, runtimeCmd Command) claudeEffortHelp {
+// claudeEffortSuperset returns the parsed `--effort` value list. When
+// the help output can't be captured at all it returns the static
+// fallback rather than nothing so callers can still render a usable
+// picker.
+func claudeEffortSuperset(ctx context.Context, runtimeCmd Command) []string {
 	cmd := runtimeCmd.exec(ctx, "--help")
 	hideAgentWindow(cmd)
 	out, err := combinedOutputOwned(cmd, runtimeCmd.logger)
 	if err != nil {
-		return claudeEffortHelp{picker: append([]string(nil), claudeStaticEffortFallback...)}
+		return append([]string(nil), claudeStaticEffortFallback...)
 	}
-	return claudeEffortHelpFromText(string(out))
+	return claudeEffortLevelsFromHelp(string(out))
 }
 
-// claudeEffortHelpFromText reads a successfully captured `claude --help`.
-// Three cases:
-//   - the value list parsed → it is both the binary's vocabulary and the
-//     picker;
+// claudeEffortLevelsFromHelp decides the effort superset from a
+// successfully captured `claude --help`. Three cases:
+//   - the value list parsed → use it verbatim;
 //   - `--effort` is advertised but the value list didn't parse → help
-//     format drifted. The vocabulary is unknown, so nothing is vetoed, and
-//     the picker falls back to the last known good superset;
-//   - `--effort` is absent entirely → the installed CLI predates the flag.
-//     Its vocabulary is empty and the picker offers nothing: injecting
-//     --effort would make such a binary reject the launch with
-//     `error: unknown option '--effort'` — hard-failing every task for an
-//     agent with a persisted thinking_level instead of degrading to a plain
-//     run.
-func claudeEffortHelpFromText(helpText string) claudeEffortHelp {
-	if parsed := parseClaudeEffortHelp(helpText); len(parsed) > 0 {
-		return claudeEffortHelp{flag: parsed, picker: parsed}
+//     format drifted; fall back to the last known good superset so
+//     newer levels are still offered until we hand-edit the fallback;
+//   - `--effort` is absent entirely → the installed CLI predates the
+//     flag. Return no levels: offering any would let the daemon pass
+//     ValidateThinkingLevel and inject --effort, which such a binary
+//     rejects with `error: unknown option '--effort'` — hard-failing
+//     every task for an agent with a persisted thinking_level instead
+//     of degrading to a plain run.
+func claudeEffortLevelsFromHelp(helpText string) []string {
+	parsed := parseClaudeEffortHelp(helpText)
+	if len(parsed) > 0 {
+		return parsed
 	}
 	if strings.Contains(helpText, "--effort") {
-		return claudeEffortHelp{picker: append([]string(nil), claudeStaticEffortFullSuperset...)}
+		return append([]string(nil), claudeStaticEffortFullSuperset...)
 	}
-	return claudeEffortHelp{flag: []string{}}
+	return nil
 }
 
 // parseClaudeEffortHelp extracts the comma-separated value list from a
@@ -218,9 +226,12 @@ func parseClaudeEffortHelp(helpText string) []string {
 	return out
 }
 
-func claudeThinkingLevels(values []string) []ThinkingLevel {
-	out := make([]ThinkingLevel, 0, len(values))
-	for _, value := range values {
+func projectClaudeLevels(superset []string, allow map[string]bool) []ThinkingLevel {
+	out := make([]ThinkingLevel, 0, len(superset))
+	for _, value := range superset {
+		if allow != nil && !allow[value] {
+			continue
+		}
 		label, ok := claudeEffortLabel[value]
 		if !ok {
 			// New value the daemon hasn't been taught yet — surface
@@ -234,24 +245,25 @@ func claudeThinkingLevels(values []string) []ThinkingLevel {
 
 // ── Codex ────────────────────────────────────────────────────────────
 //
-// `codex debug models` is the structured discovery hook for the live visible
-// model catalog, each model's reasoning catalog, and service tiers. OpenAI
-// added the command in Codex 0.122.0 (openai/codex #18625). Older versions,
-// failed invocations, and malformed/empty payloads use the bundled catalog and
-// then codexStaticModels so the picker remains usable offline.
+// `codex debug models --bundled` is the structured discovery hook for the
+// visible model catalog, each model's reasoning catalog, and service tiers. OpenAI added
+// the command and `--bundled` flag together in Codex 0.122.0 (openai/codex
+// #18625). Older versions, failed invocations, and malformed/empty payloads
+// use codexStaticModels so the picker remains usable.
 //
 // We prefer this over the older config-error probe trick because:
 //   1. It gives us per-model subsets without hand-maintained tables.
 //   2. The schema is structured and has been stable since its 0.122.0 debut.
 //   3. It doesn't pollute stderr with an intentional misconfiguration.
 //
-// The subcommand emits JSON on stdout by default — there is no `--output json`
-// flag (a prior version of this code passed one and silently failed on
-// 0.131.0). The live form matters because Codex can receive new account-visible
-// models without a CLI release; `--bundled` only reflects the binary's compiled
-// snapshot. A failed live refresh falls back to `--bundled`, marked
-// non-authoritative so neither daemon nor server caches pin it after the
-// network recovers.
+// The subcommand emits JSON on stdout by default — there is no
+// `--output json` flag (a prior version of this code passed one and
+// silently failed on 0.131.0). We add `--bundled` to skip the network
+// refresh: discovery runs on every daemon poll and a network hop here
+// would block the picker behind whatever the user's connection allows.
+// The bundled catalog is what determines which `model_reasoning_effort`
+// tokens the local binary actually accepts, which is the only thing we
+// need for validation.
 //
 // The static fallback deliberately mirrors a recently verified bundled
 // model/thinking catalog. It does not guess service-tier availability.
@@ -260,84 +272,20 @@ func claudeThinkingLevels(values []string) []ThinkingLevel {
 // value, matching Codex's own TUI (`Extra high`, `Minimal`, …) so
 // users see the same labels across our picker and `codex /model`.
 var codexEffortLabel = map[string]string{
-	"none":       "None",
-	"minimal":    "Minimal",
-	"low":        "Low",
-	"medium":     "Medium",
-	"high":       "High",
-	"xhigh":      "Extra high",
-	"max":        "Max",
-	"ultra":      "Ultra",
-	"persistent": "Persistent",
+	"none":    "None",
+	"minimal": "Minimal",
+	"low":     "Low",
+	"medium":  "Medium",
+	"high":    "High",
+	"xhigh":   "Extra high",
+	"max":     "Max",
+	"ultra":   "Ultra",
 }
 
-const (
-	minCodexDebugModelsVersion = "0.122.0"
-	// Codex 0.133.0 is the first stable release containing the request-only
-	// `default` sentinel added by openai/codex#23537.
-	minCodexExplicitStandardServiceTierVersion = "0.133.0"
-	// Codex 0.138.0-alpha.4 is the first build whose app-server accepts any
-	// non-empty effort the model advertises. Earlier `turn/start` schemas,
-	// including 0.138.0-alpha.1 through alpha.3, pin effort to
-	// codexFixedEffortVocabulary and reject anything else.
-	minCodexDynamicEffortVersion    = "0.138.0"
-	minCodexDynamicEffortPrerelease = "alpha.4"
-)
-
-// codexFixedEffortVocabulary is the effort enum Codex app-server accepted
-// before 0.138.0-alpha.4 (see minCodexDynamicEffortVersion).
-var codexFixedEffortVocabulary = []string{"none", "minimal", "low", "medium", "high", "xhigh"}
-
-// codexCLIThinkingLevels reports the effort vocabulary the installed Codex
-// binary enforces regardless of model: the fixed enum before
-// minCodexDynamicEffortVersion-minCodexDynamicEffortPrerelease, otherwise nil
-// (validated per model by Codex). parseSemver ignores pre-release suffixes, so
-// 0.138.0 pre-releases are ordered here per SemVer.
-func codexCLIThinkingLevels(version string) []string {
-	fixed := slices.Clone(codexFixedEffortVocabulary)
-	if !codexVersionAtLeast(version, minCodexDynamicEffortVersion) {
-		return fixed
-	}
-	if codexVersionAtLeast(version, "0.138.1") {
-		return nil
-	}
-	m := codexPrereleaseRe.FindStringSubmatch(version)
-	if m == nil || comparePrerelease(m[1], minCodexDynamicEffortPrerelease) >= 0 {
-		return nil
-	}
-	return fixed
-}
-
-var codexPrereleaseRe = regexp.MustCompile(`\d+\.\d+\.\d+-([0-9A-Za-z.-]+)`)
-
-// comparePrerelease orders two SemVer pre-release strings: identifiers are
-// compared left to right, numeric ones numerically and below alphanumeric
-// ones, and a shorter list sorts first when all shared identifiers match.
-func comparePrerelease(a, b string) int {
-	as, bs := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < len(as) && i < len(bs); i++ {
-		an, aErr := strconv.Atoi(as[i])
-		bn, bErr := strconv.Atoi(bs[i])
-		switch {
-		case aErr == nil && bErr == nil:
-			if c := cmp.Compare(an, bn); c != 0 {
-				return c
-			}
-		case aErr == nil:
-			return -1
-		case bErr == nil:
-			return 1
-		default:
-			if c := strings.Compare(as[i], bs[i]); c != 0 {
-				return c
-			}
-		}
-	}
-	return cmp.Compare(len(as), len(bs))
-}
+const minCodexDebugModelsVersion = "0.122.0"
 
 // codexDebugModelsResponse mirrors the JSON shape emitted by
-// `codex debug models` (Codex 0.122.0+). Only the fields we
+// `codex debug models --bundled` (Codex 0.122.0+). Only the fields we
 // consume are typed; unknown keys are ignored.
 type codexDebugModelsResponse struct {
 	Models []codexDebugModel `json:"models"`
@@ -363,108 +311,59 @@ type codexDebugServiceTier struct {
 	Description string `json:"description"`
 }
 
-// discoverCodexCatalog returns the installed Codex binary's live visible
+// discoverCodexModels returns the installed Codex binary's bundled visible
 // catalog, including reasoning metadata. Version detection happens before the
 // debug command so old binaries do not log a predictable "unknown command"
 // failure on every cache refresh.
-func discoverCodexCatalog(ctx context.Context, cmd Command) Catalog {
+func discoverCodexModels(ctx context.Context, cmd Command) []Model {
 	if cmd.Path == "" {
 		cmd.Path = "codex"
 	}
 	version, err := DetectVersion(ctx, cmd)
+	if err != nil || !codexSupportsDebugModels(version) {
+		return codexStaticModels()
+	}
+
+	raw, err := runCodexDebugModels(ctx, cmd)
 	if err != nil {
-		return Catalog{Models: codexStaticModels(), Fallback: true}
+		return codexStaticModels()
 	}
-	supportsExplicitStandard := codexSupportsExplicitStandardServiceTier(version)
-	cliLevels := codexCLIThinkingLevels(version)
-	if !codexSupportsDebugModels(version) {
-		return Catalog{
-			Models:            annotateCodexExplicitStandardServiceTier(codexStaticModels(), supportsExplicitStandard),
-			Fallback:          true,
-			CLIThinkingLevels: cliLevels,
-		}
+	models, err := parseCodexModelCatalog(raw)
+	if err != nil || len(models) == 0 {
+		return codexStaticModels()
 	}
-
-	liveCtx, cancel := context.WithTimeout(ctx, codexLiveCatalogTimeout)
-	raw, err := runCodexDebugModels(liveCtx, cmd, codexDebugModelsArgs...)
-	cancel()
-	if err == nil {
-		models, parseErr := parseCodexModelCatalog(raw)
-		if parseErr == nil && len(models) > 0 {
-			return Catalog{
-				Models:            annotateCodexExplicitStandardServiceTier(models, supportsExplicitStandard),
-				CLIThinkingLevels: cliLevels,
-			}
-		}
-	}
-
-	raw, err = runCodexDebugModels(ctx, cmd, codexBundledDebugModelsArgs...)
-	if err == nil {
-		models, parseErr := parseCodexModelCatalog(raw)
-		if parseErr == nil && len(models) > 0 {
-			return Catalog{
-				Models:            annotateCodexExplicitStandardServiceTier(models, supportsExplicitStandard),
-				Fallback:          true,
-				CLIThinkingLevels: cliLevels,
-			}
-		}
-	}
-	return Catalog{
-		Models:            annotateCodexExplicitStandardServiceTier(codexStaticModels(), supportsExplicitStandard),
-		Fallback:          true,
-		CLIThinkingLevels: cliLevels,
-	}
+	return models
 }
 
 func codexSupportsDebugModels(version string) bool {
-	return codexVersionAtLeast(version, minCodexDebugModelsVersion)
-}
-
-func codexSupportsExplicitStandardServiceTier(version string) bool {
-	return codexVersionAtLeast(version, minCodexExplicitStandardServiceTierVersion)
-}
-
-func codexVersionAtLeast(version, minimumVersion string) bool {
 	parsed, err := parseSemver(version)
 	if err != nil {
 		return false
 	}
-	minimum, err := parseSemver(minimumVersion)
+	minimum, err := parseSemver(minCodexDebugModelsVersion)
 	if err != nil {
 		return false
 	}
 	return !parsed.lessThan(minimum)
 }
 
-func annotateCodexExplicitStandardServiceTier(models []Model, supported bool) []Model {
-	if !supported {
-		return models
-	}
-	for i := range models {
-		models[i].SupportsExplicitStandardServiceTier = true
-	}
-	return models
-}
+// codexDebugModelsArgs is the argv we pass to discover the local Codex
+// catalog. Kept as a package-level var (not a literal at the call site)
+// so tests can assert the exact form a real `codex` invocation receives,
+// not just the parser behavior on a fixture string. The argv shape is
+// the contract that broke under PR1 review; the test that pins it sits
+// in thinking_test.go.
+var codexDebugModelsArgs = []string{"debug", "models", "--bundled"}
 
-const codexLiveCatalogTimeout = 15 * time.Second
-
-// codexDebugModelsArgs is the argv we pass for the authoritative live catalog.
-// codexBundledDebugModelsArgs is the offline fallback. Kept as package-level
-// vars so tests can assert the exact form a real `codex` invocation receives.
-var (
-	codexDebugModelsArgs        = []string{"debug", "models"}
-	codexBundledDebugModelsArgs = []string{"debug", "models", "--bundled"}
-)
-
-func runCodexDebugModels(ctx context.Context, runtimeCmd Command, args ...string) ([]byte, error) {
-	cmd := runtimeCmd.exec(ctx, args...)
+func runCodexDebugModels(ctx context.Context, runtimeCmd Command) ([]byte, error) {
+	cmd := runtimeCmd.exec(ctx, codexDebugModelsArgs...)
 	hideAgentWindow(cmd)
 	return outputOwned(cmd, runtimeCmd.logger)
 }
 
 // parseCodexModelCatalog projects the CLI's raw catalog into the daemon wire
 // model. Hidden entries are intentionally excluded to match Codex's own model
-// picker; the first visible entry is the catalog's preferred default.
+// picker; the first visible entry is the bundled catalog's preferred default.
 func parseCodexModelCatalog(raw []byte) ([]Model, error) {
 	var resp codexDebugModelsResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -496,16 +395,6 @@ func parseCodexModelCatalog(raw []byte) ([]Model, error) {
 
 func normalizeCodexModelLabel(id, label string) string {
 	switch id {
-	case "gpt-6-astra":
-		return "GPT-6 Astra"
-	case "gpt-6.1-sol":
-		return "GPT-6.1 Sol"
-	case "gpt-6.1-terra":
-		return "GPT-6.1 Terra"
-	case "gpt-6-sol":
-		return "GPT-6 Sol"
-	case "gpt-6-luna":
-		return "GPT-6 Luna"
 	case "gpt-5.6-sol":
 		return "GPT-5.6 Sol"
 	case "gpt-5.6-terra":
@@ -730,25 +619,12 @@ func catalogLoader(ctx context.Context, providerType string, cmd Command) func()
 //     "unknown model → reject" (the misjudgement flagged in an earlier
 //     review). opencode has no single default, so it accepts a level any
 //     advertised model supports.
-//   - omp: fails closed for the same reason by a different route — see
-//     ThinkingRequiresExplicitModel.
-//
-// Only a catalog discovery verified may reject a level. A fallback or empty
-// catalog (see Catalog.Verified) answers with errUnverifiedCatalog, which the
-// daemon treats like any lookup failure: the saved level goes to the CLI
-// unchanged. The one thing still enforced there is the binary's own effort
-// vocabulary (Catalog.CLIThinkingLevels) — a Claude CLI without `--effort`
-// rejects the launch outright, whatever model it would have run.
 //
 // The lookup goes through ListModels so it sees the *current* CLI
 // catalog (including dynamic discovery for codex), not just a static
 // map. The function is intentionally pure of HTTP concerns so the
 // daemon's pre-execution guard and the server's UpdateAgent gate can
 // share the same source of truth.
-//
-// An explicit Claude model absent from both the selectable and unavailable
-// lists is also unknown: list_models is a picker, not an exhaustive list of
-// accepted --model values. Its saved effort passes through with a lookup error.
 func ValidateThinkingLevel(ctx context.Context, providerType string, cmd Command, model, value string) (bool, error) {
 	return ValidateThinkingLevelWith(catalogLoader(ctx, providerType, cmd), providerType, model, value)
 }
@@ -765,46 +641,19 @@ func ValidateThinkingLevel(ctx context.Context, providerType string, cmd Command
 // (#3729, MUL-5549), so each read costs the ceiling again on a logged-out or
 // timing-out runtime (MUL-6471 review).
 func ValidateThinkingLevelWith(loadCatalog func() (Catalog, error), providerType, model, value string) (bool, error) {
-	check, err := CheckThinkingLevelWith(loadCatalog, providerType, model, value)
-	return check.Valid, err
-}
-
-// ThinkingLevelCheck distinguishes a confirmed rejection from a capability
-// lookup that failed. Reason describes only confirmed rejections; lookup errors
-// leave the saved level for the CLI to resolve.
-type ThinkingLevelCheck struct {
-	Valid  bool
-	Reason string
-}
-
-// CheckThinkingLevelWith also explains a rejected level so the daemon can
-// disclose the fallback in the task transcript. The catalog is loaded at most
-// once, just as in ValidateThinkingLevelWith.
-func CheckThinkingLevelWith(loadCatalog func() (Catalog, error), providerType, model, value string) (ThinkingLevelCheck, error) {
 	if value == "" {
-		return ThinkingLevelCheck{Valid: true}, nil
+		return true, nil
 	}
-	// Empty-model fail-closed, checked BEFORE the catalog load so the outcome is
-	// deterministic even when discovery would error. That ordering is the whole
-	// point: on a lookup error the daemon passes the level through to the CLI
-	// (see its thinking_level guard), which is exactly what must not happen for
-	// a provider whose effective model we cannot know.
-	if model == "" && ThinkingRequiresExplicitModel(providerType) {
-		return ThinkingLevelCheck{Reason: fmt.Sprintf("%s requires an explicit model", providerType)}, nil
+	// Codex empty-model fail-closed (see doc comment). Checked before the
+	// catalog load so the outcome is deterministic even when discovery would
+	// error — an errored lookup makes the daemon pass the level through, which
+	// is exactly what we must NOT do for an unresolved codex model.
+	if model == "" && providerType == "codex" {
+		return false, nil
 	}
 	catalog, err := loadCatalog()
 	if err != nil {
-		return ThinkingLevelCheck{}, err
-	}
-	if catalog.CLIThinkingLevels != nil && !slices.Contains(catalog.CLIThinkingLevels, value) {
-		reason := "the installed CLI does not accept this thinking level"
-		if len(catalog.CLIThinkingLevels) == 0 {
-			reason = "the installed CLI does not support thinking-level control"
-		}
-		return ThinkingLevelCheck{Reason: reason}, nil
-	}
-	if !catalog.Verified() {
-		return ThinkingLevelCheck{}, fmt.Errorf("%w; cannot validate %s thinking level %q", errUnverifiedCatalog, providerType, value)
+		return false, err
 	}
 	models := catalog.Models
 	target := modelIDForCapabilityLookup(providerType, model)
@@ -815,119 +664,38 @@ func CheckThinkingLevelWith(loadCatalog func() (Catalog, error), providerType, m
 		// closed rather than guessing.
 		for _, m := range models {
 			if m.Default {
-				// Normalise like the requested and catalog IDs: a Claude
-				// default reported with its context-window tag
-				// (`claude-opus-5[1m]`) would otherwise never match the
-				// normalised catalog entry, so every default-model task
-				// would drop the user's --effort (#12863).
-				target = modelIDForCapabilityLookup(providerType, m.ID)
+				target = m.ID
 				break
 			}
 		}
 		if target == "" {
-			// opencode has no single default model, so it accepts a level any
-			// advertised model supports. Providers that instead require a pinned
-			// model never reach here — they were already rejected above.
 			if providerType == "opencode" {
-				if anyModelSupportsThinkingValue(models, value) {
-					return ThinkingLevelCheck{Valid: true}, nil
-				}
-				return ThinkingLevelCheck{Reason: "no discovered model supports this thinking level"}, nil
+				return anyModelSupportsThinkingValue(models, value), nil
 			}
-			return ThinkingLevelCheck{Reason: "the runtime's default model could not be resolved"}, nil
-		}
-	}
-	if providerType == "claude" {
-		for _, unavailable := range catalog.Unavailable {
-			if modelIDForCapabilityLookup(providerType, unavailable.ID) == target {
-				return ThinkingLevelCheck{Reason: fmt.Sprintf("model %q is unavailable in the installed CLI", target)}, nil
-			}
+			return false, nil
 		}
 	}
 	for _, m := range models {
-		// Normalise the catalog side too, not just the requested model. Claude
-		// discovery reports what the CLI would really run, and that includes
-		// the context-window tag (`claude-opus-5[1m]`), while target has
-		// already had it stripped. Comparing raw IDs would miss every tagged
-		// entry and fail the level closed, silently dropping the user's
-		// --effort (MUL-6961).
-		if modelIDForCapabilityLookup(providerType, m.ID) != target {
+		if m.ID != target {
 			continue
 		}
 		if m.Thinking == nil {
-			return ThinkingLevelCheck{Reason: fmt.Sprintf("model %q does not advertise thinking-level control", target)}, nil
+			return false, nil
 		}
 		for _, lvl := range m.Thinking.SupportedLevels {
 			if lvl.Value == value {
-				return ThinkingLevelCheck{Valid: true}, nil
+				return true, nil
 			}
 		}
-		return ThinkingLevelCheck{Reason: fmt.Sprintf("model %q does not support this thinking level", target)}, nil
+		return false, nil
 	}
-	// A successful Codex discovery can silently return its bundled catalog.
-	// Omission does not establish that an explicit model rejects the effort.
-	if providerType == "codex" {
-		return ThinkingLevelCheck{}, fmt.Errorf("%w for model %q; cannot validate codex thinking level %q", errUnverifiedCatalog, model, value)
-	}
-	// Claude's picker lists selected family versions, not every model --model
-	// accepts. An omitted explicit model therefore has unknown capabilities.
-	// Keep malformed context modifiers rejected rather than treating them as
-	// independent model IDs, and never bypass an explicit unavailable row.
-	if providerType == "claude" && model != "" && !strings.ContainsAny(target, "[]") {
-		return ThinkingLevelCheck{}, fmt.Errorf("%w for model %q; cannot validate claude thinking level %q", errUnverifiedCatalog, model, value)
-	}
-	return ThinkingLevelCheck{Reason: fmt.Sprintf("model %q was not found in the runtime catalog", target)}, nil
-}
-
-// errUnverifiedCatalog means the catalog cannot establish the capability,
-// either because discovery failed or because a Claude or Codex catalog omitted
-// the explicit model. The daemon passes the saved value through on this error.
-var errUnverifiedCatalog = errors.New("model discovery could not verify the capability")
-
-// ThinkingRequiresExplicitModel reports whether a provider refuses to carry an
-// effort unless a model is pinned, because its empty-model resolution happens
-// somewhere Multica cannot observe:
-//
-//   - codex: the effective model comes from the local config.toml and can be any
-//     installed model, so borrowing the catalog's Default entry would green-light
-//     levels the configured model may not support (MUL-4347).
-//   - omp: its `models --json` catalog marks no default at all and sorts by
-//     provider/id, so no entry here is the one that would run. At task time omp
-//     resolves its own default role model and clamps the requested level to what
-//     THAT model supports, so a level validated against any other entry is not
-//     the level that runs (MUL-7412).
-//
-// Both are checked before any catalog read, so discovery failing cannot turn
-// into "pass the level through".
-func ThinkingRequiresExplicitModel(providerType string) bool {
-	switch providerType {
-	case "codex", "omp":
-		return true
-	}
-	return false
-}
-
-// ThinkingLevelRejectedWithoutModel reports whether the API should refuse to
-// STORE an effort that has no pinned model, instead of storing it and leaving
-// the daemon to drop it at launch.
-//
-// Deliberately narrower than ThinkingRequiresExplicitModel. codex shares the
-// execution constraint but predates this check: agents out there already hold an
-// effort alongside an empty model, and 400ing that combination would block
-// unrelated edits to them, so codex stays grandfathered and the daemon keeps
-// dropping the level. omp has no such history — persisting an effort at all was
-// impossible before MUL-7412 — so it is strict from the start and the invalid
-// combination never reaches storage.
-func ThinkingLevelRejectedWithoutModel(providerType string) bool {
-	return providerType == "omp"
+	return false, nil
 }
 
 // ValidateServiceTier reports whether value is advertised by the current
 // Codex catalog for the explicit model. An empty value is always valid and
-// means "inherit runtime configuration". Codex's "default" sentinel is valid
-// only when the daemon's installed CLI reports support for explicit standard
-// routing. An empty Codex model otherwise fails closed because its effective
-// model comes from config.toml and may not support the requested tier.
+// means "inherit runtime configuration". An empty Codex model fails closed:
+// its effective model comes from config.toml and may not support the tier.
 func ValidateServiceTier(ctx context.Context, providerType string, cmd Command, model, value string) (bool, error) {
 	return ValidateServiceTierWith(catalogLoader(ctx, providerType, cmd), providerType, model, value)
 }
@@ -938,31 +706,12 @@ func ValidateServiceTierWith(loadCatalog func() (Catalog, error), providerType, 
 	if value == "" {
 		return true, nil
 	}
-	if providerType != "codex" {
-		return false, nil
-	}
-	if value != codexStandardServiceTier && model == "" {
+	if providerType != "codex" || model == "" {
 		return false, nil
 	}
 	catalog, err := loadCatalog()
 	if err != nil {
 		return false, err
-	}
-	// Explicit standard routing is a CLI-version capability, not a per-model
-	// one: discoverCodexCatalog stamps it on every entry, fallback entries
-	// included, from the installed version alone. Resolve it before the
-	// unverified-catalog pass-through below: an old CLI must never receive
-	// "default" just because discovery failed.
-	if value == codexStandardServiceTier {
-		for _, candidate := range catalog.Models {
-			if candidate.SupportsExplicitStandardServiceTier {
-				return true, nil
-			}
-		}
-		return false, nil
-	}
-	if !catalog.Verified() {
-		return false, fmt.Errorf("%w; cannot validate %s service tier %q", errUnverifiedCatalog, providerType, value)
 	}
 	for _, m := range catalog.Models {
 		if m.ID != model {
@@ -1024,37 +773,18 @@ var providerThinkingEnums = map[string]map[string]bool{
 		"xhigh":   true,
 		"max":     true,
 	},
+	// Freehand's --effort takes exactly these five and forwards the level to
+	// the model unchanged; per-model support is the provider's business.
+	"freehand": {
+		"low":    true,
+		"medium": true,
+		"high":   true,
+		"xhigh":  true,
+		"max":    true,
+	},
 	// Pi owns a fixed CLI vocabulary; RPC discovery narrows this universe to
 	// the exact subset supported by each model before execution.
 	"pi": {
-		"off":     true,
-		"minimal": true,
-		"low":     true,
-		"medium":  true,
-		"high":    true,
-		"xhigh":   true,
-		"max":     true,
-	},
-	// muse takes Meta Muse Code's closed MSP vocabulary, declared on the
-	// `reasoningEffort` field of `turn/start`. The host re-validates the tier
-	// against the session model before it samples, so this list is the
-	// provider universe, not a per-model promise.
-	"muse": {
-		"none":    true,
-		"minimal": true,
-		"low":     true,
-		"medium":  true,
-		"high":    true,
-		"xhigh":   true,
-		"max":     true,
-		"ultra":   true,
-	},
-	// omp (Oh-My-Pi) dispatches to the pi backend (see BuiltinRuntimes), so it
-	// inherits pi's fixed CLI vocabulary; discoverOmpModels narrows it to each
-	// model's advertised efforts before execution. `auto` is deliberately absent
-	// even though omp's --thinking accepts it — see ompThinkingFromCatalogEntry
-	// (MUL-7412).
-	"omp": {
 		"off":     true,
 		"minimal": true,
 		"low":     true,
@@ -1078,10 +808,6 @@ var thinkingDynamicCatalogProviders = map[string]bool{
 	"grok":     true,
 	"opencode": true,
 	"kimi":     true,
-	// Kiro's model command options advertise per-model effortLevels. Its
-	// native effort command applies the override to fresh and loaded sessions.
-	"kiro":  true,
-	"zcode": true,
 }
 
 // acpCatalogThinkingProviders are the ACP runtimes that discover their effort
@@ -1134,15 +860,6 @@ var acpCatalogThinkingProviders = map[string]bool{
 	"hermes": true,
 	// dim (dimcode 0.3.10+): session/new advertises thought_level.
 	"dim": true,
-	// mcode (MiniMax Code 0.7.4): session/new advertises option id
-	// `thinkingEffort` (category `thought_level`) built from the selected
-	// model's own effortOptions, and set_config_option validates the level
-	// against that list before re-selecting the session model with
-	// `thinking.effort`. A real run on `m:minimax:MiniMax-M4:v:thinking`
-	// produced 166 thought characters at `low` and 331 at `max` for the same
-	// prompt, so the level reaches the provider request. The option disappears
-	// for variants that do not think, so the catalog is per model.
-	"mcode": true,
 }
 
 // usesDynamicThinkingCatalog reports whether a provider's effort vocabulary is

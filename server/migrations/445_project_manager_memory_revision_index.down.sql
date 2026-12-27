@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY project_manager_memory_revision_key;

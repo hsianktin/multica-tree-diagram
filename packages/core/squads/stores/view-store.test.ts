@@ -35,6 +35,14 @@ afterEach(() => {
 });
 
 describe("useSquadsViewStore", () => {
+  it("defaults to 'mine'", () => {
+    expect(useSquadsViewStore.getState().scope).toBe("mine");
+  });
+
+  it("setScope mutates the store", () => {
+    useSquadsViewStore.getState().setScope("all");
+    expect(useSquadsViewStore.getState().scope).toBe("all");
+  });
 
   it("partialize persists view prefs (no actions) under the workspace-namespaced key", async () => {
     setCurrentWorkspace("acme", "ws_a");
@@ -75,7 +83,7 @@ describe("useSquadsViewStore", () => {
     expect(useSquadsViewStore.getState().scope).toBe("mine");
   });
 
-  it("resets to no choice when switching to a workspace with no persisted value", async () => {
+  it("resets to 'mine' when switching to a workspace with no persisted value", async () => {
     localStorage.setItem(
       "multica_squads_view:acme",
       JSON.stringify({ state: { scope: "all" }, version: 0 }),
@@ -89,7 +97,7 @@ describe("useSquadsViewStore", () => {
     setCurrentWorkspace("beta", "ws_b");
     await flush();
     await flush();
-    expect(useSquadsViewStore.getState().scope).toBeNull();
+    expect(useSquadsViewStore.getState().scope).toBe("mine");
     expect(localStorage.getItem("multica_squads_view:acme")).not.toBeNull();
   });
 });

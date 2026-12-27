@@ -67,7 +67,6 @@ vi.mock("../issues/components/issue-mention-card", () => ({
 }));
 
 vi.mock("../projects/components/project-chip", () => ({
-  useChipProject: () => undefined,
   ProjectChip: ({ projectId }: { projectId: string }) => (
     <span data-testid="project-chip">{projectId}</span>
   ),
@@ -193,5 +192,31 @@ describe("bare entity URLs in readonly content", () => {
     expect(queryByTestId("project-chip")).toBeNull();
     expect(queryByTestId("issue-chip")).toBeNull();
     expect(container.querySelector("a")).not.toBeNull();
+  });
+});
+
+describe("inline text references", () => {
+  it("keeps each destination and accessible label, including formatted labels", () => {
+    const { getByRole } = renderContent(
+      "[回复](#comment-a1) [**Project**](/acme/projects) [Docs](https://example.org/page) [Email](mailto:test@example.org) [File](/api/attachments/a/download)",
+    );
+    for (const [label, href, icon] of [
+      ["回复", "#comment-a1", "corner-down-right"],
+      ["Project", "/acme/projects", "link-2"],
+      ["Docs", "https://example.org/page", "arrow-up-right"],
+      ["Email", "mailto:test@example.org", "mail"],
+      ["File", "/api/attachments/a/download", "paperclip"],
+    ] as const) {
+      const link = getByRole("link", { name: label });
+      expect(link).toHaveAttribute("href", href);
+      expect(link).toHaveClass("inline-reference", "max-w-[min(18rem,100%_-_0.25rem)]");
+      expect(link.querySelector("svg")).toHaveClass(`lucide-${icon}`);
+      expect(link.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    }
+  });
+
+  it("does not turn an unsafe destination into a clickable chip", () => {
+    const { container } = renderContent("[unsafe](javascript:alert)");
+    expect(container.querySelector(".inline-reference")).toBeNull();
   });
 });

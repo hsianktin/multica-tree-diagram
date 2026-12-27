@@ -1,4 +1,4 @@
-import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { queryOptions } from "@tanstack/react-query";
 import { api } from "../api";
 import type { RuntimeModelsResult } from "../types/agent";
 
@@ -67,13 +67,8 @@ export const MODELS_GC_TIME_MS = 30 * 60_000;
 // window past what the server itself promises.
 export async function resolveRuntimeModels(
   runtimeId: string,
-  options: { force?: boolean; workspaceSlug?: string } = {},
 ): Promise<RuntimeModelsResult> {
-  const initial = await api.initiateListModels(
-    runtimeId,
-    options.force === true ? { force: true } : undefined,
-    options.workspaceSlug,
-  );
+  const initial = await api.initiateListModels(runtimeId);
   const start = Date.now();
   let current = initial;
   while (current.status === "pending" || current.status === "running") {
@@ -81,11 +76,7 @@ export async function resolveRuntimeModels(
       throw new Error("model discovery timed out");
     }
     await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-    current = await api.getListModelsResult(
-      runtimeId,
-      initial.id,
-      options.workspaceSlug,
-    );
+    current = await api.getListModelsResult(runtimeId, initial.id);
   }
   // Only an explicit `completed` is a catalog. Anything else — failed, timeout,
   // or a status this client does not know (newer server, or a response that fell
@@ -100,7 +91,6 @@ export async function resolveRuntimeModels(
   }
   return {
     models: current.models ?? [],
-    unavailableModels: current.unavailable_models ?? [],
     supported: current.supported !== false,
     cached: current.cached === true,
     cachedAt: current.cached_at,
@@ -124,34 +114,15 @@ export function staleTimeFor(data: RuntimeModelsResult | undefined): number {
   return data.cached ? 0 : LIVE_MODELS_STALE_TIME_MS;
 }
 
-export function runtimeModelsOptions(
-  runtimeId: string | null | undefined,
-  workspaceSlug?: string,
-) {
+export function runtimeModelsOptions(runtimeId: string | null | undefined) {
   return queryOptions({
     queryKey: runtimeId
       ? runtimeModelsKeys.forRuntime(runtimeId)
       : runtimeModelsKeys.all(),
-    queryFn: () => resolveRuntimeModels(runtimeId as string, { workspaceSlug }),
+    queryFn: () => resolveRuntimeModels(runtimeId as string),
     enabled: Boolean(runtimeId),
     staleTime: (query) => staleTimeFor(query.state.data),
     gcTime: MODELS_GC_TIME_MS,
     retry: false,
-  });
-}
-
-// refreshRuntimeModels is the explicit user refresh path. It reuses the
-// canonical query key so every model-dependent control updates together, while
-// its force flag skips the server's stale-while-revalidate catalog and waits
-// for the daemon's current answer.
-export function refreshRuntimeModels(
-  queryClient: QueryClient,
-  runtimeId: string,
-  workspaceSlug?: string,
-): Promise<RuntimeModelsResult> {
-  return queryClient.fetchQuery({
-    ...runtimeModelsOptions(runtimeId, workspaceSlug),
-    queryFn: () => resolveRuntimeModels(runtimeId, { force: true, workspaceSlug }),
-    staleTime: 0,
   });
 }

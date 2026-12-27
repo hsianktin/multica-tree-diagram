@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -169,14 +168,14 @@ func TestAutopilotCreateIssuePositionBelowCurrentMinimum(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&autopilot); err != nil {
 		t.Fatalf("decode autopilot: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteAutopilotByID, autopilot.ID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM autopilot WHERE id = $1`, autopilot.ID) })
 
 	queries := db.New(testPool)
 	ap, err := queries.GetAutopilot(ctx, parseUUID(autopilot.ID))
 	if err != nil {
 		t.Fatalf("GetAutopilot: %v", err)
 	}
-	run, _, err := testHandler.AutopilotService.DispatchAutopilotManual(ctx, ap, pgtype.UUID{}, nil, parseUUID(testUserID))
+	run, err := testHandler.AutopilotService.DispatchAutopilot(ctx, ap, pgtype.UUID{}, "manual", nil)
 	if err != nil {
 		t.Fatalf("DispatchAutopilot: %v", err)
 	}

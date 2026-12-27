@@ -4,12 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestNewDshBackend(t *testing.T) {
+	b, err := New("dsh", Config{ExecutablePath: "/nonexistent/dsh"})
+	if err != nil {
+		t.Fatalf("New(dsh): %v", err)
+	}
+	if _, ok := b.(*dshBackend); !ok {
+		t.Fatalf("New(dsh) returned %T", b)
+	}
+}
 
 func TestParseDshModelID(t *testing.T) {
 	got, err := parseDshModelID("deepseek-official/deepseek-v4%2Fflash")
@@ -143,6 +154,8 @@ printf '%s\n' '{"v":1,"type":"models","models":[{"id":"deepseek-official/deepsee
 func writeDshFixture(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dsh")
-	writeTestExecutable(t, path, []byte("#!/bin/sh\nset -eu\n"+body))
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return path
 }

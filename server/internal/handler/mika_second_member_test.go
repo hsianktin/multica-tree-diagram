@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // addSecondWorkspaceMember creates another member of the handler test
@@ -25,8 +24,8 @@ func addSecondWorkspaceMember(t *testing.T, email string) string {
 		t.Fatalf("create second member: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteChatSessionsWhere("creator_id = $1"), userID)
-		testPool.Exec(context.Background(), testutil.DeleteUserByID, userID)
+		testPool.Exec(context.Background(), `DELETE FROM chat_session WHERE creator_id = $1`, userID)
+		testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, userID)
 	})
 
 	if _, err := testPool.Exec(ctx, `
@@ -126,12 +125,12 @@ func TestCreateMikaAgent_RecoversFromAPartialBootstrap(t *testing.T) {
 		t.Fatal("first call returned no onboarding session")
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteChatSessionsWhere("creator_id = $1"), testUserID)
+		testPool.Exec(context.Background(), `DELETE FROM chat_session WHERE creator_id = $1`, testUserID)
 	})
 
 	// Stand in for "the session step failed after the agent committed".
 	if _, err := testPool.Exec(context.Background(),
-		testutil.DeleteChatSessionByID, first.OnboardingSession.ID); err != nil {
+		`DELETE FROM chat_session WHERE id = $1`, first.OnboardingSession.ID); err != nil {
 		t.Fatalf("drop session: %v", err)
 	}
 
@@ -185,7 +184,7 @@ func TestCreateMikaAgent_SessionIsPerMemberAndStable(t *testing.T) {
 		t.Fatal("Mika onboarding session must be marked as an explicit first-party Chat")
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteChatSessionsWhere("creator_id = $1"), testUserID)
+		testPool.Exec(context.Background(), `DELETE FROM chat_session WHERE creator_id = $1`, testUserID)
 	})
 
 	// A different title must not mint a second session — this is the retry

@@ -36,7 +36,6 @@ import {
   distanceBetween,
   midpointOf,
   panBy,
-  resizeTransform,
   wheelZoomFactor,
   zoomByAtCenter,
   zoomToAt,
@@ -130,7 +129,7 @@ export function useZoomCanvas({
 
     // offsetWidth/offsetHeight, NOT getBoundingClientRect: both viewers open
     // inside a container that scales in (`zoom-in-95` on the shared Dialog,
-    // motion's scale-in on the attachment viewer's stage). A client rect is
+    // motion's scale(0.95) on the attachment modal). A client rect is
     // transform-scaled, so measuring mid-animation would fit the content
     // against a viewport a few percent too small — and because ResizeObserver
     // reports the untransformed layout box, it never fires when the animation
@@ -155,9 +154,9 @@ export function useZoomCanvas({
   }, [viewportNode]);
 
   // Fit once, on first open — a layout effect, so the first painted frame is
-  // already fitted. Later viewport changes never snap a zoom the user chose
-  // back to fit (that would lose their place); only a view still at fit
-  // follows a resize, below.
+  // already fitted. Deliberately not re-fitting on later viewport changes: a
+  // theme switch re-renders the content at the same size, and silently
+  // snapping the user's zoom back to fit would lose their place.
   useLayoutEffect(() => {
     if (!ready || hasFittedRef.current) return;
     hasFittedRef.current = true;
@@ -180,16 +179,10 @@ export function useZoomCanvas({
     setTransform(computeFitTransform(contentSize, viewport));
   }, [contentKey, ready, contentSize, viewport]);
 
-  // Keep the content in view when the window/pane is resized under it — and
-  // keep a still-fitted image fitted (see `resizeTransform`).
-  const previousViewportRef = useRef(viewport);
+  // Keep the content in view when the window/pane is resized under it.
   useEffect(() => {
-    const previous = previousViewportRef.current;
-    previousViewportRef.current = viewport;
     if (!ready) return;
-    setTransform((current) =>
-      resizeTransform(current, contentSize, previous, viewport),
-    );
+    setTransform((current) => clampTransform(current, contentSize, viewport));
   }, [ready, contentSize, viewport]);
 
   const fit = useCallback(() => {

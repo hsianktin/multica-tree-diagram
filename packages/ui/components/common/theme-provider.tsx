@@ -15,7 +15,7 @@ export function ThemeProvider({
       disableTransitionOnChange
       {...props}
     >
-      <TooltipProvider>
+      <TooltipProvider delay={500}>
         {children}
       </TooltipProvider>
     </NextThemesProvider>

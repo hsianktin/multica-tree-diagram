@@ -178,15 +178,13 @@ func (b *qwenpawBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		defer close(resCh)
 		defer func() {
 			stdin.Close()
-			_ = waitOwnedProcessTree(cmd)
+			_ = cmd.Wait()
+			releaseProcessGroup(cmd)
 		}()
 
 		startTime := time.Now()
 		finalStatus := "completed"
 		var finalError string
-		// promptStopReason is the session/prompt stopReason, judged by
-		// failACPRunOnStopReason once every more specific outcome check ran.
-		var promptStopReason string
 		var sessionID string
 		var resumeRejected bool
 
@@ -206,8 +204,7 @@ func (b *qwenpawBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 			return
 		}
 
-		var mcpDropNotice string
-		mcpServers, mcpDropNotice = filterACPMcpServersForTurn(mcpServers, extractACPMcpCapabilities(initResult), "qwenpaw", b.cfg)
+		mcpServers = filterACPMcpServersByCapability(mcpServers, extractACPMcpCapabilities(initResult), "qwenpaw", b.cfg)
 
 		// 2. Create or resume a session.
 		cwd := opts.Cwd
@@ -302,7 +299,7 @@ func (b *qwenpawBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		_, err = c.request(runCtx, "session/prompt", map[string]any{
 			"sessionId": sessionID,
 			"prompt": []map[string]any{
-				{"type": "text", "text": userText + mcpDropNotice},
+				{"type": "text", "text": userText},
 			},
 		})
 		if err != nil {
@@ -323,10 +320,9 @@ func (b *qwenpawBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		} else {
 			select {
 			case pr := <-promptDone:
-				promptStopReason = pr.stopReason
 				if pr.stopReason == "cancelled" {
-					finalStatus = "aborted"
-					finalError = "qwenpaw cancelled the prompt"
+					duration := time.Since(startTime)
+					b.cfg.Logger.Info("qwenpaw prompt cancelled", "stopReason", pr.stopReason, "duration", duration.Round(time.Millisecond).String())
 				}
 				c.mergeUsage(pr.usage)
 			default:
@@ -347,9 +343,6 @@ func (b *qwenpawBackend) Execute(ctx context.Context, prompt string, opts ExecOp
 		outputMu.Unlock()
 
 		finalStatus, finalError = promoteACPResultOnProviderError(finalStatus, finalError, finalOutput, providerErr)
-		// session/prompt also answers successfully for a refused or capped turn;
-		// fail it here unless a more specific check above already explained it.
-		finalStatus, finalError = failACPRunOnStopReason("qwenpaw", finalStatus, finalError, promptStopReason)
 
 		u := c.accumulatedUsage()
 

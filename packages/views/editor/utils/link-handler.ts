@@ -5,12 +5,8 @@
  * (react-markdown link component), and link-hover-card (Open button).
  */
 
-import {
-  isGlobalPath,
-  isKnownWorkspacePath,
-  workspaceSlugForPath,
-} from "@multica/core/paths";
-import { isIssueIdentifier } from "@multica/ui/markdown/issue-identifiers";
+import { paths, isGlobalPath, isReservedSlug } from "@multica/core/paths";
+import { isIssueIdentifier } from "@multica/ui/markdown";
 import type { LinkClickIntent } from "../../navigation/click-intent";
 
 /**
@@ -25,20 +21,43 @@ import type { LinkClickIntent } from "../../navigation/click-intent";
  * as intentional. Only "/issues/..." style paths get auto-prefixed.
  */
 const WORKSPACE_ROUTE_SEGMENTS = new Set([
-  "docs",
   "usage",
   "issues",
   "projects",
   "autopilots",
   "agents",
   "chat",
+  "compute",
+  "home",
   "inbox",
   "my-issues",
   "runtimes",
   "skills",
-  "apps",
   "settings",
 ]);
+
+/**
+ * Report whether a path is a workspace-scoped app page — `/{slug}/...` where the
+ * first segment is a slug a workspace could actually own.
+ *
+ * The app origin also serves things the app router does not own: `/api/*`,
+ * `/uploads/*` (local-storage attachments, proxied by web), `/_next/*`,
+ * `/favicon.ico`, and the pre-workspace routes. Every one of those first
+ * segments is already a reserved slug, so the reserved list — the same one the
+ * backend enforces at workspace creation — answers this question without a
+ * parallel deny-list that has to be kept in sync with the backend's routes.
+ */
+function isWorkspaceScopedPath(pathname: string): boolean {
+  const first = pathname.split("/")[1] ?? "";
+  if (!first) return false;
+  let segment: string;
+  try {
+    segment = decodeURIComponent(first);
+  } catch {
+    return false;
+  }
+  return !isReservedSlug(segment.toLowerCase());
+}
 
 /**
  * Convert an absolute URL that points at a workspace page on this deployment's
@@ -70,13 +89,13 @@ export function toInternalAppPath(
   // Opaque origins (file:, data:) compare equal to each other; only real web
   // origins identify the app.
   if (target.protocol !== "http:" && target.protocol !== "https:") return null;
-  if (!workspaceSlugForPath(target.pathname)) return null;
+  if (!isWorkspaceScopedPath(target.pathname)) return null;
   return `${target.pathname}${target.search}${target.hash}`;
 }
 
-/** An in-app entity page addressed by a link — the kinds that have a chip. */
+/** An in-app entity page addressed by a link — the two kinds that have a chip. */
 export interface WorkspaceEntityRef {
-  kind: "issue" | "project" | "doc";
+  kind: "issue" | "project";
   /**
    * Entity id, decoded from the path. A UUID for either kind, or — for an
    * issue only — a bare identifier (`MUL-123`). Callers dispatch on the shape
@@ -97,7 +116,6 @@ export interface WorkspaceEntityRef {
 const ENTITY_ROUTE_SEGMENTS: Record<string, WorkspaceEntityRef["kind"]> = {
   issues: "issue",
   projects: "project",
-  docs: "doc",
 };
 
 const UUID_RE =
@@ -150,7 +168,7 @@ const RELATIVE_BASE = "https://link.invalid";
  * relative href resolves: anything carrying a host of its own fails the
  * comparison, which is the safe direction.
  */
-function toSameOriginPath(
+export function toSameOriginPath(
   href: string,
   appOrigin?: string | null,
 ): string | null {
@@ -204,7 +222,7 @@ export function parseWorkspaceEntityLink(
   let id: string | undefined;
   if (segments.length === 3) {
     const [first, second, third] = segments;
-    if (!first || !workspaceSlugForPath(path)) return null;
+    if (!first || isReservedSlug(first.toLowerCase())) return null;
     slug = first;
     route = second;
     id = third;
@@ -248,15 +266,9 @@ export function openLink(
   if (internalPath) {
     let path = internalPath;
     if (currentSlug && !isGlobalPath(path)) {
-      const firstSegment = path.split("/")[1];
-      if (
-        firstSegment &&
-        WORKSPACE_ROUTE_SEGMENTS.has(firstSegment) &&
-        !isKnownWorkspacePath(path)
-      ) {
-        // Path looks like /issues/abc (no slug) — prepend current slug. A
-        // member workspace whose slug happens to be a route name
-        // (/issues/issues/MUL-1) is already scoped and is left as is.
+      const firstSegment = path.split(/[/?#]/, 2)[1];
+      if (firstSegment && WORKSPACE_ROUTE_SEGMENTS.has(firstSegment)) {
+        // Path looks like /issues/abc (no slug) — prepend current slug.
         path = `/${currentSlug}${path}`;
       }
       // Otherwise the first segment is either already a slug (e.g. "acme" in
@@ -276,4 +288,26 @@ export function openLink(
 /** Check if a href is a mention protocol link (should not be opened as a regular link). */
 export function isMentionHref(href: string | null | undefined): href is string {
   return !!href && href.startsWith("mention://");
+}
+
+export function parseCommentHighlightHash(hash: string): string | undefined {
+  return /^#comment-([A-Za-z0-9_-]+)$/.exec(hash)?.[1];
+}
+
+// Skip the UUID → identifier route replacement for a previously opened issue.
+// Read the cache only on activation. Never fetch a destination just for a link.
+export function commentNavigationHref(
+  href: string,
+  slug: string | null,
+  appOrigin: string | null,
+  cachedIdentifier?: (id: string) => string | undefined,
+): string {
+  if (!slug || !cachedIdentifier) return href;
+  const fragment = href.indexOf("#");
+  if (fragment <= 0 || !parseCommentHighlightHash(href.slice(fragment))) return href;
+  const entity = parseWorkspaceEntityLink(href.slice(0, fragment), appOrigin);
+  if (entity?.kind !== "issue" || !UUID_RE.test(entity.id)) return href;
+  if (entity.slug !== null && entity.slug !== slug) return href;
+  const key = cachedIdentifier(entity.id);
+  return key ? paths.workspace(slug).issueDetail(key) + href.slice(fragment) : href;
 }

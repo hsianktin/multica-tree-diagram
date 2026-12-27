@@ -2,17 +2,18 @@ package migrations
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 const issueCommentRevisionMigrationTestSchema = "issue_comment_revision_migration_test"
 
 func TestIssueCommentRevisionMigrationUpDownPreservesData(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}

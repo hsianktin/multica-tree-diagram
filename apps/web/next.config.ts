@@ -39,34 +39,21 @@ const allowedDevOrigins = process.env.CORS_ALLOWED_ORIGINS
   : undefined;
 
 const nextConfig: NextConfig = {
+  outputFileTracingRoot: resolve(__dirname, "../.."),
   ...(process.env.STANDALONE === "true" ? { output: "standalone" as const } : {}),
-  // Opt-in for CI jobs where `turbo typecheck` (TypeScript 7) already checks
-  // @multica/web after `next typegen`, avoiding a duplicate TypeScript 6 pass
-  // inside `next build`. Local and release builds keep typechecking enabled.
-  ...(process.env.NEXT_SKIP_TYPECHECK === "1"
-    ? { typescript: { ignoreBuildErrors: true } }
-    : {}),
-  // Otherwise `next dev` writes a generic apps/web/AGENTS.md; agent guidance
-  // lives in the root AGENTS.md.
-  agentRules: false,
-  transpilePackages: ["@multica/core", "@multica/ui", "@multica/views", "@multica/ee"],
-  experimental: {
-    // Workspace pages are client components over TanStack Query, so a route's
-    // RSC payload is the same on every visit. Reusing a visited or prefetched
-    // one for 30s lets a click (an Inbox notification, back to an issue just
-    // read) render without a server round trip first (MUL-9538).
-    staleTimes: { dynamic: 30 },
-  },
+  transpilePackages: ["@multica/core", "@multica/ui", "@multica/views"],
   ...(allowedDevOrigins && allowedDevOrigins.length > 0
     ? { allowedDevOrigins }
     : {}),
+  experimental: {
+    // Dashboard pages are client components whose server payload holds no
+    // workspace data, so a visited page can be shown again without asking the
+    // server for the same payload first.
+    staleTimes: { dynamic: 300, static: 300 },
+  },
   images: {
     formats: ["image/avif", "image/webp"],
     qualities: [75, 80, 85],
-    localPatterns: [
-      { pathname: "/images/**", search: "" },
-      { pathname: "/usecases/**", search: "" },
-    ],
   },
   async rewrites() {
     return {
@@ -99,52 +86,16 @@ const nextConfig: NextConfig = {
               destination: `${remoteApiUrl}/ws`,
             },
             {
-              source: "/collab",
-              destination: `${remoteApiUrl}/collab`,
-            },
-            {
               source: "/health",
               destination: `${remoteApiUrl}/health`,
             },
             {
-              source: "/mcp",
-              destination: `${remoteApiUrl}/mcp`,
-            },
-            {
-              source: "/w/:slug/mcp",
-              destination: `${remoteApiUrl}/w/:slug/mcp`,
-            },
-            {
-              source: "/.well-known/oauth-protected-resource",
-              destination: `${remoteApiUrl}/.well-known/oauth-protected-resource`,
-            },
-            {
-              source: "/.well-known/oauth-protected-resource/:path*",
-              destination: `${remoteApiUrl}/.well-known/oauth-protected-resource/:path*`,
-            },
-            {
-              source: "/.well-known/oauth-authorization-server",
-              destination: `${remoteApiUrl}/.well-known/oauth-authorization-server`,
-            },
-            {
-              source: "/.well-known/openid-configuration",
-              destination: `${remoteApiUrl}/.well-known/openid-configuration`,
-            },
-            {
-              source: "/oauth/register",
-              destination: `${remoteApiUrl}/oauth/register`,
-            },
-            {
-              source: "/oauth/token",
-              destination: `${remoteApiUrl}/oauth/token`,
-            },
-            {
-              source: "/oauth/revoke",
-              destination: `${remoteApiUrl}/oauth/revoke`,
-            },
-            {
               source: "/auth/:path*",
               destination: `${remoteApiUrl}/auth/:path*`,
+            },
+            {
+              source: "/uploads/:path*",
+              destination: `${remoteApiUrl}/uploads/:path*`,
             },
           ]
         : [],
@@ -153,6 +104,10 @@ const nextConfig: NextConfig = {
   },
 };
 
-const withMDX = createMDX();
+// fumadocs-mdx@12 is incompatible with Next 16's Turbopack: its loader fails to
+// dynamic-import `.source/source.config.mjs` under the Turbopack Node evaluator
+// (see fumadocs#2658). `dev`/`build` scripts pass `--webpack` to opt out.
+// Drop the flag once fumadocs-mdx ships a Turbopack-compatible loader.
+const withMDX = createMDX() as (config: NextConfig) => NextConfig;
 
 export default withMDX(nextConfig);

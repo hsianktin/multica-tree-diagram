@@ -1,0 +1,24 @@
+{
+  "data": [
+    {"provider":"claude","kind":"subscription","user":"demo@example.invalid","windows":[
+      {"name":"5 hours","holdsWhy":"low"}, {"name":"Weekly","remaining":50}
+    ]},
+    {"provider":"codex","last":true,"resets":{"count":2,"each":[
+      {"id":"RateLimitResetCredit-a","until":"2030-01-01T00:00:00Z"},
+      {"id":"RateLimitResetCredit-b","until":"2030-02-01T00:00:00Z"}
+    ]},"windows":[
+      {"name":"Weekly","remaining":25,"holds":{"cost":5,"baseCost":4,"routed":{"cost":3,"baseCost":2}}},
+      {"name":"Image generation","aside":true,"lane":"images","display":"Unknown"}
+    ]},
+    {"provider":"copilot","user":"gh-login","windows":[
+      {"name":"Premium requests","display":"0 / 1500","holds":{"prevAt":"2030-01-01T00:00:00Z"}},
+      {"name":"Chat requests","unlimited":true,"aside":true},
+      {"name":"Completions","unlimited":true,"aside":true}
+    ]},
+    {"provider":"gemini","error":"unavailable"},
+    {"provider":"opencode-zen-free","plan":"OpenCode Zen Free"},
+    {"provider":"opencode-go","kind":"plan","windows":[
+      {"name":"5 hours","remaining":30},{"name":"Weekly","remaining":60},{"name":"Month","remaining":75}
+    ]}
+  ]
+}

@@ -6,7 +6,6 @@ export type { StoredAgentDraft };
 export function toStoredAgentDraft(
   draft: AgentDraft,
   appliedMessageId: string | null,
-  dismissedMessageId: string | null = null,
 ): StoredAgentDraft {
   return {
     name: draft.name,
@@ -14,9 +13,7 @@ export function toStoredAgentDraft(
     instructions: draft.instructions,
     conversation_starters: draft.conversationStarters,
     avatar_url: draft.avatarUrl,
-    default_avatar_url: draft.defaultAvatarUrl,
     model: draft.model,
-    qoder_agent_id: draft.qoderAgentId,
     thinking_level: draft.thinkingLevel,
     service_tier: draft.serviceTier,
     skill_ids: [...draft.skillIds],
@@ -24,7 +21,6 @@ export function toStoredAgentDraft(
     member_ids: [...draft.memberIds],
     team_ids: [...draft.teamIds],
     applied_message_id: appliedMessageId,
-    ...(dismissedMessageId ? { dismissed_message_id: dismissedMessageId } : {}),
   };
 }
 
@@ -43,10 +39,8 @@ export function fromStoredAgentDraft(
     instructions: stored.instructions,
     conversationStarters: stored.conversation_starters ?? [],
     avatarUrl: stored.avatar_url,
-    defaultAvatarUrl: stored.default_avatar_url,
     runtimeId,
     model: stored.model,
-    qoderAgentId: stored.qoder_agent_id ?? "",
     thinkingLevel: stored.thinking_level,
     serviceTier: stored.service_tier,
     skillIds: new Set(stored.skill_ids),

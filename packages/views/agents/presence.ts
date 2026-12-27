@@ -1,13 +1,13 @@
 import {
+  AlertCircle,
   Archive,
-  Circle,
   CircleDot,
   CircleSlash,
   Clock,
   Loader2,
   PlugZap,
-  type IconComponent,
-} from "@multica/ui/icons";
+  type LucideIcon,
+} from "lucide-react";
 import type { AgentAvailability, Workload } from "@multica/core/agents";
 
 // Visual mapping for the two presence dimensions, kept in matching shape
@@ -44,7 +44,7 @@ export interface AvailabilityVisual {
   // Foreground colour for the label text alongside the dot.
   textClass: string;
   // Icon used in larger badge contexts (detail header, hover card).
-  icon: IconComponent;
+  icon: LucideIcon;
 }
 
 export const availabilityConfig: Record<AgentAvailability, AvailabilityVisual> = {
@@ -86,7 +86,7 @@ export interface WorkloadVisual {
   // Foreground colour for icon + label text.
   textClass: string;
   // Icon used inline.
-  icon: IconComponent;
+  icon: LucideIcon;
 }
 
 export const workloadConfig: Record<Workload, WorkloadVisual> = {
@@ -103,6 +103,9 @@ export const workloadConfig: Record<Workload, WorkloadVisual> = {
   },
   idle: {
     textClass: "text-muted-foreground",
-    icon: Circle,
+    icon: AlertCircle,
   },
 };
+
+// Order used in any future workload chip group; actionable signals first.
+export const workloadOrder: Workload[] = ["working", "queued", "idle"];

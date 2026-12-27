@@ -33,7 +33,6 @@ import type {
   SearchIssueResult,
   SearchProjectResult,
 } from "@multica/core/types";
-import { Button } from "@/components/ui/button";
 import { Text } from "@/components/ui/text";
 import { StatusIcon } from "@/components/ui/status-icon";
 import { PriorityIcon } from "@/components/ui/priority-icon";
@@ -41,7 +40,6 @@ import { ProjectIcon } from "@/components/ui/project-icon";
 import { ProjectStatusIcon } from "@/components/ui/project-status-icon";
 import { api } from "@/data/api";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useT } from "@/lib/i18n";
 import {
   selectViewedIssueIds,
   useViewedIssuesStore,
@@ -57,16 +55,9 @@ const ISSUE_LIMIT = 20;
 const PROJECT_LIMIT = 10;
 const RECENT_LIMIT = 5;
 
-// `buildSearchRows` stays pure; it supplies stable section identities and the
-// localized render owns the label lookup.
-const SEARCH_HEADER_LABELS: Record<string, string> = {
-  "h-recent": "navigation:routes.recent",
-  "h-projects": "navigation:routes.projects",
-  "h-issues": "navigation:routes.issues",
-  "h-cancelled": "issues:status.cancelled",
-};
-
+// =====================================================
 // HighlightText — mobile port of web's HighlightText
+// =====================================================
 // Web uses an HTML <mark> which doesn't exist in RN, so we segment the
 // string ourselves and wrap matched parts in a styled <Text>. Same regex
 // escape + case-insensitive substring match as
@@ -108,7 +99,7 @@ function HighlightText({
         p.hit ? (
           // Inline hex (yellow-200) instead of a Tailwind class because the
           // mobile tailwind.config.js intentionally curates its own palette
-          // (no `yellow-*`).
+          // (no `yellow-*`) — see apps/mobile/CLAUDE.md "Visual tokens".
           <Text
             key={i}
             className="text-foreground"
@@ -124,7 +115,9 @@ function HighlightText({
   );
 }
 
+// =====================================================
 // Row item types — drives the single FlatList render
+// =====================================================
 // RowItem + buildSearchRows live in lib/search-rows.ts so the ordering rules
 // (including the cancelled partition) are testable without mounting the screen.
 
@@ -134,10 +127,14 @@ function issueIconColor(category: IssueStatusCategory): string {
   // text tint matches the leading status icon visually. Keyed on CATEGORY: a
   // custom status inherits its category's tint, exactly as its glyph does.
   switch (category) {
-    case "started":
+    case "in_progress":
       return "text-warning";
+    case "in_review":
+      return "text-success";
     case "done":
       return "text-info";
+    case "blocked":
+      return "text-destructive";
     default:
       return "text-muted-foreground";
   }
@@ -166,7 +163,7 @@ function SearchIssueRow({ item, query, slug }: SearchIssueRowProps) {
   // (server/internal/handler/issue.go:592). Keep mobile strictly aligned.
   const showSnippet =
     item.match_source === "comment" && !!item.matched_snippet;
-  const { colorOf, labelOf, iconOf } = useIssueStatuses();
+  const { colorOf, labelOf } = useIssueStatuses();
   const category = issueColumnCategory(item);
   const statusLabel = labelOf(item.status);
   return (
@@ -178,7 +175,7 @@ function SearchIssueRow({ item, query, slug }: SearchIssueRowProps) {
         <StatusIcon
           status={item.status}
           category={category}
-          icon={iconOf(item.status)} color={colorOf(item.status)}
+          color={colorOf(item.status)}
           size={14}
         />
         <PriorityIcon priority={item.priority} size={14} />
@@ -272,7 +269,7 @@ interface RecentRowProps {
 }
 
 function RecentRow({ item, slug }: RecentRowProps) {
-  const { colorOf, labelOf, iconOf } = useIssueStatuses();
+  const { colorOf, labelOf } = useIssueStatuses();
   const category = issueColumnCategory(item);
   const statusLabel = labelOf(item.status);
   return (
@@ -284,7 +281,7 @@ function RecentRow({ item, slug }: RecentRowProps) {
         <StatusIcon
           status={item.status}
           category={category}
-          icon={iconOf(item.status)} color={colorOf(item.status)}
+          color={colorOf(item.status)}
           size={14}
         />
         <Text className="text-xs text-muted-foreground shrink-0 w-16">
@@ -301,28 +298,20 @@ function RecentRow({ item, slug }: RecentRowProps) {
   );
 }
 
+// =====================================================
 // Screen
+// =====================================================
 
 interface SearchResultsState {
   issues: SearchIssueResult[];
   projects: SearchProjectResult[];
-  /** Comments were not fully searched: an issue that matches in one may be missing. */
-  commentsIncomplete: boolean;
-  /** The search did not complete, so the empty rows say nothing about what exists. */
-  failed: boolean;
 }
 
-const EMPTY_RESULTS: SearchResultsState = {
-  issues: [],
-  projects: [],
-  commentsIncomplete: false,
-  failed: false,
-};
+const EMPTY_RESULTS: SearchResultsState = { issues: [], projects: [] };
 
 export default function SearchModal() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const slug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const { t } = useT("issues");
 
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResultsState>(EMPTY_RESULTS);
@@ -380,7 +369,7 @@ export default function SearchModal() {
       try {
         const [issueRes, projectRes] = await Promise.all([
           api.searchIssues(
-            { q: q.trim(), limit: ISSUE_LIMIT, include_closed: true, allow_partial: true },
+            { q: q.trim(), limit: ISSUE_LIMIT, include_closed: true },
             { signal: controller.signal },
           ),
           api.searchProjects(
@@ -389,23 +378,14 @@ export default function SearchModal() {
           ),
         ]);
         if (!controller.signal.aborted) {
-          setResults({
-            issues: issueRes.issues,
-            projects: projectRes.projects,
-            commentsIncomplete: issueRes.comments_incomplete === true,
-            failed: false,
-          });
+          setResults({ issues: issueRes.issues, projects: projectRes.projects });
           setIsLoading(false);
         }
       } catch {
         // Abort throws here too; ignore — a newer request is in flight, or
         // the user dismissed the modal. Drift / network errors are already
-        // logged inside parseWithFallback + the api logger. Drop the previous
-        // query's rows: the ones that would have replaced them never came.
-        if (!controller.signal.aborted) {
-          setResults({ ...EMPTY_RESULTS, failed: true });
-          setIsLoading(false);
-        }
+        // logged inside parseWithFallback + the api logger.
+        if (!controller.signal.aborted) setIsLoading(false);
       }
     }, DEBOUNCE_MS);
   }, []);
@@ -443,7 +423,7 @@ export default function SearchModal() {
         case "header":
           return (
             <Text className="px-4 pt-4 pb-1 text-xs font-medium text-muted-foreground uppercase">
-              {t(SEARCH_HEADER_LABELS[item.key] ?? item.title)}
+              {item.title}
             </Text>
           );
         case "issue":
@@ -454,7 +434,7 @@ export default function SearchModal() {
           return <RecentRow item={item.issue} slug={slug} />;
       }
     },
-    [slug, t],
+    [slug],
   );
 
   return (
@@ -469,7 +449,7 @@ export default function SearchModal() {
           <TextInput
             value={query}
             onChangeText={handleChange}
-            placeholder={t("list.search_placeholder")}
+            placeholder="Search issues and projects"
             placeholderTextColor="#a1a1aa"
             autoFocus
             autoCorrect={false}
@@ -487,33 +467,21 @@ export default function SearchModal() {
           keyExtractor={(item) => item.key}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          ListHeaderComponent={
-            results.commentsIncomplete && hasResults ? (
-              <Text className="px-4 pt-3 text-xs text-muted-foreground">
-                {t("list.search_comments_incomplete")}
-              </Text>
-            ) : null
-          }
           ListEmptyComponent={
             isLoading ? (
               <View className="items-center justify-center py-12">
                 <ActivityIndicator color="#71717a" />
               </View>
-            ) : trimmedQuery && results.failed ? (
-              <View className="items-center justify-center gap-3 py-12 px-6">
-                <Text className="text-sm text-muted-foreground text-center">
-                  {t("list.search_failed")}
-                </Text>
-                <Button variant="outline" onPress={() => runSearch(query)}>
-                  <Text>{t("common:actions.retry")}</Text>
-                </Button>
-              </View>
             ) : trimmedQuery && !hasResults ? (
               <View className="items-center justify-center py-12 px-6">
                 <Text className="text-sm text-muted-foreground text-center">
-                  {results.commentsIncomplete
-                    ? t("list.search_no_title_matches")
-                    : t("list.search_no_results", { query: trimmedQuery })}
+                  No results for &ldquo;{trimmedQuery}&rdquo;
+                </Text>
+              </View>
+            ) : !trimmedQuery && recentIssues.length === 0 ? (
+              <View className="items-center justify-center py-12 px-6">
+                <Text className="text-sm text-muted-foreground text-center">
+                  Type to search issues and projects.
                 </Text>
               </View>
             ) : null

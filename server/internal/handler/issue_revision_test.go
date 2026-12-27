@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -116,7 +115,7 @@ func TestRevisionConflictsPreserveLatestIssueAndComment(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID)
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	updateIssue := func(title, base string) *httptest.ResponseRecorder {
@@ -251,7 +250,7 @@ func TestTextBaselinesIgnoreUnrelatedAggregateRevisionChanges(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID)
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	// An unrelated priority write advances the aggregate owner revision.
@@ -273,31 +272,13 @@ func TestTextBaselinesIgnoreUnrelatedAggregateRevisionChanges(t *testing.T) {
 	if text.Code != http.StatusOK {
 		t.Fatalf("text update after unrelated revision = %d: %s", text.Code, text.Body.String())
 	}
-	staleTitle := httptest.NewRecorder()
-	testHandler.UpdateIssue(staleTitle, withURLParam(newRequest(http.MethodPut, "/api/issues/"+issueID, map[string]any{
-		"title":      "stale title overwrite",
-		"title_base": "baseline title",
-	}), "id", issueID))
-	if staleTitle.Code != http.StatusConflict {
-		t.Fatalf("true issue title conflict = %d, want 409: %s", staleTitle.Code, staleTitle.Body.String())
-	}
-
-	// Descriptions are last-write-wins (MUL-6971): the baseline is merge
-	// metadata only, so a stale base overwrites instead of returning 409.
 	staleDescription := httptest.NewRecorder()
 	testHandler.UpdateIssue(staleDescription, withURLParam(newRequest(http.MethodPut, "/api/issues/"+issueID, map[string]any{
 		"description":      "stale description overwrite",
 		"description_base": "baseline description",
 	}), "id", issueID))
-	if staleDescription.Code != http.StatusOK {
-		t.Fatalf("stale issue description overwrite = %d, want 200: %s", staleDescription.Code, staleDescription.Body.String())
-	}
-	var storedDescription string
-	if err := testPool.QueryRow(ctx, `SELECT description FROM issue WHERE id = $1`, issueID).Scan(&storedDescription); err != nil {
-		t.Fatalf("reload description after stale overwrite: %v", err)
-	}
-	if storedDescription != "stale description overwrite" {
-		t.Fatalf("description after stale overwrite = %q, want the overwrite", storedDescription)
+	if staleDescription.Code != http.StatusConflict {
+		t.Fatalf("true issue description conflict = %d, want 409: %s", staleDescription.Code, staleDescription.Body.String())
 	}
 
 	// A reaction/resolve-style aggregate bump on the comment must likewise not
@@ -324,36 +305,6 @@ func TestTextBaselinesIgnoreUnrelatedAggregateRevisionChanges(t *testing.T) {
 	}
 }
 
-// A description stored with surrounding whitespace — every CLI/integration
-// write that keeps a trailing newline — used to reject EVERY edit from the web
-// editor, which sends its base trimmed. No second writer was involved, and the
-// rejection repeated for the life of the session (MUL-6971).
-func TestDescriptionEditAcceptsATrimmedBaseOfUntrimmedStoredMarkdown(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	// Stored with a trailing newline — what every CLI/integration write that
-	// keeps one leaves behind.
-	issueID := dbfx.Issue(t, "untrimmed baseline", testutil.Cols{
-		"description": "roadmap body\n",
-	})
-
-	testutil.Call(t, testHandler.UpdateIssue, testutil.WithURLParams(
-		newRequest(http.MethodPut, "/api/issues/"+issueID, map[string]any{
-			"description": "roadmap body edited",
-			// What the editor actually sends: the stored Markdown, trimmed.
-			"description_base": "roadmap body",
-		}),
-		"id", issueID,
-	)).Want(http.StatusOK)
-
-	var stored string
-	dbfx.QueryRow(t, `SELECT description FROM issue WHERE id = $1`, issueID).Scan(&stored)
-	if stored != "roadmap body edited" {
-		t.Fatalf("stored description = %q, want the edit", stored)
-	}
-}
-
 func TestConcurrentRevisionWritesHaveExactlyOneWinner(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
@@ -370,7 +321,7 @@ func TestConcurrentRevisionWritesHaveExactlyOneWinner(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID)
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	assertOneWinner := func(run func(value string) int) {
@@ -436,7 +387,6 @@ func TestConcurrentCommentRevisionConflictCancelsTaskBatchOnce(t *testing.T) {
 	}
 	ctx := context.Background()
 	fixture := createCommentDeliveryFixture(t, "revision task side effects")
-	makeCommentDeliverySingleThread(t, fixture)
 	if _, err := testPool.Exec(ctx, `
 		UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1
 	`, fixture.issueID, fixture.agentID); err != nil {
@@ -512,7 +462,7 @@ func TestNoOpIssueUpdateDoesNotAdvanceRevisionOrUpdatedAt(t *testing.T) {
 		t.Fatalf("seed old issue timestamp: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	w := httptest.NewRecorder()
@@ -555,7 +505,7 @@ func TestNoOpIssueWithAttachmentPublishesFreshOwnerBeforeAttachmentEvent(t *test
 	}
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM attachment WHERE id = $1`, attachmentID)
-		testPool.Exec(ctx, testutil.DeleteIssueByID, issueID)
+		testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	h := *testHandler
@@ -629,7 +579,7 @@ func TestIssueUpdateAndAttachmentBindingExcludeInterleavingMutation(t *testing.T
 	}
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM attachment WHERE id = $1`, attachmentID)
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	reachedLink := make(chan struct{}, 1)
@@ -747,7 +697,7 @@ func TestIssueUpdateRollsBackWhenAttachmentBindingFails(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM attachment WHERE id = $1`, attachmentID)
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	h := *testHandler
@@ -805,9 +755,9 @@ func TestAuxiliaryVisibleMutationsAdvanceOwnerRevisionExactlyOnce(t *testing.T) 
 		testPool.Exec(ctx, `DELETE FROM comment_reaction WHERE comment_id = $1`, commentID)
 		testPool.Exec(ctx, `DELETE FROM issue_reaction WHERE issue_id = $1`, issueID)
 		testPool.Exec(ctx, `DELETE FROM issue_to_label WHERE issue_id = $1`, issueID)
-		testPool.Exec(ctx, testutil.DeleteLabelByID, labelID)
+		testPool.Exec(ctx, `DELETE FROM issue_label WHERE id = $1`, labelID)
 		testPool.Exec(ctx, `DELETE FROM comment WHERE id = $1`, commentID)
-		testPool.Exec(ctx, testutil.DeleteIssueByID, issueID)
+		testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	labelParams := db.AttachLabelToIssueParams{IssueID: issueUUID, LabelID: pgtype.UUID{Bytes: labelID, Valid: true}, WorkspaceID: workspaceUUID}
@@ -830,14 +780,11 @@ func TestAuxiliaryVisibleMutationsAdvanceOwnerRevisionExactlyOnce(t *testing.T) 
 	if err := json.Unmarshal(labelsResponse.Body.Bytes(), &labelPayload); err != nil || labelPayload.IssueRevision != 2 {
 		t.Fatalf("list issue labels revision = (%d, %v), want 2", labelPayload.IssueRevision, err)
 	}
-	detachParams := db.DetachLabelFromIssueParams{
-		IssueID: labelParams.IssueID, LabelID: labelParams.LabelID, WorkspaceID: labelParams.WorkspaceID,
-	}
-	detached, err := testHandler.Queries.DetachLabelFromIssue(ctx, detachParams)
+	detached, err := testHandler.Queries.DetachLabelFromIssue(ctx, db.DetachLabelFromIssueParams(labelParams))
 	if err != nil || !detached.Changed || detached.IssueRevision != 3 {
 		t.Fatalf("detach label = (%+v, %v), want changed revision 3", detached, err)
 	}
-	detached, err = testHandler.Queries.DetachLabelFromIssue(ctx, detachParams)
+	detached, err = testHandler.Queries.DetachLabelFromIssue(ctx, db.DetachLabelFromIssueParams(labelParams))
 	if err != nil || detached.Changed || detached.IssueRevision != 0 {
 		t.Fatalf("duplicate label detach = (%+v, %v), want no-op", detached, err)
 	}
@@ -930,21 +877,15 @@ func TestAuxiliaryVisibleMutationsAdvanceOwnerRevisionExactlyOnce(t *testing.T) 
 	if err != nil || metadataIssue.Revision != 9 {
 		t.Fatalf("set metadata = (%+v, %v), want revision 9", metadataIssue, err)
 	}
-	_, err = testHandler.Queries.SetIssueMetadataKey(ctx, metadataParams)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("duplicate metadata set error = %v, want pgx.ErrNoRows", err)
+	metadataIssue, err = testHandler.Queries.SetIssueMetadataKey(ctx, metadataParams)
+	if err != nil || metadataIssue.Revision != 9 {
+		t.Fatalf("duplicate metadata set = (%+v, %v), want unchanged revision 9", metadataIssue, err)
 	}
-	currentMetadataIssue, err := testHandler.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{
-		ID: issueUUID, WorkspaceID: workspaceUUID,
-	})
-	if err != nil || currentMetadataIssue.Revision != 9 {
-		t.Fatalf("issue after duplicate metadata set = (%+v, %v), want revision 9", currentMetadataIssue, err)
-	}
-	deletedMetadataIssue, err := testHandler.Queries.DeleteIssueMetadataKey(ctx, db.DeleteIssueMetadataKeyParams{
+	metadataIssue, err = testHandler.Queries.DeleteIssueMetadataKey(ctx, db.DeleteIssueMetadataKeyParams{
 		Key: metadataParams.Key, ID: issueUUID, WorkspaceID: workspaceUUID,
 	})
-	if err != nil || deletedMetadataIssue.Revision != 10 {
-		t.Fatalf("delete metadata = (%+v, %v), want revision 10", deletedMetadataIssue, err)
+	if err != nil || metadataIssue.Revision != 10 {
+		t.Fatalf("delete metadata = (%+v, %v), want revision 10", metadataIssue, err)
 	}
 
 	propertyParams := db.SetIssuePropertyValueParams{

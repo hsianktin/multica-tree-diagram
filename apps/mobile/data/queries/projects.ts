@@ -6,7 +6,8 @@
  *   - Resources  (projectKeys.resources)  — `ProjectResource[]` (per project)
  *
  * Detail and Resources are workspace-scoped via the `wsId` segment so
- * switching workspaces flips the cache without manual invalidate.
+ * switching workspaces flips the cache without manual invalidate, per the
+ * root CLAUDE.md "Workspace-scoped queries must key on wsId" rule.
  *
  * Issues belonging to a project are NOT a project query — they live under
  * `issueKeys.list(wsId, { project_id })` and reuse the issues cache shape.
@@ -29,10 +30,8 @@ export const projectKeys = {
 export const projectListOptions = (wsId: string | null) =>
   queryOptions({
     queryKey: projectKeys.list(wsId),
-    // Includes archived projects: the list doubles as the lookup map for an
-    // issue's project. Browse and picker screens filter them out themselves.
     queryFn: async ({ signal }) => {
-      const res = await api.listProjects({ signal, includeArchived: true });
+      const res = await api.listProjects({ signal });
       return res.projects;
     },
     enabled: !!wsId,

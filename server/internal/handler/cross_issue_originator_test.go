@@ -77,7 +77,7 @@ func seedChainIssue(t *testing.T, title, creatorAgentID string) string {
 		"number":       nextWorkspaceIssueNumber(t),
 	})
 	dbfx.Cleanup(t, `DELETE FROM comment WHERE issue_id = $1`, issueID)
-	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), issueID)
+	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, issueID)
 	return issueID
 }
 
@@ -115,7 +115,7 @@ func seedAllowListedAgent(t *testing.T, name, ownerUserID, mode string, memberTa
 
 // agentComments posts a comment as the agent, speaking from taskID — the only way
 // an agent's lineage reaches the comment row. A comment-triggered run must reply
-// under its own trigger, so replyUnder carries that parent; it is empty for a run
+// under an explicit parent, so replyUnder carries that parent; it is empty for a run
 // with no trigger comment to answer.
 func agentComments(t *testing.T, agentID, taskID, issueID, content, replyUnder string) *testutil.Response {
 	t.Helper()
@@ -161,9 +161,9 @@ func agentCreatesSubIssue(t *testing.T, agentID, taskID, parentIssueID, targetAg
 			ID string `json:"id"`
 		}
 		resp.JSON(&created)
-		dbfx.Cleanup(t, testutil.DeleteIssueByID, created.ID)
+		dbfx.Cleanup(t, `DELETE FROM issue WHERE id = $1`, created.ID)
 		dbfx.Cleanup(t, `DELETE FROM comment WHERE issue_id = $1`, created.ID)
-		dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), created.ID)
+		dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, created.ID)
 	}
 	return resp
 }
@@ -207,8 +207,7 @@ func lastCommentOn(t *testing.T, issueID string) string {
 	return commentID
 }
 
-// triggerCommentOf returns the comment a task was woken by, which is the only
-// parent its replies may use (taskCoversReplyParent).
+// triggerCommentOf returns the comment a task was woken by.
 func triggerCommentOf(t *testing.T, taskID string) string {
 	t.Helper()
 	var triggerCommentID pgtype.UUID

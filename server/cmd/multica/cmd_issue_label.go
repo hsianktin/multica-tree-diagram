@@ -95,7 +95,7 @@ func runIssueLabelAdd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
-	labelRef, err := resolveLabelID(ctx, client, args[1], "issue")
+	labelRef, err := resolveLabelID(ctx, client, args[1])
 	if err != nil {
 		return fmt.Errorf("resolve label: %w", err)
 	}
@@ -105,17 +105,9 @@ func runIssueLabelAdd(cmd *cobra.Command, args []string) error {
 	if err := client.PostJSON(ctx, "/api/issues/"+issueRef.ID+"/labels", body, &result); err != nil {
 		return fmt.Errorf("attach label: %w", err)
 	}
-	labelsRaw, ok := result["labels"].([]any)
+	labelsRaw, _ := result["labels"].([]any)
 
 	output, _ := cmd.Flags().GetString("output")
-	// The attachment can succeed even when the server cannot read back the list.
-	if !ok {
-		if output == "json" {
-			return cli.PrintJSON(os.Stdout, map[string]any{"attached": true})
-		}
-		fmt.Fprintln(os.Stdout, "Label attached.")
-		return nil
-	}
 	if output == "json" {
 		return cli.PrintJSON(os.Stdout, labelsRaw)
 	}
@@ -136,7 +128,7 @@ func runIssueLabelRemove(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
-	labelRef, err := resolveLabelID(ctx, client, args[1], "issue")
+	labelRef, err := resolveLabelID(ctx, client, args[1])
 	if err != nil {
 		return fmt.Errorf("resolve label: %w", err)
 	}

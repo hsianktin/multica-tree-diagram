@@ -17,7 +17,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const testAutopilotLimit = 23
+const (
+	testIssueLimit     = 137
+	testAutopilotLimit = 23
+)
 
 func TestDefaultConfigIsDisabledAndPerformsNoIO(t *testing.T) {
 	var calls atomic.Int64
@@ -31,7 +34,7 @@ func TestDefaultConfigIsDisabledAndPerformsNoIO(t *testing.T) {
 	if client.Enabled() {
 		t.Fatal("zero Config must be disabled")
 	}
-	decision := client.Gate(context.Background(), uuid.New(), GateAutopilotRuns)
+	decision := client.Gate(context.Background(), uuid.New(), GateIssueCount)
 	if decision.Gate.Action != ActionOff || decision.Reason != ReasonDisabled || calls.Load() != 0 {
 		t.Fatalf("decision = %+v, calls = %d", decision, calls.Load())
 	}
@@ -78,24 +81,9 @@ func TestGateFetchesMachinePolicyWithoutHumanIdentity(t *testing.T) {
 	defer server.Close()
 
 	client := newTestClient(t, server.URL, nil)
-	decision := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
-	if decision.Gate.Action != ActionEnforce || decision.Gate.Limit == nil || *decision.Gate.Limit != testAutopilotLimit ||
+	decision := client.Gate(context.Background(), workspaceID, GateIssueCount)
+	if decision.Gate.Action != ActionEnforce || decision.Gate.Limit == nil || *decision.Gate.Limit != testIssueLimit ||
 		decision.Reason != ReasonRefreshed || decision.PolicyRevision != 7 || decision.SubscriptionVersion != 3 {
-		t.Fatalf("decision = %+v", decision)
-	}
-}
-
-func TestGateSendsServiceToken(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer cloud-secret" {
-			t.Errorf("Authorization = %q, want the configured service token", got)
-		}
-		writePolicy(t, w, samplePolicy(7, 3, 60, ActionEnforce))
-	}))
-	defer server.Close()
-
-	client := newTestClient(t, server.URL, func(c *Config) { c.ServiceToken = "cloud-secret" })
-	if decision := client.Gate(context.Background(), uuid.New(), GateAutopilotRuns); decision.Reason != ReasonRefreshed {
 		t.Fatalf("decision = %+v", decision)
 	}
 }
@@ -110,66 +98,16 @@ func TestGateCachesByWorkspaceAndClonesResults(t *testing.T) {
 	client := newTestClient(t, server.URL, nil)
 	workspaceID := uuid.New()
 
-	first := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	first := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	*first.Gate.Limit = 999
-	second := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	second := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	autopilot := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
-	if second.Reason != ReasonCacheFresh || second.Gate.Limit == nil || *second.Gate.Limit != testAutopilotLimit {
+	if second.Reason != ReasonCacheFresh || second.Gate.Limit == nil || *second.Gate.Limit != testIssueLimit {
 		t.Fatalf("cached decision = %+v", second)
 	}
 	if autopilot.Gate.Action != ActionEnforce || calls.Load() != 1 {
 		t.Fatalf("autopilot = %+v, calls = %d", autopilot, calls.Load())
 	}
-	if autopilot.Gate.Notifications == nil ||
-		autopilot.Gate.Notifications.OnRejection != NotificationFirstRejectionPerPeriod {
-		t.Fatalf("autopilot notifications = %+v", autopilot.Gate.Notifications)
-	}
-	autopilot.Gate.Notifications.OnRejection = "mutated"
-	cloned := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
-	if cloned.Gate.Notifications == nil ||
-		cloned.Gate.Notifications.OnRejection != NotificationFirstRejectionPerPeriod {
-		t.Fatalf("cloned notifications = %+v", cloned.Gate.Notifications)
-	}
-}
-
-func TestNotificationPolicyDoesNotControlQuotaValidity(t *testing.T) {
-	limit := 100
-	start := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
-	end := start.AddDate(0, 1, 0)
-	base := wireGate{
-		Action: string(ActionEnforce), Limit: &limit,
-		PeriodStart: &start, PeriodEnd: &end, ResetAt: &end,
-	}
-
-	valid := base
-	valid.Notifications = &wireNotificationPolicy{
-		OnRejection: NotificationFirstRejectionPerPeriod,
-	}
-	gate, err := normalizeGate(GateAutopilotRuns, valid)
-	if err != nil || gate.Notifications == nil ||
-		gate.Notifications.OnRejection != NotificationFirstRejectionPerPeriod {
-		t.Fatalf("valid notification gate = %+v, err = %v", gate, err)
-	}
-
-	perLimit := base
-	perLimit.Notifications = &wireNotificationPolicy{
-		OnRejection: NotificationFirstRejectionPerLimit,
-	}
-	gate, err = normalizeGate(GateAutopilotRuns, perLimit)
-	if err != nil || gate.Notifications == nil ||
-		gate.Notifications.OnRejection != NotificationFirstRejectionPerLimit {
-		t.Fatalf("per-limit notification gate = %+v, err = %v", gate, err)
-	}
-
-	malformed := base
-	malformed.Notifications = &wireNotificationPolicy{
-		OnRejection: "future_mode",
-	}
-	gate, err = normalizeGate(GateAutopilotRuns, malformed)
-	if err != nil || gate.Action != ActionEnforce || gate.Notifications != nil {
-		t.Fatalf("malformed notification gate = %+v, err = %v; want enforced quota without notices", gate, err)
-	}
-
 }
 
 func TestConcurrentWorkspaceMissesUseSingleflight(t *testing.T) {
@@ -196,7 +134,7 @@ func TestConcurrentWorkspaceMissesUseSingleflight(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			results <- client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+			results <- client.Gate(context.Background(), workspaceID, GateIssueCount)
 		}()
 	}
 	close(start)
@@ -243,14 +181,14 @@ func TestCancelledLeaderDoesNotCancelSharedRefresh(t *testing.T) {
 	leaderCtx, cancelLeader := context.WithCancel(context.Background())
 	leaderResult := make(chan Decision, 1)
 	go func() {
-		leaderResult <- client.Gate(leaderCtx, workspaceID, GateAutopilotRuns)
+		leaderResult <- client.Gate(leaderCtx, workspaceID, GateIssueCount)
 	}()
 	<-requestStarted
 
 	cancelLeader()
 	followerResult := make(chan Decision, 1)
 	go func() {
-		followerResult <- client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+		followerResult <- client.Gate(context.Background(), workspaceID, GateIssueCount)
 	}()
 	close(release)
 
@@ -272,9 +210,7 @@ func TestWorkspaceIsolationAndBoundedLRUEviction(t *testing.T) {
 		workspaceID := strings.TrimPrefix(r.URL.Path, "/api/v1/internal/entitlement-policies/")
 		policy := samplePolicy(1, 0, 60, ActionEnforce)
 		limit := limits[workspaceID]
-		gate := policy.Gates[string(GateAutopilotRuns)]
-		gate.Limit = &limit
-		policy.Gates[string(GateAutopilotRuns)] = gate
+		policy.Gates[string(GateIssueCount)] = wireGate{Action: string(ActionEnforce), Limit: &limit}
 		writePolicy(t, w, policy)
 	}))
 	defer server.Close()
@@ -284,7 +220,7 @@ func TestWorkspaceIsolationAndBoundedLRUEviction(t *testing.T) {
 		workspaceID uuid.UUID
 		wantLimit   int
 	}{{workspaceA, 11}, {workspaceB, 22}, {workspaceA, 11}} {
-		decision := client.Gate(context.Background(), tc.workspaceID, GateAutopilotRuns)
+		decision := client.Gate(context.Background(), tc.workspaceID, GateIssueCount)
 		if decision.Gate.Limit == nil || *decision.Gate.Limit != tc.wantLimit {
 			t.Fatalf("workspace %s decision = %+v", tc.workspaceID, decision)
 		}
@@ -307,19 +243,14 @@ func TestColdFailuresFailOpen(t *testing.T) {
 		{"oversized response", bodyHandler(http.StatusOK, strings.Repeat("x", maxResponseBodySize+1)), ReasonInvalidPolicy},
 		{"unknown schema", policyHandler(func(p *wirePolicy) { p.SchemaVersion = 2 }), ReasonInvalidPolicy},
 		{"unknown action", policyHandler(func(p *wirePolicy) {
-			gate := p.Gates[string(GateAutopilotRuns)]
+			gate := p.Gates[string(GateIssueCount)]
 			gate.Action = "future"
-			p.Gates[string(GateAutopilotRuns)] = gate
+			p.Gates[string(GateIssueCount)] = gate
 		}), ReasonInvalidPolicy},
-		{"observe without limit", policyHandler(func(p *wirePolicy) {
-			gate := p.Gates[string(GateAutopilotRuns)]
+		{"cloud observe action", policyHandler(func(p *wirePolicy) {
+			gate := p.Gates[string(GateIssueCount)]
 			gate.Action = string(ActionObserve)
-			gate.Limit = nil
-			p.Gates[string(GateAutopilotRuns)] = gate
-		}), ReasonInvalidPolicy},
-		{"observe without autopilot period", policyHandler(func(p *wirePolicy) {
-			limit := testAutopilotLimit
-			p.Gates[string(GateAutopilotRuns)] = wireGate{Action: string(ActionObserve), Limit: &limit}
+			p.Gates[string(GateIssueCount)] = gate
 		}), ReasonInvalidPolicy},
 		{"missing gate", policyHandler(func(p *wirePolicy) { delete(p.Gates, string(GateAutopilotRuns)) }), ReasonInvalidPolicy},
 		{"excessive TTL", policyHandler(func(p *wirePolicy) { p.ValidForSeconds = 301 }), ReasonInvalidPolicy},
@@ -339,68 +270,11 @@ func TestColdFailuresFailOpen(t *testing.T) {
 			server := httptest.NewServer(tt.handler)
 			defer server.Close()
 			client := newTestClient(t, server.URL, nil)
-			decision := client.Gate(context.Background(), uuid.New(), GateAutopilotRuns)
+			decision := client.Gate(context.Background(), uuid.New(), GateIssueCount)
 			if decision.Gate.Action != ActionOff || decision.Reason != tt.wantReason {
 				t.Fatalf("decision = %+v", decision)
 			}
 		})
-	}
-}
-
-// Cloud chooses off, observe, or enforce per gate. Each must reach consumers
-// unchanged; observe keeps the enforce parameters so consumers can measure
-// what would have been blocked.
-func TestCloudGateActionsAreDeliveredUnchanged(t *testing.T) {
-	for _, action := range []Action{ActionOff, ActionObserve, ActionEnforce} {
-		t.Run(string(action), func(t *testing.T) {
-			server := httptest.NewServer(policyHandler(func(p *wirePolicy) {
-				*p = samplePolicy(3, 1, 60, action)
-			}))
-			defer server.Close()
-			client := newTestClient(t, server.URL, nil)
-
-			decision := client.Gate(context.Background(), uuid.New(), GateAutopilotRuns)
-			if decision.Gate.Action != action || decision.Reason != ReasonRefreshed || decision.PolicyRevision != 3 {
-				t.Fatalf("decision = %+v", decision)
-			}
-			if action == ActionOff {
-				if decision.Gate.Limit != nil || decision.Gate.PeriodStart != nil {
-					t.Fatalf("off gate carries parameters: %+v", decision.Gate)
-				}
-				return
-			}
-			gate := decision.Gate
-			if gate.Limit == nil || *gate.Limit != testAutopilotLimit || gate.PeriodStart == nil ||
-				gate.PeriodEnd == nil || gate.ResetAt == nil {
-				t.Fatalf("%s gate lost its parameters: %+v", action, gate)
-			}
-		})
-	}
-}
-
-func TestStaleCloudObserveStaysObserve(t *testing.T) {
-	clock := time.Date(2026, 8, 18, 9, 0, 0, 0, time.UTC)
-	var fail atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if fail.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		writePolicy(t, w, samplePolicy(3, 0, 5, ActionObserve))
-	}))
-	defer server.Close()
-	client := newTestClient(t, server.URL, nil)
-	client.now = func() time.Time { return clock }
-	workspaceID := uuid.New()
-
-	if fresh := client.Gate(context.Background(), workspaceID, GateAutopilotRuns); fresh.Gate.Action != ActionObserve {
-		t.Fatalf("fresh = %+v", fresh)
-	}
-	fail.Store(true)
-	clock = clock.Add(6 * time.Second)
-	stale := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
-	if stale.Gate.Action != ActionObserve || stale.Reason != ReasonStale {
-		t.Fatalf("stale = %+v", stale)
 	}
 }
 
@@ -417,62 +291,24 @@ func TestAutopilotResetMayFollowPeriodEnd(t *testing.T) {
 }
 
 func TestTimeoutFailsOpenWithinIndependentBound(t *testing.T) {
-	const warmupPath = "/warmup"
-	requestStarted := make(chan struct{})
 	requestCancelled := make(chan struct{})
-	releaseHandler := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == warmupPath {
-			return
-		}
-		close(requestStarted)
-		select {
-		case <-r.Context().Done():
-			close(requestCancelled)
-		case <-releaseHandler:
-		}
+		<-r.Context().Done()
+		close(requestCancelled)
 	}))
 	defer server.Close()
-	// Runs before server.Close, which would otherwise wait on a handler whose
-	// request was never cancelled.
-	defer close(releaseHandler)
-	// Backstop above the 1s assertion so a broken fetch deadline fails the test
-	// instead of blocking Gate (and the warm-up) until the package timeout.
-	client := newTestClient(t, server.URL, func(cfg *Config) {
-		cfg.HTTPClient = &http.Client{Timeout: 3 * time.Second}
-	})
-
-	// Open a keep-alive connection first. A cold loopback dial can take longer
-	// than the 20ms bound on a loaded host; the request then times out before it
-	// is written, the handler never runs, and waiting for it would hang forever.
-	warmup, err := client.httpClient.Get(server.URL + warmupPath)
-	if err != nil {
-		t.Fatalf("warm-up request: %v", err)
-	}
-	_, _ = io.Copy(io.Discard, warmup.Body)
-	_ = warmup.Body.Close()
+	client := newTestClient(t, server.URL, nil)
 	client.timeout = 20 * time.Millisecond
 
 	started := time.Now()
-	decision := client.Gate(context.Background(), uuid.New(), GateAutopilotRuns)
+	decision := client.Gate(context.Background(), uuid.New(), GateIssueCount)
 	if decision.Gate.Action != ActionOff || decision.Reason != ReasonUnavailable {
 		t.Fatalf("decision = %+v", decision)
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("request took %s", elapsed)
 	}
-	// The handler must observe the client's cancellation; bound the wait so a
-	// regression fails with a message instead of hanging the package.
-	select {
-	case <-requestCancelled:
-	case <-time.After(5 * time.Second):
-		select {
-		case <-requestStarted:
-			t.Fatal("policy request reached the server but was not cancelled after the client timeout")
-		default:
-			t.Fatal("policy request never reached the server")
-		}
-	}
+	<-requestCancelled
 }
 
 func TestInternalPolicyClientDoesNotFollowRedirect(t *testing.T) {
@@ -487,7 +323,7 @@ func TestInternalPolicyClientDoesNotFollowRedirect(t *testing.T) {
 	defer origin.Close()
 	client := newTestClient(t, origin.URL, nil)
 
-	decision := client.Gate(context.Background(), uuid.New(), GateAutopilotRuns)
+	decision := client.Gate(context.Background(), uuid.New(), GateIssueCount)
 	if decision.Gate.Action != ActionOff || decision.Reason != ReasonUnavailable {
 		t.Fatalf("decision = %+v", decision)
 	}
@@ -509,7 +345,7 @@ func TestFastFailuresAreRateLimitedPerWorkspace(t *testing.T) {
 	workspaceID := uuid.New()
 
 	for range 2 {
-		decision := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+		decision := client.Gate(context.Background(), workspaceID, GateIssueCount)
 		if decision.Gate.Action != ActionOff || decision.Reason != ReasonUnavailable {
 			t.Fatalf("decision = %+v", decision)
 		}
@@ -518,7 +354,7 @@ func TestFastFailuresAreRateLimitedPerWorkspace(t *testing.T) {
 		t.Fatalf("HTTP calls during retry suppression = %d, want 1", calls.Load())
 	}
 	clock = clock.Add(defaultFailureRetry + time.Millisecond)
-	_ = client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	_ = client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if calls.Load() != 2 {
 		t.Fatalf("HTTP calls after retry suppression = %d, want 2", calls.Load())
 	}
@@ -540,11 +376,11 @@ func TestObserverRecordsCacheRefreshDecisionAndDegradation(t *testing.T) {
 	client.now = func() time.Time { return clock }
 	workspaceID := uuid.New()
 
-	_ = client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
-	_ = client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	_ = client.Gate(context.Background(), workspaceID, GateIssueCount)
+	_ = client.Gate(context.Background(), workspaceID, GateIssueCount)
 	fail.Store(true)
 	clock = clock.Add(6 * time.Second)
-	_ = client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	_ = client.Gate(context.Background(), workspaceID, GateIssueCount)
 
 	cache, refresh, decisions, _ := observer.snapshot()
 	if strings.Join(cache, ",") != "miss,hit,expired" {
@@ -553,7 +389,7 @@ func TestObserverRecordsCacheRefreshDecisionAndDegradation(t *testing.T) {
 	if strings.Join(refresh, ",") != "ok,5xx" {
 		t.Fatalf("refresh observations = %v", refresh)
 	}
-	if strings.Join(decisions, ",") != "autopilot_runs/enforce/refreshed,autopilot_runs/enforce/cache_fresh,autopilot_runs/observe/stale" {
+	if strings.Join(decisions, ",") != "issue_count/enforce/refreshed,issue_count/enforce/cache_fresh,issue_count/observe/stale" {
 		t.Fatalf("decision observations = %v", decisions)
 	}
 }
@@ -578,18 +414,18 @@ func TestExpiredPolicyNeverEnforcesAndIgnoresCloudClock(t *testing.T) {
 	client.now = func() time.Time { return clock }
 	workspaceID := uuid.New()
 
-	fresh := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	fresh := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if fresh.Gate.Action != ActionEnforce {
 		t.Fatalf("fresh = %+v", fresh)
 	}
 	fail.Store(true)
 	clock = clock.Add(6 * time.Second)
-	stale := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
-	if stale.Gate.Action != ActionObserve || stale.Gate.Limit == nil || *stale.Gate.Limit != testAutopilotLimit || stale.Reason != ReasonStale {
+	stale := client.Gate(context.Background(), workspaceID, GateIssueCount)
+	if stale.Gate.Action != ActionObserve || stale.Gate.Limit == nil || *stale.Gate.Limit != testIssueLimit || stale.Reason != ReasonStale {
 		t.Fatalf("stale = %+v", stale)
 	}
 	clock = clock.Add(10 * time.Second)
-	expired := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	expired := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if expired.Gate.Action != ActionOff || expired.Reason != ReasonUnavailable {
 		t.Fatalf("expired = %+v", expired)
 	}
@@ -614,12 +450,12 @@ func TestSubscriptionVersionSwitchReplacesExpiredSnapshot(t *testing.T) {
 	client.now = func() time.Time { return clock }
 	workspaceID := uuid.New()
 
-	if got := client.Gate(context.Background(), workspaceID, GateAutopilotRuns); got.Gate.Action != ActionEnforce {
+	if got := client.Gate(context.Background(), workspaceID, GateIssueCount); got.Gate.Action != ActionEnforce {
 		t.Fatalf("initial = %+v", got)
 	}
 	subscriptionVersion.Store(2)
 	clock = clock.Add(6 * time.Second)
-	got := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	got := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if got.Gate.Action != ActionOff || got.PolicyRevision != 1 || got.SubscriptionVersion != 2 || got.Reason != ReasonRefreshed {
 		t.Fatalf("switched = %+v", got)
 	}
@@ -640,7 +476,7 @@ func TestSubscriptionVersionRegressionCannotOverwriteWorkspaceCache(t *testing.T
 	client.now = func() time.Time { return clock }
 	workspaceID := uuid.New()
 
-	initial := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	initial := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if initial.Gate.Action != ActionEnforce {
 		t.Fatalf("initial = %+v", initial)
 	}
@@ -648,7 +484,7 @@ func TestSubscriptionVersionRegressionCannotOverwriteWorkspaceCache(t *testing.T
 	policy = samplePolicy(1, 3, 5, ActionOff)
 	mu.Unlock()
 	clock = clock.Add(6 * time.Second)
-	regressed := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	regressed := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if regressed.Gate.Action != ActionObserve || regressed.PolicyRevision != 1 || regressed.SubscriptionVersion != 4 {
 		t.Fatalf("regressed = %+v", regressed)
 	}
@@ -672,19 +508,19 @@ func TestSubscriptionVersionRegressionIsAcceptedAfterStaleGrace(t *testing.T) {
 	client.now = func() time.Time { return clock }
 	workspaceID := uuid.New()
 
-	initial := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	initial := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if initial.SubscriptionVersion != 2 || initial.Reason != ReasonRefreshed {
 		t.Fatalf("initial = %+v", initial)
 	}
 	subscriptionVersion.Store(1)
 	clock = clock.Add(71 * time.Second)
-	recovered := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	recovered := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if recovered.SubscriptionVersion != 1 || recovered.Reason != ReasonRefreshed {
 		t.Fatalf("recovered = %+v", recovered)
 	}
 
 	clock = clock.Add(defaultFailureRetry + time.Millisecond)
-	cached := client.Gate(context.Background(), workspaceID, GateAutopilotRuns)
+	cached := client.Gate(context.Background(), workspaceID, GateIssueCount)
 	if cached.SubscriptionVersion != 1 || cached.Reason != ReasonCacheFresh || calls.Load() != 2 {
 		t.Fatalf("cached = %+v, HTTP calls = %d", cached, calls.Load())
 	}
@@ -702,7 +538,7 @@ func TestInvalidWorkspaceAndUnknownGateDoNotFetch(t *testing.T) {
 		workspaceID uuid.UUID
 		gate        GateName
 		reason      Reason
-	}{{uuid.Nil, GateAutopilotRuns, ReasonInvalidWorkspace}, {uuid.New(), GateName("future_gate"), ReasonUnknownGate}}
+	}{{uuid.Nil, GateIssueCount, ReasonInvalidWorkspace}, {uuid.New(), GateName("future_gate"), ReasonUnknownGate}}
 	for _, tt := range tests {
 		decision := client.Gate(context.Background(), tt.workspaceID, tt.gate)
 		if decision.Gate.Action != ActionOff || decision.Reason != tt.reason {
@@ -730,19 +566,14 @@ func newTestClient(t *testing.T, baseURL string, mutate func(*Config)) *Client {
 	return client
 }
 
-func samplePolicy(policyRevision, subscriptionVersion, validForSeconds int64, autopilotAction Action) wirePolicy {
+func samplePolicy(policyRevision, subscriptionVersion, validForSeconds int64, issueAction Action) wirePolicy {
+	issueLimit := testIssueLimit
 	autopilotLimit := testAutopilotLimit
 	periodStart := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	periodEnd := periodStart.AddDate(0, 1, 0)
-	autopilotGate := wireGate{Action: string(autopilotAction)}
-	if autopilotAction != ActionOff {
-		autopilotGate.Limit = &autopilotLimit
-		autopilotGate.PeriodStart = &periodStart
-		autopilotGate.PeriodEnd = &periodEnd
-		autopilotGate.ResetAt = &periodEnd
-		autopilotGate.Notifications = &wireNotificationPolicy{
-			OnRejection: NotificationFirstRejectionPerPeriod,
-		}
+	issueGate := wireGate{Action: string(issueAction)}
+	if issueAction != ActionOff {
+		issueGate.Limit = &issueLimit
 	}
 	return wirePolicy{
 		SchemaVersion:       SchemaVersion,
@@ -751,7 +582,11 @@ func samplePolicy(policyRevision, subscriptionVersion, validForSeconds int64, au
 		ValidUntil:          time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC),
 		ValidForSeconds:     validForSeconds,
 		Gates: map[string]wireGate{
-			string(GateAutopilotRuns): autopilotGate,
+			string(GateIssueCount): issueGate,
+			string(GateAutopilotRuns): {
+				Action: string(ActionEnforce), Limit: &autopilotLimit,
+				PeriodStart: &periodStart, PeriodEnd: &periodEnd, ResetAt: &periodEnd,
+			},
 		},
 	}
 }

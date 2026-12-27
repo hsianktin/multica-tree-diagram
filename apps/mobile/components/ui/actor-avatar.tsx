@@ -3,11 +3,12 @@
  * (member/agent → avatar URL or initials chip), stripped down for phone use:
  * no hover card, no nested focus management.
  *
- * Behavioral parity:
+ * Behavioral parity rules (apps/mobile/CLAUDE.md):
  *   - Same actor type → same name → same initials. Lookup is shared via
  *     useActorLookup which reads the same MemberWithUser / Agent lists.
  *   - Agents get distinct visual treatment (brand-tinted background) to
- *     match web's distinct agent assignee styling.
+ *     match web's "agents render with distinct styling" rule from the
+ *     repo-root CLAUDE.md "Agent Assignees" section.
  *
  * Presence dot: opt-in via `showPresence`. Mirrors web's `showStatusDot`
  * (`packages/views/common/actor-avatar.tsx:51`). The prop is opt-in (default
@@ -25,7 +26,6 @@ import { useWorkspaceStore } from "@/data/workspace-store";
 import { useAgentPresence } from "@/lib/use-agent-presence";
 import { PresenceDot } from "@/components/ui/presence-dot";
 import { THEME } from "@/lib/theme";
-import { resolveAttachmentUrl } from "@/lib/attachment-url";
 
 // `system` actors are server-side automation (state changes triggered by the
 // platform itself, not a member or an agent). InboxItem.actor_type carries
@@ -36,9 +36,6 @@ import { resolveAttachmentUrl } from "@/lib/attachment-url";
 interface Props {
   type: "member" | "agent" | "system" | "squad" | null | undefined;
   id: string | null | undefined;
-  /** Timeline-provided identity for actors no longer in the live directory. */
-  name?: string;
-  avatarUrl?: string | null;
   size?: number;
   /**
    * Overlay a 3-state presence dot at the bottom-right corner. No-op for
@@ -48,23 +45,8 @@ interface Props {
   showPresence?: boolean;
 }
 
-export function ActorAvatar({
-  type,
-  id,
-  name,
-  avatarUrl,
-  size = 32,
-  showPresence,
-}: Props) {
-  const avatar = (
-    <BareAvatar
-      type={type}
-      id={id}
-      name={name}
-      avatarUrl={avatarUrl}
-      size={size}
-    />
-  );
+export function ActorAvatar({ type, id, size = 32, showPresence }: Props) {
+  const avatar = <BareAvatar type={type} id={id} size={size} />;
 
   if (!showPresence || type !== "agent" || !id) {
     return avatar;
@@ -78,14 +60,10 @@ export function ActorAvatar({
 function BareAvatar({
   type,
   id,
-  name,
-  avatarUrl,
   size,
 }: {
   type: Props["type"];
   id: Props["id"];
-  name: Props["name"];
-  avatarUrl: Props["avatarUrl"];
   size: number;
 }) {
   const { getName, getAvatarUrl } = useActorLookup();
@@ -110,20 +88,13 @@ function BareAvatar({
   // Only treat a URL as renderable if it actually looks like one — RN <Image>
   // can crash native-side on malformed sources (empty string, plain "foo",
   // etc.). Cheap regex; falsy / bad input falls through to the icon fallback.
-  const rawUrl = avatarUrl === undefined
-    ? type && type !== "system"
-      ? getAvatarUrl(type, id)
-      : null
-    : avatarUrl;
-  const displayName =
-    name ?? (type === "system" ? "Multica" : getName(type, id));
+  const rawUrl = type && type !== "system" ? getAvatarUrl(type, id) : null;
   const emoji = rawUrl?.startsWith("emoji:")
     ? rawUrl.slice("emoji:".length).trim() || null
     : null;
-  const resolvedUrl = resolveAttachmentUrl(rawUrl);
   const url =
-    !emoji && resolvedUrl && /^(https?:|data:|file:|asset:)/.test(resolvedUrl)
-      ? resolvedUrl
+    !emoji && rawUrl && /^(https?:|data:|file:|asset:)/.test(rawUrl)
+      ? rawUrl
       : null;
 
   if (emoji) {
@@ -133,7 +104,7 @@ function BareAvatar({
         className="items-center justify-center bg-muted"
       >
         <Text
-          accessibilityLabel={type === "system" ? "" : displayName}
+          accessibilityLabel={type === "system" ? "" : getName(type, id)}
           style={{ fontSize: Math.round(size * 0.58), lineHeight: size }}
         >
           {emoji}
@@ -146,7 +117,6 @@ function BareAvatar({
     return (
       <Image
         source={{ uri: url }}
-        accessibilityLabel={displayName}
         style={{ width: size, height: size, borderRadius: radius }}
         className="bg-muted"
       />
@@ -175,6 +145,7 @@ function BareAvatar({
     );
   }
 
+  const name = getName(type, id);
   const isAgent = type === "agent";
   return (
     <View
@@ -190,7 +161,7 @@ function BareAvatar({
           isAgent ? "text-brand" : "text-muted-foreground",
         )}
       >
-        {getInitials(displayName)}
+        {getInitials(name)}
       </Text>
     </View>
   );

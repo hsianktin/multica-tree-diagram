@@ -17,26 +17,20 @@ describe("docsSlugStaticParams", () => {
       { lang: "en", slug: ["agents"] },
       { lang: "en", slug: ["cli", "reference"] },
       { lang: "zh", slug: ["agents"] },
-      { lang: "zh-Hant", slug: ["agents"] },
       { lang: "ko", slug: ["agents"] },
       { lang: "ko", slug: ["cli", "reference"] },
       { lang: "ja", slug: ["agents"] },
       { lang: "ja", slug: ["cli", "reference"] },
-      { lang: "fr", slug: ["agents"] },
-      { lang: "pt-BR", slug: ["agents"] },
     ];
 
     expect(docsSlugStaticParams(params)).toEqual([
       { lang: "en", slug: ["agents"] },
       { lang: "en", slug: ["cli", "reference"] },
       { lang: "zh", slug: ["agents"] },
-      { lang: "zh-Hant", slug: ["agents"] },
       { lang: "ko", slug: ["agents"] },
       { lang: "ko", slug: ["cli", "reference"] },
       { lang: "ja", slug: ["agents"] },
       { lang: "ja", slug: ["cli", "reference"] },
-      { lang: "fr", slug: ["agents"] },
-      { lang: "pt-BR", slug: ["agents"] },
     ]);
   });
 
@@ -44,7 +38,7 @@ describe("docsSlugStaticParams", () => {
     const params: RawParam[] = [
       { lang: "ko", slug: ["agents"] },
       { lang: "ko", slug: ["agents"] },
-      { lang: "de", slug: ["agents"] },
+      { lang: "fr", slug: ["agents"] },
     ];
 
     expect(docsSlugStaticParams(params)).toEqual([

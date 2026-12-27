@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS idx_comment_delivery_obligation_workspace_issue;

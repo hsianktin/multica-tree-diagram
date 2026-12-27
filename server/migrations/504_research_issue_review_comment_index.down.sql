@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS research_issue_review_comment_idx;

@@ -23,7 +23,7 @@ func effectiveServerNames(t *testing.T, provider string, bound []handler.Workspa
 	if err != nil {
 		t.Fatalf("ResolveAgentMcpConfig: %v", err)
 	}
-	merged, err := mergeRuntimeAndAgentMcpConfig(provider, "", resolved, nil)
+	merged, err := mergeRuntimeAndAgentMcpConfig(provider, resolved)
 	if err != nil {
 		t.Fatalf("mergeRuntimeAndAgentMcpConfig: %v", err)
 	}
@@ -32,28 +32,18 @@ func effectiveServerNames(t *testing.T, provider string, bound []handler.Workspa
 	}
 	var doc struct {
 		McpServers map[string]any `json:"mcpServers"`
-		Mcp        map[string]any `json:"mcp"`
 	}
 	if err := json.Unmarshal(merged, &doc); err != nil {
 		t.Fatalf("unmarshal merged document %s: %v", merged, err)
 	}
-	// The OpenCode adapter reads both containers, so the effective set is
-	// their union.
-	servers := make(map[string]any, len(doc.McpServers)+len(doc.Mcp))
-	for name, server := range doc.Mcp {
-		servers[name] = server
-	}
-	for name, server := range doc.McpServers {
-		servers[name] = server
-	}
-	return servers
+	return doc.McpServers
 }
 
 func writeOpencodeRuntimeConfig(t *testing.T, servers string) {
 	t.Helper()
 
 	home := t.TempDir()
-	redirectTestHome(t, home)
+	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	dir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -76,27 +66,26 @@ func TestWorkspaceResolveThenRuntimeMergeKeepsLegacyOpencodeServers(t *testing.T
 		[]handler.WorkspaceMcpBinding{{Name: "shared", Config: json.RawMessage(`{"url":"https://shared.example"}`)}},
 		`{"mcp":{"private":{"command":"private-server"}}}`)
 
-	// runtime-local is absent because OpenCode loads it from its own config;
-	// the daemon does not copy it into the task config.
-	for _, name := range []string{"shared", "private"} {
+	for _, name := range []string{"runtime-local", "shared", "private"} {
 		if _, ok := servers[name]; !ok {
 			t.Errorf("effective set is missing %q: %v", name, servers)
 		}
 	}
-	if len(servers) != 2 {
-		t.Fatalf("effective set = %v, want shared + private", servers)
+	if len(servers) != 3 {
+		t.Fatalf("effective set = %v, want runtime-local + shared + private", servers)
 	}
 }
 
 // The same agent with nothing assigned to it must be untouched: the resolver
-// passes the agent config through verbatim, and so does the daemon.
+// passes the agent config through verbatim, so the daemon still takes its
+// legacy-container fallback.
 func TestWorkspaceResolveWithoutBoundServersLeavesLegacyOpencodeAgentAlone(t *testing.T) {
 	writeOpencodeRuntimeConfig(t, `{"runtime-local":{"command":"runtime-server"}}`)
 
 	servers := effectiveServerNames(t, "opencode", nil, `{"mcp":{"private":{"command":"private-server"}}}`)
 
-	if len(servers) != 1 || servers["private"] == nil {
-		t.Fatalf("effective set = %v, want private", servers)
+	if len(servers) != 2 || servers["private"] == nil || servers["runtime-local"] == nil {
+		t.Fatalf("effective set = %v, want runtime-local + private", servers)
 	}
 }
 

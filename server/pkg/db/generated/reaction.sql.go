@@ -14,8 +14,7 @@ import (
 const addReaction = `-- name: AddReaction :one
 WITH inserted AS (
     INSERT INTO comment_reaction (comment_id, workspace_id, actor_type, actor_id, emoji)
-    SELECT $1, $2, $3, $4, $5
-    WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $2 FOR KEY SHARE)
+    VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (comment_id, actor_type, actor_id, emoji) DO NOTHING
     RETURNING id, comment_id, workspace_id, actor_type, actor_id, emoji, created_at
 ), bumped AS (
@@ -56,7 +55,6 @@ type AddReactionRow struct {
 	CommentRevision int64              `json:"comment_revision"`
 }
 
-// Takes the workspace write fence (see LockWorkspaceForDelete).
 func (q *Queries) AddReaction(ctx context.Context, arg AddReactionParams) (AddReactionRow, error) {
 	row := q.db.QueryRow(ctx, addReaction,
 		arg.CommentID,
@@ -77,24 +75,6 @@ func (q *Queries) AddReaction(ctx context.Context, arg AddReactionParams) (AddRe
 		&i.CommentRevision,
 	)
 	return i, err
-}
-
-const deleteCommentReactions = `-- name: DeleteCommentReactions :exec
-DELETE FROM comment_reaction
-WHERE comment_id = ANY($1::uuid[]) AND workspace_id = $2
-`
-
-type DeleteCommentReactionsParams struct {
-	CommentIds  []pgtype.UUID `json:"comment_ids"`
-	WorkspaceID pgtype.UUID   `json:"workspace_id"`
-}
-
-// Part of the comment delete transaction: reactions go with the comments it
-// deleted or tombstoned. It replaces the ON DELETE CASCADE of
-// comment_reaction.comment_id (MUL-11572).
-func (q *Queries) DeleteCommentReactions(ctx context.Context, arg DeleteCommentReactionsParams) error {
-	_, err := q.db.Exec(ctx, deleteCommentReactions, arg.CommentIds, arg.WorkspaceID)
-	return err
 }
 
 const listReactionsByCommentIDs = `-- name: ListReactionsByCommentIDs :many

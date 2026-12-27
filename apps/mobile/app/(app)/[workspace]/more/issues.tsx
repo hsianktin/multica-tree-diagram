@@ -28,6 +28,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type {
   IssuePriority,
   IssueStatus,
+  IssueStatusCategory,
 } from "@multica/core/types";
 import { Text } from "@/components/ui/text";
 import { Button } from "@/components/ui/button";
@@ -45,10 +46,9 @@ import {
   type IssuesScope,
 } from "@/data/stores/issues-view-store";
 import { useClearFiltersOnWorkspaceChange } from "@/lib/use-clear-filters-on-workspace-change";
-import { PRIORITY_LABEL } from "@/lib/issue-status";
-import { useT } from "@/lib/i18n";
+import { PRIORITY_LABEL, STATUS_LABEL } from "@/lib/issue-status";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
-import { groupIssuesByStatus } from "@/lib/group-issues-by-status";
+import { groupIssuesByCategory } from "@/lib/group-issues-by-category";
 import { filterIssues } from "@/lib/filter-issues";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
@@ -58,12 +58,15 @@ import { THEME } from "@/lib/theme";
 // either, and on SE3 (375pt) "(123)" appended to each label pushes the
 // row past the safe width when filter icon shares the row. Per-status
 // counts still appear on the SectionList headers below.
-const SCOPES: IssuesScope[] = ["all", "members", "agents"];
+const SCOPES: { value: IssuesScope; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "members", label: "Members" },
+  { value: "agents", label: "Agents" },
+];
 
 export default function IssuesPage() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
-  const { t } = useT("issues");
 
   const scope = useIssuesViewStore((s) => s.scope);
   const setScope = useIssuesViewStore((s) => s.setScope);
@@ -91,10 +94,11 @@ export default function IssuesPage() {
   // category the server already resolved onto each issue. (MUL-6243)
   const catalog = useIssueStatuses();
 
+  const allIssues = data ?? [];
+
   // Scope pre-filter — mirrors web `issues-page.tsx:90-94`. Applied before
   // status/priority filtering so chip filters operate on the visible slice.
   const scopedIssues = useMemo(() => {
-    const allIssues = data ?? [];
     if (scope === "members") {
       return allIssues.filter((i) => i.assignee_type === "member");
     }
@@ -104,28 +108,24 @@ export default function IssuesPage() {
       );
     }
     return allIssues;
-  }, [data, scope]);
+  }, [allIssues, scope]);
 
   const filtered = useMemo(
     () => filterIssues(scopedIssues, statusFilters, priorityFilters),
     [scopedIssues, statusFilters, priorityFilters],
   );
 
-  const sections = useMemo(() => groupIssuesByStatus(filtered, catalog.statuses), [filtered, catalog.statuses]);
+  const sections = useMemo(() => groupIssuesByCategory(filtered), [filtered]);
 
   const hasActiveFilters =
     statusFilters.length > 0 || priorityFilters.length > 0;
-  const scopeItems = SCOPES.map((value) => ({
-    value,
-    label: t(`tabs.${value}`),
-  }));
 
   const showEmptyState = !isLoading && !error && filtered.length === 0;
 
   return (
     <View className="flex-1 bg-background">
       <ScopeToolbar
-        scopes={scopeItems}
+        scopes={SCOPES}
         scope={scope}
         onChange={(v) => setScope(v)}
         onOpenFilter={openFilter}
@@ -149,20 +149,19 @@ export default function IssuesPage() {
       ) : error ? (
         <View className="px-4 gap-3 pt-4">
           <Text className="text-sm text-destructive">
-            {t("errors.load_failed", {
-              message: error instanceof Error ? error.message : "unknown",
-            })}
+            Failed to load issues:{" "}
+            {error instanceof Error ? error.message : "unknown error"}
           </Text>
           <Button variant="outline" onPress={() => refetch()}>
-            <Text>{t("common:actions.retry")}</Text>
+            <Text>Retry</Text>
           </Button>
         </View>
       ) : showEmptyState ? (
         <EmptyState
           message={
             hasActiveFilters
-              ? t("empty.filtered")
-              : t(`empty.${scope}`)
+              ? "No issues match the current filters."
+              : emptyMessageForScope(scope)
           }
         />
       ) : (
@@ -175,7 +174,7 @@ export default function IssuesPage() {
           )}
           renderSectionHeader={({ section }) => (
             <SectionHeader
-              status={section.status}
+              category={section.category}
               count={section.data.length}
             />
           )}
@@ -208,7 +207,6 @@ function FilterButton({
   onPress: () => void;
   hasActiveFilters: boolean;
 }) {
-  const { t } = useT("issues");
   const { colorScheme } = useColorScheme();
   return (
     <View style={{ position: "relative" }} className="ml-2">
@@ -216,7 +214,7 @@ function FilterButton({
         variant="outline"
         size="sm"
         onPress={onPress}
-        accessibilityLabel={t("filters.title")}
+        accessibilityLabel="Filter"
         className="w-9 px-0"
       >
         <Ionicons
@@ -302,7 +300,6 @@ function ActiveFilterChips({
   onClearStatus: (s: IssueStatus) => void;
   onClearPriority: (p: IssuePriority) => void;
 }) {
-  const { t } = useT("issues");
   return (
     <View className="flex-row flex-wrap gap-1.5 px-4 pb-2">
       {statusFilters.map((s) => (
@@ -315,7 +312,7 @@ function ActiveFilterChips({
       {priorityFilters.map((p) => (
         <Chip
           key={`p-${p}`}
-          label={t(PRIORITY_LABEL[p])}
+          label={PRIORITY_LABEL[p]}
           onClear={() => onClearPriority(p)}
         />
       ))}
@@ -340,21 +337,22 @@ function Chip({ label, onClear }: { label: string; onClear: () => void }) {
   );
 }
 
-// The section header names its concrete built-in or custom status.
+// The header names the CATEGORY, not any one status inside it, so it keeps
+// mobile's own copy and its category glyph even when the section holds custom
+// statuses.
 function SectionHeader({
-  status,
+  category,
   count,
 }: {
-  status: IssueStatus;
+  category: IssueStatusCategory;
   count: number;
 }) {
-  const catalog = useIssueStatuses();
   return (
     <View className="flex-row items-center gap-2 px-4 py-2 bg-background">
-      {/* Category keys resolve to their canonical lifecycle glyph. */}
-      <StatusIcon status={status} category={catalog.categoryOf(status)} icon={catalog.iconOf(status)} color={catalog.colorOf(status)} size={14} />
+      {/* A category IS a built-in status key, so it resolves to its own glyph. */}
+      <StatusIcon status={category} size={14} />
       <Text className="text-xs uppercase tracking-wider text-muted-foreground font-medium">
-        {catalog.labelOf(status)}
+        {STATUS_LABEL[category]}
       </Text>
       <Text className="text-xs text-muted-foreground/60">{count}</Text>
     </View>
@@ -369,4 +367,15 @@ function EmptyState({ message }: { message: string }) {
       </Text>
     </View>
   );
+}
+
+function emptyMessageForScope(scope: IssuesScope): string {
+  switch (scope) {
+    case "all":
+      return "No issues in this workspace.";
+    case "members":
+      return "No issues assigned to a member.";
+    case "agents":
+      return "No issues assigned to agents or squads.";
+  }
 }

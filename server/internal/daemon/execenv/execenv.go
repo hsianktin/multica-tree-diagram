@@ -18,10 +18,9 @@ import (
 
 // RepoContextForEnv describes a workspace repo available for checkout.
 type RepoContextForEnv struct {
-	URL         string   // remote URL
-	Description string   // optional repo description
-	Ref         string   // optional default checkout ref for this task
-	SparsePaths []string // optional default cone-mode sparse-checkout directories
+	URL         string // remote URL
+	Description string // optional repo description
+	Ref         string // optional default checkout ref for this task
 }
 
 // ProjectResourceForEnv describes a single resource attached to the issue's
@@ -34,6 +33,21 @@ type ProjectResourceForEnv struct {
 	ResourceType string          `json:"resource_type"`   // e.g. "github_repo"
 	ResourceRef  json.RawMessage `json:"resource_ref"`    // raw JSONB payload from the API
 	Label        string          `json:"label,omitempty"` // optional user-supplied label
+}
+
+// ProjectHomeLinkSectionForEnv is one link section (downloads, docs…) of the
+// project's Home page. Rendered into the brief and resources.json so an agent
+// sees what the Home already points readers at without fetching it.
+type ProjectHomeLinkSectionForEnv struct {
+	ID    string                  `json:"id"`
+	Title string                  `json:"title,omitempty"`
+	Items []ProjectHomeLinkForEnv `json:"items"`
+}
+
+type ProjectHomeLinkForEnv struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+	Note  string `json:"note,omitempty"`
 }
 
 // PrepareParams holds all inputs needed to set up an execution environment.
@@ -53,13 +67,6 @@ type PrepareParams struct {
 	// JSON boundary back to the daemon. The claim therefore has to be held by
 	// the parent, whose lifetime is the task run.
 	EnvRootPreclaimed bool
-	// ReuseEnvRoot, when non-empty alongside EnvRootPreclaimed and
-	// LocalWorktree, prepares the worktree inside an existing conversation
-	// env root that the caller has already validated and locked. Reusing the
-	// prior env root keeps the worktree path stable across turns so cwd-keyed
-	// CLI sessions resume cleanly and avoids creating a new task directory per
-	// turn.
-	ReuseEnvRoot string
 	// Profile is the daemon's profile name (empty = default). It namespaces the
 	// per-issue Codex session store so a second profile-daemon sharing the same
 	// ~/.codex cannot see or GC this daemon's stores (MUL-4424).
@@ -72,21 +79,10 @@ type PrepareParams struct {
 	// via a per-task config file. Cursor, OpenClaw, and OMP consume it here;
 	// other providers wire MCP via ExecOptions.McpConfig in the agent backend.
 	McpConfig json.RawMessage
-	// CodexMcpAuthHome is the agent's Codex home for MCP logins
-	// (CodexMcpAuthHome). Only used when Provider == "codex"; empty keeps the
-	// logins task-local.
-	CodexMcpAuthHome string
 	// CursorMcpAuthSource is an explicit opt-in path to a Cursor mcp-auth.json
-	// file, or the Cursor project data directory containing it.
+	// file, or the Cursor project data directory containing it. Only Cursor's
+	// managed MCP path consumes it.
 	CursorMcpAuthSource string
-	// CursorMcpAuthStore is the agent's persistent Cursor mcp-auth.json
-	// (CursorMcpAuthStorePath), linked into the task when CursorMcpAuthSource
-	// is unset so MCP logins outlive the task. Empty keeps them task-local.
-	CursorMcpAuthStore string
-	// CursorUserDataDir is the Cursor data dir (CursorUserDataDir) a task
-	// without managed mcp_config runs on. The task's project there is linked
-	// to CursorMcpAuthSource or CursorMcpAuthStore. Empty leaves it untouched.
-	CursorUserDataDir string
 	// OpenclawGateway pins the OpenClaw Gateway endpoint inside the per-task
 	// wrapper. Only consulted when Provider == "openclaw" and the agent's
 	// runtime_config selected gateway mode (issue #3260). Zero means "inherit
@@ -122,7 +118,7 @@ type PrepareParams struct {
 	// Multica profile dir could not be resolved.
 	HermesMemoryStore string
 	// HermesSessionStore is the conversation's persistent Hermes session store
-	// (HermesSessionStorePath) used as HERMES_HOME, so the transcript
+	// (HermesSessionStorePath) the overlay links state.db to, so the transcript
 	// outlives the task and a follow-up turn can actually resume it. Empty keeps
 	// state.db task-local — no agent or conversation to key on, or the Multica
 	// profile dir could not be resolved.
@@ -141,17 +137,18 @@ type PrepareParams struct {
 	// (daemon defaults + profile-fixed + per-agent custom_args). Only the
 	// Windows sandbox decision reads them, to honor a `-c windows.sandbox=...`
 	// override that never lands in config.toml (MUL-4957).
-	CodexCustomArgs       []string
-	CodexInheritUserHooks bool
-	Task                  TaskContextForEnv // context data for writing files
+	CodexCustomArgs []string
+	Task            TaskContextForEnv // context data for writing files
 }
 
 // TaskContextForEnv is the subset of task context used for writing context files.
 type TaskContextForEnv struct {
-	IsProjectMainChat bool
-	IssueID           string
-	TriggerCommentID  string // comment that triggered this task (empty for on_assign)
-	TriggerThreadID   string // root comment ID for the triggering thread; falls back to TriggerCommentID when empty
+	IsProjectManager bool
+	IsMainQuestion   bool
+	IssueID          string
+	NodeID           string
+	TriggerCommentID string // comment that triggered this task (empty for on_assign)
+	TriggerThreadID  string // root comment ID for the triggering thread; falls back to TriggerCommentID when empty
 	// CommentReplyTargets is set for a comment run that coalesced comments
 	// spanning MORE THAN ONE root thread (MUL-4348). When it has >=2 entries the
 	// workflow's reply step fans out — one reply per thread — instead of the
@@ -176,15 +173,17 @@ type TaskContextForEnv struct {
 	AgentName                     string
 	AgentInstructions             string // agent identity/persona instructions, injected into CLAUDE.md
 	AgentSkills                   []SkillContextForEnv
+	MCPServerNames                []string // redacted names only; definitions and credentials never enter prompt diagnostics
+	ProviderInlineBrief           bool     // true when the selected adapter also delivers the stable brief inline
 	DisabledRuntimeSkills         []RuntimeSkillRefForEnv
-	Repos                         []RepoContextForEnv     // workspace repos available for checkout
-	ProjectID                     string                  // active project for this task, when present
-	ProjectTitle                  string                  // human-readable project title
-	ProjectDescription            string                  // durable project-level context, rendered into the brief's Project Context section
-	ProjectArchived               bool                    // project is archived; rendered as a note in the Project Context section
-	ProjectResources              []ProjectResourceForEnv // resources attached to the project
-	ChatSessionID                 string                  // non-empty for chat tasks
-	DocID                         string                  // non-empty for doc discussion tasks (MUL-9933)
+	Repos                         []RepoContextForEnv // workspace repos available for checkout
+	ProjectID                     string              // active project for this task, when present
+	ProjectTitle                  string              // human-readable project title
+	ProjectMode                   string
+	ProjectDescription            string                         // durable project-level context, rendered into the brief's Project Context section
+	ProjectResources              []ProjectResourceForEnv        // resources attached to the project
+	ProjectHomeLinks              []ProjectHomeLinkSectionForEnv // link sections on the project's Home page
+	ChatSessionID                 string                         // non-empty for chat tasks
 	// ChatChannelType is the IM platform behind a chat session ("slack",
 	// "feishu", "wecom"); empty for a web/mobile chat. It names the surface in
 	// the brief's copy; what that surface can DELIVER is the separate field
@@ -210,22 +209,6 @@ type TaskContextForEnv struct {
 	// TestBriefByteIdenticalAcrossRunsForEveryKind is what keeps this field out
 	// of the brief.
 	ChatChannelDeliversFiles bool
-	// DocsEnabled is whether the server serves Docs, from the claim. Current
-	// servers always say true; older ones gated Docs behind a flag. The brief
-	// lists `multica doc` and mention://doc only when it is true, so agents are
-	// not sent to an API that answers 403 docs_disabled.
-	DocsEnabled bool
-	// AgentQuestionsEnabled is whether the server takes agent questions
-	// (MUL-7067), from the claim. Current servers always say true; older ones
-	// gated it behind a flag or predate it. The brief teaches `multica issue
-	// question ask` only when it is true. Like DocsEnabled it is a server-wide
-	// fact, stable across a session's runs, so it may shape the brief.
-	AgentQuestionsEnabled bool
-	// ReplyActionsEnabled is whether the server takes built-in reply actions
-	// (MUL-11939), from the claim. Current servers always say true; older ones
-	// omit it. The brief teaches `multica issue comment add --action` only when
-	// it is true.
-	ReplyActionsEnabled bool
 
 	AutopilotRunID          string // non-empty for autopilot run_only tasks
 	AutopilotID             string
@@ -234,6 +217,7 @@ type TaskContextForEnv struct {
 	AutopilotSource         string
 	AutopilotTriggerPayload string
 	QuickCreatePrompt       string // non-empty for quick-create tasks
+	HandoffNote             string // assignment handoff instruction; rendered into issue_context.md (MUL-3375)
 	IsSquadLeader           bool   // true when THIS TASK runs the agent in the squad-leader role (may exit silently on no_action); derived from the claim's is_leader_task / squad_id, never sniffed from instructions text (MUL-5811)
 	// WorkspaceContext is the workspace-level system prompt (workspace.context
 	// in the DB). Rendered into the brief as `## Workspace Context` when
@@ -253,20 +237,6 @@ type TaskContextForEnv struct {
 	// cap dropped from IssueStatuses, so the brief can disclose truncation
 	// instead of presenting a partial catalog as complete.
 	IssueStatusesOmitted int
-	// ParkedStatusKeys is the workspace's active statuses with parks_agent=true
-	// (MUL-11419). Nil means an older server (fall back to legacy backlog
-	// parking); non-nil empty slice means no status parks agents.
-	ParkedStatusKeys *[]string
-	// HasProjectWorkflow is true when the claim carried a project workflow
-	// brief for this issue (MUL-7420). The brief then swaps its built-in
-	// in_progress / in_review rules for a pointer at that per-turn block, whose
-	// statuses and commands are the issue's real contract (MUL-8145). Servers
-	// that send no workflow leave it false and the brief unchanged.
-	HasProjectWorkflow bool
-	// ProjectWorkflowStatusMap is true when that block is a status map
-	// rather than per-step commands (MUL-9913): the brief then states the
-	// rules for choosing from the map. Only meaningful with HasProjectWorkflow.
-	ProjectWorkflowStatusMap bool
 	// ConnectedApps lists per-run external app capabilities mounted through
 	// MCP overlays. Rendered briefly so the agent can map app names such as
 	// Notion to the actual MCP server name (`composio`).
@@ -279,9 +249,12 @@ type TaskContextForEnv struct {
 	// context and the agent stays anonymous-user mode.
 	RequestingUserName               string
 	RequestingUserProfileDescription string
-	// Initiator* carry the run's authorization human through the existing
-	// daemon claim fields. The name and email are per-turn context, not part of
-	// the runtime brief. Empty when the run has no originator. See GH-8674.
+	// Initiator* identify the actor who triggered THIS task (the real
+	// requester) as distinct from the runtime owner. Rendered into the brief
+	// as `## Task Initiator` when a name is present; InitiatorEmail is shown
+	// only for member initiators. Empty for on-assign / autopilot /
+	// quick-create tasks, which have no attributable human initiator. See
+	// MUL-2645.
 	InitiatorType  string
 	InitiatorID    string
 	InitiatorName  string
@@ -299,19 +272,13 @@ type IssueStatusForEnv struct {
 	Name        string
 	Category    string
 	Description string
-	ParksAgent  bool
 }
 
 type SkillContextForEnv struct {
-	ID          string
 	Name        string
-	BuiltinName string // original built-in identity; empty for workspace and plugin skills
 	Description string
 	Content     string
 	Files       []SkillFileContextForEnv
-	// Ephemeral marks a skill mounted for this run only by a member's $skill
-	// selection: installed on disk, but left out of the runtime brief.
-	Ephemeral bool
 }
 
 // SkillFileContextForEnv represents a supporting file within a skill.
@@ -322,23 +289,12 @@ type SkillFileContextForEnv struct {
 
 // Environment represents a prepared, isolated execution environment.
 type Environment struct {
-	// SkillDirectories records successful writes by skill ID, including any
-	// filesystem collision suffix. It crosses the preparation-helper JSON
-	// boundary like PreparedSkillNames.
-	SkillDirectories map[string]string
 	// RootDir is the top-level env directory ({workspacesRoot}/{task_id_short}/).
 	RootDir string
 	// WorkDir is the directory to pass as Cwd to the agent. Normally
 	// ({RootDir}/workdir/); when the task is bound to a local_directory
 	// project_resource, it is the user's path instead. See LocalDirectory.
 	WorkDir string
-	// PreparedSkillNames contains the allocated invocation name for each input
-	// task skill, in order. It crosses the preparation-helper JSON boundary so
-	// the daemon can render names that match the files the provider discovers.
-	PreparedSkillNames []string
-	// PiSkillPaths lists the daemon-written SKILL.md files from this dispatch's
-	// sidecar manifest, including any collision-free directory names.
-	PiSkillPaths []string
 	// LocalDirectory is true when WorkDir points at a user-supplied path
 	// outside RootDir (the local_directory flow). Callers that key behavior
 	// on "may I remove WorkDir as scratch?" must check this — for example
@@ -360,8 +316,6 @@ type Environment struct {
 	LocalWorktree *LocalWorktree
 	// CodexHome is the path to the per-task CODEX_HOME directory (set only for codex provider).
 	CodexHome string
-	// CodexHooksFallback applies only to this preparation, never the daemon profile.
-	CodexHooksFallback string
 	// ClaudeSettingsPath is a task-local --settings JSON file that applies
 	// disabled runtime-skill policy without mutating the user's Claude config.
 	ClaudeSettingsPath string
@@ -383,18 +337,9 @@ type Environment struct {
 	// exports this as CURSOR_DATA_DIR so project-level MCP approvals are
 	// isolated from the user's persistent ~/.cursor/projects state.
 	CursorDataDir string
-	// CursorUserDataDir is set instead of CursorDataDir when the task runs on
-	// the user's Cursor data dir and its project there is seeded with the
-	// agent's MCP login. Cursor uses that dir by default, so it is not exported.
-	CursorUserDataDir string
-	// CursorMcpAuthMirror merges the MCP login changes Cursor makes in the
-	// task's copy back into the agent's login. Nil when the login is
-	// task-local or the provider is not Cursor.
-	CursorMcpAuthMirror *CursorMcpAuthMirror
-	// HermesHome is the effective HERMES_HOME overlay (set only for
+	// HermesHome is the path to the per-task HERMES_HOME overlay (set only for
 	// the hermes provider, and only when the agent has skills bound — empty
-	// otherwise, leaving the user's real home in place). With a conversation
-	// store it lives there; otherwise it lives under the task root. It mirrors ~/.hermes/
+	// otherwise, leaving the user's real home in place). It mirrors ~/.hermes/
 	// via symlink, derives a config.yaml that references the user's real skills
 	// as an external root, and holds the bound skills in its skills/ subdir. The
 	// daemon exports it as HERMES_HOME so the hermes CLI discovers those skills
@@ -402,8 +347,10 @@ type Environment struct {
 	// .agent_context/skills/ fallback was never read (issue #5242). See
 	// hermes_home.go.
 	HermesHome string
-	// HermesSessionStore is the conversation's durable home, or "" when
-	// there is no conversation store and the home stays task-local.
+	// HermesSessionStore is the conversation's session store this task's
+	// state.db is actually linked to, or "" when the session database stayed
+	// task-local (no store to key on, or a host that could not create the
+	// link).
 	HermesSessionStore string
 	// HermesSessionHistoryPresent reports that the mounted store actually holds
 	// a session database — a prior turn's transcript this task can resume.
@@ -411,7 +358,7 @@ type Environment struct {
 	// GC reclaimed between turns, a switched Hermes profile and an operator's
 	// `rm` all mount cleanly onto nothing. The daemon reads THIS, not the store
 	// path, as the answer to "can a prior session id still resolve here?" — see
-	// gateResumeToReachableSession.
+	// gateResumeToReusedWorkdir.
 	HermesSessionHistoryPresent bool
 	// QwenpawWorkspace is the path to the per-task QwenPaw workspace directory
 	// (set only for the qwenpaw provider). It is populated with the bound skills
@@ -496,28 +443,15 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 		return nil, fmt.Errorf("execenv: task ID is required")
 	}
 
-	var envRoot string
-	var err error
-	if params.ReuseEnvRoot != "" {
-		if !params.EnvRootPreclaimed || params.LocalWorktree == nil {
-			return nil, fmt.Errorf("execenv: ReuseEnvRoot requires EnvRootPreclaimed and LocalWorktree")
-		}
-		info, statErr := os.Stat(params.ReuseEnvRoot)
-		if statErr != nil || !info.IsDir() {
-			return nil, fmt.Errorf("execenv: reuse env root %s: %w", params.ReuseEnvRoot, ErrReuseEnvRootUnavailable)
-		}
-		envRoot = params.ReuseEnvRoot
-	} else {
-		envRoot, err = ResolveRootDir(RootDirParams{
-			WorkspacesRoot:  params.WorkspacesRoot,
-			WorkspaceID:     params.WorkspaceID,
-			WorkspaceSlug:   params.WorkspaceSlug,
-			TaskID:          params.TaskID,
-			IssueIdentifier: params.IssueIdentifier,
-		})
-		if err != nil {
-			return nil, err
-		}
+	envRoot, err := ResolveRootDir(RootDirParams{
+		WorkspacesRoot:  params.WorkspacesRoot,
+		WorkspaceID:     params.WorkspaceID,
+		WorkspaceSlug:   params.WorkspaceSlug,
+		TaskID:          params.TaskID,
+		IssueIdentifier: params.IssueIdentifier,
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Self-heal the root-level daemon marker on every task start so a marker
@@ -618,9 +552,6 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 		wtParams.EnvRoot = envRoot
 		wtParams.AgentName = params.AgentName
 		wtParams.TaskID = params.TaskID
-		wtParams.ConversationKey, wtParams.ConversationID = localWorktreeConversation(params)
-		wtParams.WorkspaceID = params.WorkspaceID
-		wtParams.AgentID = params.Task.AgentID
 		var err error
 		localWorktree, err = PrepareLocalWorktree(wtParams, logger)
 		if err != nil {
@@ -643,7 +574,6 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 	}
 
 	env := &Environment{
-		SkillDirectories:  make(map[string]string),
 		RootDir:           envRoot,
 		WorkDir:           workDir,
 		LocalDirectory:    params.LocalWorkDir != "",
@@ -692,21 +622,11 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 		}()
 	}
 
-	if classifyTask(params.Task) == kindQuickCreate {
-		params.Task.AgentSkills = nil
-		params.Task.ProjectResources = nil
-	}
-
-	preparedSkillNames, err := writeContextFilesTracked(workDir, params.Provider, params.Task, manifest, env.SkillDirectories)
-	if err != nil {
+	if err := writeContextFiles(workDir, params.Provider, params.Task, manifest); err != nil {
 		return nil, fmt.Errorf("execenv: write context files: %w", err)
 	}
-	env.PreparedSkillNames = preparedSkillNames
-	if params.Provider == "pi" {
-		env.PiSkillPaths = manifest.skillFiles(skillsDirPath(workDir, params.Provider))
-	}
-	if err := prepareOmpMcpConfig(workDir, params.Provider, params.McpConfig, manifest); err != nil {
-		return nil, fmt.Errorf("execenv: prepare omp mcp config: %w", err)
+	if err := preparePiMcpConfig(workDir, params.Provider, params.McpConfig, manifest); err != nil {
+		return nil, fmt.Errorf("execenv: prepare pi-family mcp config: %w", err)
 	}
 
 	// Persist managed-env provenance for non-local resumable envs at Prepare time
@@ -714,60 +634,35 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 	// follow-up can be claimed the instant the prior task completes — before
 	// the prior handler writes .gc_meta.json — so reuse eligibility must be
 	// provable from an artifact that exists the moment the env is created. Only
-	// managed issue, chat and doc discussion envs, including local worktrees,
-	// get this marker; in-place local directories do not. Non-fatal: a write failure
+	// managed (non-local_directory) issue and chat envs get this marker; that is
+	// exactly the set with a durable conversation scope. Non-fatal: a write failure
 	// only costs the next follow-up its session reuse (it falls back to a fresh
 	// session), which must never block dispatching this task.
-	if params.LocalWorkDir == "" && (params.Task.IssueID != "" || params.Task.ChatSessionID != "" || params.Task.DocID != "") {
-		var localWorktreeSource string
-		if localWorktree != nil {
-			localWorktreeSource = localWorktree.SourcePath
-		}
+	if params.LocalWorkDir == "" && (params.Task.IssueID != "" || params.Task.ChatSessionID != "") {
 		if err := WriteManagedEnvProvenance(envRoot, ManagedEnvProvenance{
-			WorkspaceID:         params.WorkspaceID,
-			IssueID:             params.Task.IssueID,
-			ChatSessionID:       params.Task.ChatSessionID,
-			DocID:               params.Task.DocID,
-			AgentID:             params.Task.AgentID,
-			LocalWorktreeSource: localWorktreeSource,
+			WorkspaceID:   params.WorkspaceID,
+			IssueID:       params.Task.IssueID,
+			ChatSessionID: params.Task.ChatSessionID,
+			AgentID:       params.Task.AgentID,
 		}); err != nil && logger != nil {
 			logger.Warn("execenv: write managed env provenance failed (non-fatal); a follow-up may start a fresh session", "error", err)
 		}
 	}
 
 	// For Codex, set up a per-task CODEX_HOME seeded from ~/.codex/ with skills.
-	// Quick-create skips personal skills, personal MCP servers, and user hooks
-	// so issue creation stays isolated while normal execution keeps inheriting
-	// them (MUL-11485).
 	if params.Provider == "codex" {
-		isQuickCreate := classifyTask(params.Task) == kindQuickCreate
 		codexHome := filepath.Join(envRoot, codexHomeDirName)
-		if err := prepareCodexHomeWithOpts(codexHome, CodexHomeOptions{
-			CodexVersion:     params.CodexVersion,
-			InheritUserHooks: !isQuickCreate && params.CodexInheritUserHooks,
-			HooksFallback:    &env.CodexHooksFallback,
-			IsLocalDirectory: params.LocalWorkDir != "" || params.LocalWorktree != nil,
-			SessionStoreKey:  codexSessionStoreKey(params.Profile, params.Task),
-			CodexCustomArgs:  params.CodexCustomArgs,
-			SkipUserMCP:      isQuickCreate,
-			McpAuthHome:      params.CodexMcpAuthHome,
-		}, logger); err != nil {
+		if err := prepareCodexHomeWithOpts(codexHome, CodexHomeOptions{CodexVersion: params.CodexVersion, IsLocalDirectory: params.LocalWorkDir != "" || params.LocalWorktree != nil, SessionStoreKey: codexSessionStoreKey(params.Profile, params.Task), CodexCustomArgs: params.CodexCustomArgs}, logger); err != nil {
 			return nil, fmt.Errorf("execenv: prepare codex-home: %w", err)
 		}
-		if isQuickCreate {
-			if err := os.RemoveAll(filepath.Join(codexHome, "skills")); err != nil {
-				return nil, fmt.Errorf("execenv: clear quick-create codex skills: %w", err)
-			}
-			env.PreparedSkillNames = nil
-		} else if env.PreparedSkillNames, err = hydrateCodexSkillsTracked(codexHome, params.Task.AgentSkills, params.Task.DisabledRuntimeSkills, logger, env.SkillDirectories); err != nil {
+		if err := hydrateCodexSkills(codexHome, params.Task.AgentSkills, params.Task.DisabledRuntimeSkills, logger); err != nil {
 			return nil, fmt.Errorf("execenv: hydrate codex skills: %w", err)
 		}
 		env.CodexHome = codexHome
 	}
 
 	if params.Provider == "claude" {
-		preparedTask := ApplyPreparedSkillNames(params.Task, env.PreparedSkillNames)
-		settingsPath, err := prepareClaudeSkillSettings(envRoot, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills)
+		settingsPath, err := prepareClaudeSkillSettings(envRoot, params.Task.DisabledRuntimeSkills, params.Task.AgentSkills)
 		if err != nil {
 			return nil, fmt.Errorf("execenv: prepare claude skill settings: %w", err)
 		}
@@ -786,22 +681,16 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 	// (service.LoadAgentSkillBundles), so a claimed task's AgentSkills is never
 	// empty and the skill-less branch is effectively unreachable in production.
 	// Emptying an agent's own skill list is NOT a way to opt out of the overlay.
-	if params.Provider == "hermes" {
+	if params.Provider == "hermes" && len(params.Task.AgentSkills) > 0 {
 		hermesHome := filepath.Join(envRoot, "hermes-home")
-		if len(params.Task.AgentSkills) > 0 {
-			sessions, err := prepareHermesHomeTracked(hermesHome, params.HermesSourceHome, params.HermesSourceMustExist, params.Task.AgentSkills, params.HermesEnv, params.HermesMemoryStore, params.HermesSessionStore, logger, env.SkillDirectories)
-			if err != nil {
-				return nil, fmt.Errorf("execenv: prepare hermes-home: %w", err)
-			}
-			env.HermesHome = sessions.Home
-			if sessions.Mounted {
-				env.HermesSessionStore = params.HermesSessionStore
-				env.HermesSessionHistoryPresent = sessions.HistoryPresent
-			}
-		} else if params.ReuseEnvRoot != "" {
-			if err := os.RemoveAll(hermesHome); err != nil && logger != nil {
-				logger.Warn("execenv: remove stale hermes-home failed", "error", err)
-			}
+		sessions, err := prepareHermesHome(hermesHome, params.HermesSourceHome, params.HermesSourceMustExist, params.Task.AgentSkills, params.HermesEnv, params.HermesMemoryStore, params.HermesSessionStore, logger)
+		if err != nil {
+			return nil, fmt.Errorf("execenv: prepare hermes-home: %w", err)
+		}
+		env.HermesHome = hermesHome
+		if sessions.Mounted {
+			env.HermesSessionStore = params.HermesSessionStore
+			env.HermesSessionHistoryPresent = sessions.HistoryPresent
 		}
 	}
 	if params.Provider == "qwenpaw" {
@@ -810,8 +699,6 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 			return nil, fmt.Errorf("execenv: prepare qwenpaw workspace: %w", err)
 		}
 		env.QwenpawWorkspace = qwenpawWorkspace
-		// The private discovery directory is rebuilt independently of workdir sidecars.
-		env.PreparedSkillNames = resolveSkillSlugs(params.Task.AgentSkills)
 	}
 
 	// For Reasonix, deny the `ask` tool for this task through a project-scoped
@@ -827,12 +714,13 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 	// an isolated CURSOR_DATA_DIR for the per-workdir approval sidecar. Cursor
 	// still reads ~/.cursor/mcp.json, but only servers with approval entries in
 	// this per-task data dir can load, so user-global MCP servers do not leak
-	// into managed-MCP runs. Without managed MCP the task runs on the user's
-	// data dir, and only its MCP login is copied there.
+	// into managed-MCP runs.
 	if params.Provider == "cursor" {
-		if err := prepareCursorMcp(env, envRoot, workDir, params.McpConfig, params.CursorMcpAuthSource, params.CursorMcpAuthStore, params.CursorUserDataDir, manifest, logger); err != nil {
+		cursorDataDir, err := prepareCursorMcpConfig(envRoot, workDir, params.McpConfig, params.CursorMcpAuthSource, manifest)
+		if err != nil {
 			return nil, fmt.Errorf("execenv: prepare cursor mcp config: %w", err)
 		}
+		env.CursorDataDir = cursorDataDir
 	}
 
 	if err := writeSidecarManifest(envRoot, manifest); err != nil {
@@ -901,14 +789,8 @@ type ReuseParams struct {
 	// task starts — without this a stale wrapper from a prior run would keep
 	// the old MCP set in play.
 	McpConfig json.RawMessage
-	// CodexMcpAuthHome mirrors PrepareParams.CodexMcpAuthHome on reuse.
-	CodexMcpAuthHome string
 	// CursorMcpAuthSource mirrors PrepareParams.CursorMcpAuthSource on reuse.
 	CursorMcpAuthSource string
-	// CursorMcpAuthStore mirrors PrepareParams.CursorMcpAuthStore on reuse.
-	CursorMcpAuthStore string
-	// CursorUserDataDir mirrors PrepareParams.CursorUserDataDir on reuse.
-	CursorUserDataDir string
 	// OpenclawGateway is the per-task Gateway pin re-applied on reuse so the
 	// agent picks up any runtime_config changes saved since the prior run.
 	OpenclawGateway OpenclawGatewayPin
@@ -937,14 +819,12 @@ type ReuseParams struct {
 	// CodexCustomArgs mirrors PrepareParams.CodexCustomArgs on reuse so the
 	// Windows sandbox decision honors a `-c windows.sandbox=...` override here
 	// too (MUL-4957).
-	CodexCustomArgs       []string
-	CodexInheritUserHooks bool
-	Task                  TaskContextForEnv // refreshed context files / skills
+	CodexCustomArgs []string
+	Task            TaskContextForEnv // refreshed context files / skills
 }
 
 // Reuse wraps an existing workdir into an Environment and refreshes context files.
-// Returns nil if the workdir does not exist or a required refresh cannot finish;
-// the caller should fall back to Prepare.
+// Returns nil if the workdir does not exist (caller should fall back to Prepare).
 func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 	if _, err := os.Stat(params.WorkDir); err != nil {
 		return nil
@@ -975,11 +855,10 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 		rootDir = ""
 	}
 	env := &Environment{
-		SkillDirectories: make(map[string]string),
-		RootDir:          rootDir,
-		WorkDir:          params.WorkDir,
-		LocalDirectory:   params.LocalDirectory,
-		logger:           logger,
+		RootDir:        rootDir,
+		WorkDir:        params.WorkDir,
+		LocalDirectory: params.LocalDirectory,
+		logger:         logger,
 	}
 	if env.RootDir != "" {
 		env.MulticaConfigRoot = filepath.Join(env.RootDir, "multica-config")
@@ -994,9 +873,8 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 	}
 
 	// Roll back the previous dispatch's sidecar writes before refreshing.
-	// On reuse the workdir still holds the prior run's skill directories (and,
-	// for a workdir prepared before MUL-6984, its issue_context.md); without
-	// clearing them first, writeSkillFiles sees
+	// On reuse the workdir still holds the prior run's issue_context.md and
+	// skill directories; without clearing them first, writeSkillFiles sees
 	// its own earlier output occupying the canonical slug and falls back to
 	// a collision-free sibling (issue-review, issue-review-multica,
 	// issue-review-multica-2, …), accumulating a fresh duplicate on every
@@ -1007,16 +885,28 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 	// the standard providers in line with the Codex path, where
 	// hydrateCodexSkills already wipes its skills dir before re-hydrating.
 	//
-	// A prior manifest may include paths outside the environment. Reclaim
-	// only managed entries, falling back to fresh preparation on uncertainty.
+	// Two steps, in order:
+	//   1. removeReusedManagedSkillDirs reclaims the platform's own skill
+	//      directories even when a prior-run agent left a file inside one.
+	//      CleanupSidecars alone can't do this — it preserves any recorded dir
+	//      the agent populated (correct on the local_directory teardown path),
+	//      which would otherwise keep the canonical slug occupied and push the
+	//      refresh back to issue-review-multica.
+	//   2. CleanupSidecars rolls back the remaining sidecar files
+	//      (issue_context.md, project resources) and the manifest itself.
+	//
+	// No-op when RootDir is empty (legacy local_directory reuse, which the
+	// daemon skips anyway) or when no prior manifest exists (older build).
 	if env.RootDir != "" {
-		if err := cleanupSidecars(env.RootDir, skillsDirPath(params.WorkDir, params.Provider), params.WorkspacesRoot); err != nil {
-			logger.Warn("execenv: cannot safely clean prior sidecars; forcing fresh prepare", "error", err)
-			return nil
+		if err := removeReusedManagedSkillDirs(env.RootDir, skillsDirPath(params.WorkDir, params.Provider)); err != nil {
+			logger.Warn("execenv: reclaim managed skill dirs on reuse failed", "error", err)
+		}
+		if err := CleanupSidecars(env.RootDir); err != nil {
+			logger.Warn("execenv: roll back prior sidecars on reuse failed", "error", err)
 		}
 	}
 
-	// Refresh context files (skills, project resources). Reuse tracks a
+	// Refresh context files (issue_context.md, skills). Reuse tracks a
 	// fresh manifest under env.RootDir so a later CleanupSidecars sees
 	// the up-to-date list of writes (an old manifest from a prior run
 	// would otherwise reference files this Reuse no longer creates). For
@@ -1027,26 +917,11 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 	// legacy local_directory Reuse fallback — skip the persist in that
 	// case to avoid creating a stray manifest at the filesystem root.
 	manifest := &sidecarManifest{}
-	rollbackRefreshedSidecars := func() {
-		if rollbackErr := rollBackPreparedSidecars(*manifest); rollbackErr != nil {
-			logger.Warn("execenv: roll back incomplete reused sidecars failed", "error", rollbackErr)
-		}
+	if err := writeContextFiles(params.WorkDir, params.Provider, params.Task, manifest); err != nil {
+		logger.Warn("execenv: refresh context files failed", "error", err)
 	}
-	preparedSkillNames, err := writeContextFilesTracked(params.WorkDir, params.Provider, params.Task, manifest, env.SkillDirectories)
-	if err != nil {
-		if preparedSkillNames == nil {
-			logger.Warn("execenv: refresh context files failed before skill materialization completed; forcing fresh prepare", "error", err)
-			rollbackRefreshedSidecars()
-			return nil
-		}
-		logger.Warn("execenv: refresh project resources failed (non-fatal)", "error", err)
-	}
-	env.PreparedSkillNames = preparedSkillNames
-	if params.Provider == "pi" {
-		env.PiSkillPaths = manifest.skillFiles(skillsDirPath(params.WorkDir, params.Provider))
-	}
-	if err := prepareOmpMcpConfig(params.WorkDir, params.Provider, params.McpConfig, manifest); err != nil {
-		logger.Warn("execenv: refresh omp mcp config failed; forcing fresh prepare", "error", err)
+	if err := preparePiMcpConfig(params.WorkDir, params.Provider, params.McpConfig, manifest); err != nil {
+		logger.Warn("execenv: refresh pi-family mcp config failed; forcing fresh prepare", "error", err)
 		return nil
 	}
 
@@ -1054,56 +929,19 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 	// lives alongside the workdir. Re-run prepareCodexHomeWithOpts to ensure
 	// config (especially sandbox/network access) is up to date.
 	if params.Provider == "codex" {
-		isQuickCreate := classifyTask(params.Task) == kindQuickCreate
 		codexHome := filepath.Join(env.RootDir, codexHomeDirName)
-		if err := prepareCodexHomeWithOpts(codexHome, CodexHomeOptions{
-			CodexVersion:     params.CodexVersion,
-			InheritUserHooks: !isQuickCreate && params.CodexInheritUserHooks,
-			HooksFallback:    &env.CodexHooksFallback,
-			ResumeSessionID:  params.ResumeSessionID,
-			IsLocalDirectory: params.LocalDirectory,
-			SessionStoreKey:  codexSessionStoreKey(params.Profile, params.Task),
-			CodexCustomArgs:  params.CodexCustomArgs,
-			SkipUserMCP:      isQuickCreate,
-			McpAuthHome:      params.CodexMcpAuthHome,
-		}, logger); err != nil {
-			// Leaving env.CodexHome empty does not launch Codex against an
-			// ambient home: configureCodexTaskShellEnvironment rejects the empty
-			// value ("task CODEX_HOME is missing") and the run fails before
-			// launch. Decline the reuse instead, so the caller falls back to
-			// Prepare and the task still gets a usable task-local home. The
-			// prior session is not carried over, and a fresh Prepare that fails
-			// the same way still stops the task.
-			logger.Warn("execenv: refresh codex-home failed; forcing fresh prepare", "error", err)
-			return nil
-		}
-		env.CodexHome = codexHome
-		if isQuickCreate {
-			if err := os.RemoveAll(filepath.Join(codexHome, "skills")); err != nil {
-				logger.Warn("execenv: clear quick-create reused codex skills failed; forcing fresh prepare", "error", err)
-				return nil
-			}
-			env.PreparedSkillNames = nil
+		if err := prepareCodexHomeWithOpts(codexHome, CodexHomeOptions{CodexVersion: params.CodexVersion, ResumeSessionID: params.ResumeSessionID, IsLocalDirectory: params.LocalDirectory, SessionStoreKey: codexSessionStoreKey(params.Profile, params.Task), CodexCustomArgs: params.CodexCustomArgs}, logger); err != nil {
+			logger.Warn("execenv: refresh codex-home failed", "error", err)
 		} else {
-			preparedSkillNames, err := hydrateCodexSkillsTracked(codexHome, params.Task.AgentSkills, params.Task.DisabledRuntimeSkills, logger, env.SkillDirectories)
-			if err != nil && preparedSkillNames == nil {
-				logger.Warn("execenv: refresh codex skills failed before materialization completed; forcing fresh prepare", "error", err)
-				if cleanupErr := os.RemoveAll(filepath.Join(codexHome, "skills")); cleanupErr != nil {
-					logger.Warn("execenv: remove incomplete reused codex skills failed", "error", cleanupErr)
-				}
-				rollbackRefreshedSidecars()
-				return nil
+			env.CodexHome = codexHome
+			if err := hydrateCodexSkills(codexHome, params.Task.AgentSkills, params.Task.DisabledRuntimeSkills, logger); err != nil {
+				logger.Warn("execenv: refresh codex skills failed", "error", err)
 			}
-			if err != nil {
-				logger.Warn("execenv: refresh codex skill policy failed (non-fatal)", "error", err)
-			}
-			env.PreparedSkillNames = preparedSkillNames
 		}
 	}
 
 	if params.Provider == "claude" && env.RootDir != "" {
-		preparedTask := ApplyPreparedSkillNames(params.Task, env.PreparedSkillNames)
-		settingsPath, err := prepareClaudeSkillSettings(env.RootDir, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills)
+		settingsPath, err := prepareClaudeSkillSettings(env.RootDir, params.Task.DisabledRuntimeSkills, params.Task.AgentSkills)
 		if err != nil {
 			logger.Warn("execenv: refresh claude skill settings failed", "error", err)
 		} else {
@@ -1129,7 +967,6 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 			return nil
 		}
 		env.QwenpawWorkspace = qwenpawWorkspace
-		env.PreparedSkillNames = resolveSkillSlugs(params.Task.AgentSkills)
 	}
 
 	// Refresh (or tear down) the per-task HERMES_HOME on reuse. With skills
@@ -1141,7 +978,7 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 	if params.Provider == "hermes" && env.RootDir != "" {
 		hermesHome := filepath.Join(env.RootDir, "hermes-home")
 		if len(params.Task.AgentSkills) > 0 {
-			sessions, err := prepareHermesHomeTracked(hermesHome, params.HermesSourceHome, params.HermesSourceMustExist, params.Task.AgentSkills, params.HermesEnv, params.HermesMemoryStore, params.HermesSessionStore, logger, env.SkillDirectories)
+			sessions, err := prepareHermesHome(hermesHome, params.HermesSourceHome, params.HermesSourceMustExist, params.Task.AgentSkills, params.HermesEnv, params.HermesMemoryStore, params.HermesSessionStore, logger)
 			if err != nil {
 				// Fail closed: a half-built overlay must not run. Returning nil
 				// makes the daemon fall back to a fresh Prepare, whose error
@@ -1150,7 +987,7 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 				logger.Warn("execenv: refresh hermes-home failed; forcing fresh prepare", "error", err)
 				return nil
 			}
-			env.HermesHome = sessions.Home
+			env.HermesHome = hermesHome
 			env.HermesSessionStore = ""
 			env.HermesSessionHistoryPresent = false
 			if sessions.Mounted {
@@ -1171,10 +1008,12 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 	// mcp_config must replace the prior run's .cursor/mcp.json and isolated
 	// approvals before the next cursor-agent process starts.
 	if params.Provider == "cursor" && env.RootDir != "" {
-		if err := prepareCursorMcp(env, env.RootDir, params.WorkDir, params.McpConfig, params.CursorMcpAuthSource, params.CursorMcpAuthStore, params.CursorUserDataDir, manifest, logger); err != nil {
+		cursorDataDir, err := prepareCursorMcpConfig(env.RootDir, params.WorkDir, params.McpConfig, params.CursorMcpAuthSource, manifest)
+		if err != nil {
 			logger.Warn("execenv: refresh cursor mcp config failed", "error", err)
 			return nil
 		}
+		env.CursorDataDir = cursorDataDir
 	}
 
 	if env.RootDir != "" {
@@ -1213,7 +1052,6 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 // both user-installed skills (from the shared ~/.codex/skills/) and
 // workspace-assigned skills. Workspace skills win on name conflict — they are
 // written last and seedUserCodexSkills already pre-filters their names.
-// Returns the workspace names actually allocated after user skills are seeded.
 //
 // The skills directory is wiped first so two stale-state classes that the
 // Reuse path would otherwise leak are gone:
@@ -1230,30 +1068,20 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 // user's real ~/.codex/. Other runtimes leave HOME untouched and discover
 // user-level skills natively (see context.go for the workdir-local paths
 // they use for workspace skills).
-func hydrateCodexSkills(codexHome string, workspaceSkills []SkillContextForEnv, disabledRuntimeSkills []RuntimeSkillRefForEnv, logger *slog.Logger) ([]string, error) {
-	return hydrateCodexSkillsTracked(codexHome, workspaceSkills, disabledRuntimeSkills, logger, nil)
-}
-
-// hydrateCodexSkillsTracked additionally records, when installed is non-nil,
-// each successful skill write's absolute directory by skill ID.
-func hydrateCodexSkillsTracked(codexHome string, workspaceSkills []SkillContextForEnv, disabledRuntimeSkills []RuntimeSkillRefForEnv, logger *slog.Logger, installed map[string]string) ([]string, error) {
+func hydrateCodexSkills(codexHome string, workspaceSkills []SkillContextForEnv, disabledRuntimeSkills []RuntimeSkillRefForEnv, logger *slog.Logger) error {
 	skillsDir := filepath.Join(codexHome, "skills")
 	if err := os.RemoveAll(skillsDir); err != nil {
-		return nil, fmt.Errorf("clear codex skills dir: %w", err)
+		return fmt.Errorf("clear codex skills dir: %w", err)
 	}
 	if err := seedUserCodexSkills(codexHome, workspaceSkills, logger); err != nil {
 		logger.Warn("execenv: seed user codex skills failed", "error", err)
 	}
-	preparedSkillNames := resolveSkillSlugs(workspaceSkills)
 	if len(workspaceSkills) > 0 {
-		var err error
-		preparedSkillNames, err = writeSkillFilesWithNamesTracked(skillsDir, workspaceSkills, nil, installed)
-		if err != nil {
-			return nil, err
+		if err := writeSkillFiles(skillsDir, workspaceSkills, nil); err != nil {
+			return err
 		}
 	}
-	preparedTask := ApplyPreparedSkillNames(TaskContextForEnv{AgentSkills: workspaceSkills}, preparedSkillNames)
-	return preparedSkillNames, ensureCodexDisabledSkillsConfig(filepath.Join(codexHome, "config.toml"), codexHome, disabledRuntimeSkills, preparedTask.AgentSkills)
+	return ensureCodexDisabledSkillsConfig(filepath.Join(codexHome, "config.toml"), codexHome, disabledRuntimeSkills, workspaceSkills)
 }
 
 // GCMetaKind identifies which kind of parent record a task workdir belongs to.
@@ -1266,9 +1094,6 @@ const (
 	GCKindChat         GCMetaKind = "chat"
 	GCKindAutopilotRun GCMetaKind = "autopilot_run"
 	GCKindQuickCreate  GCMetaKind = "quick_create"
-	// GCKindDoc is a doc discussion run's env, reused by the agent's next run
-	// on the same doc (MUL-9933).
-	GCKindDoc GCMetaKind = "doc"
 )
 
 // GCMeta is persisted to .gc_meta.json inside the env root so the GC loop
@@ -1286,7 +1111,6 @@ type GCMeta struct {
 	IssueID        string     `json:"issue_id,omitempty"`
 	ChatSessionID  string     `json:"chat_session_id,omitempty"`
 	AutopilotRunID string     `json:"autopilot_run_id,omitempty"`
-	DocID          string     `json:"doc_id,omitempty"`
 	TaskID         string     `json:"task_id,omitempty"`
 	WorkspaceID    string     `json:"workspace_id"`
 	CompletedAt    time.Time  `json:"completed_at"`
@@ -1295,8 +1119,8 @@ type GCMeta struct {
 	// this by never falling into the gcActionClean branch (which would
 	// RemoveAll envRoot — safe by structure, but we still want to keep the
 	// envRoot's output/ and logs/ around longer so users can inspect what
-	// the agent did in their own tree). Artifact cleanup and expiry of the
-	// Codex home are still allowed; locally stored session history is retained.
+	// the agent did in their own tree). Pattern-based artifact cleanup is
+	// still allowed.
 	LocalDirectory bool `json:"local_directory,omitempty"`
 }
 
@@ -1360,25 +1184,20 @@ const ManagedEnvProvenanceManagedBy = "multica-daemon-managed-env"
 // eligibility off .gc_meta.json therefore raced: the successor read a
 // not-yet-written file and started a fresh session (MUL-4886). This marker is
 // on disk from the moment the env is created, so the successor can prove reuse
-// safety inside that window. It is written for managed conversation envs and
-// local worktrees, never for an in-place user local_directory.
+// safety inside that window. It is written only for non-local managed issue or
+// chat envs, so its presence is itself the "safe to reuse, not a user
+// local_directory" assertion; see shouldReusePriorWorkdir.
 type ManagedEnvProvenance struct {
 	ManagedBy     string `json:"managed_by"`
 	WorkspaceID   string `json:"workspace_id"`
 	IssueID       string `json:"issue_id,omitempty"`
 	ChatSessionID string `json:"chat_session_id,omitempty"`
-	DocID         string `json:"doc_id,omitempty"`
 	AgentID       string `json:"agent_id"`
-	// LocalWorktreeSource records the canonical local_directory path for
-	// worktree-mode tasks. It distinguishes a local-worktree env root from a
-	// standard managed workdir root and prevents reuse if the project's
-	// local_directory resource changes.
-	LocalWorktreeSource string `json:"local_worktree_source,omitempty"`
 }
 
 // WriteManagedEnvProvenance persists the reuse-eligibility marker at the env
-// root. Callers must only invoke it for managed resumable envs, including local
-// worktrees, never for in-place local directories. ManagedBy is stamped here so
+// root. Callers must only invoke it for non-local_directory resumable envs, since
+// the file's presence is the non-local assertion. ManagedBy is stamped here so
 // callers cannot forget the discriminator.
 func WriteManagedEnvProvenance(envRoot string, p ManagedEnvProvenance) error {
 	if envRoot == "" {
@@ -1516,11 +1335,6 @@ func ClaimEnvRoot(params RootDirParams) (*EnvRootClaim, error) {
 // the reuse path it is a reason to fall back to a fresh Prepare, not to fail
 // the task.
 var ErrEnvRootBusy = errors.New("env root is held by a running execution")
-
-// ErrReuseEnvRootUnavailable reports that a pre-validated reusable env root is
-// no longer present when Prepare opens it, so the caller should fall back to a
-// fresh env root.
-var ErrReuseEnvRootUnavailable = errors.New("reusable env root is unavailable")
 
 // LockEnvRootForReuse takes the exclusion half of a claim, without the identity
 // half, for a task continuing in a PRIOR task's directory.

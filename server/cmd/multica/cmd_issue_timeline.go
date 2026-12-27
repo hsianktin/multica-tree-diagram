@@ -32,8 +32,8 @@ var issueTimelineCmd = &cobra.Command{
 	Aliases: []string{"history"},
 	Short:   "Chronological issue history — when status/assignee changed, how long it has been stuck",
 	Long: `Chronological history of an issue: the activity log — status / priority /
-assignee / title / date / relation changes, wakeup events, and manual run
-interventions — merged with comments, oldest first.
+assignee / title / date changes, plus whatever task_completed / task_failed
+records the server already writes — merged with comments, oldest first.
 
 Use it for the questions the current issue fields cannot answer:
 
@@ -70,8 +70,8 @@ Examples:
 
 func init() {
 	issueTimelineCmd.Flags().String("output", "table", "Output format: table or json")
-	issueTimelineCmd.Flags().Bool("activity-only", false, "Drop comments and return every activity record. Much cheaper to read than the full timeline; use --action when you want only state transitions.")
-	issueTimelineCmd.Flags().StringSlice("action", nil, "Only return activities with these actions (repeatable or comma-separated). Implies --activity-only, since comments carry no action. Known actions: created, status_changed, priority_changed, assignee_changed, title_changed, description_updated, start_date_changed, due_date_changed, project_changed, label_added, label_removed, parent_changed, stage_changed, blocker_added, blocker_removed, pr_linked, pr_unlinked, property_changed, task_cancelled, task_rerun, task_reassigned, squad_leader_evaluated, squad_handoff, duplicate_marked, duplicate_unmarked, duplicate_added, duplicate_removed.")
+	issueTimelineCmd.Flags().Bool("activity-only", false, "Drop comments and return every activity record — including the task_completed / task_failed entries the server already writes, not just field changes. Much cheaper to read than the full timeline; use --action when you want only state transitions.")
+	issueTimelineCmd.Flags().StringSlice("action", nil, "Only return activities with these actions (repeatable or comma-separated). Implies --activity-only, since comments carry no action. Known actions: created, status_changed, priority_changed, assignee_changed, title_changed, description_updated, start_date_changed, due_date_changed, task_completed, task_failed, squad_leader_evaluated.")
 	issueTimelineCmd.Flags().String("since", "", "Only return entries created after this timestamp (RFC3339)")
 	issueTimelineCmd.Flags().Int("tail", 0, "Only return the N most recent entries (applied after every other filter)")
 	issueTimelineCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
@@ -93,7 +93,7 @@ func runIssueTimeline(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
+	issueRef, err := resolveIssueRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -214,7 +214,10 @@ func printIssueTimelineTable(entries []map[string]any, actors actorDisplayLookup
 	headers := []string{"TIME", "TYPE", "ACTOR", "DETAIL"}
 	rows := make([][]string, 0, len(entries))
 	for _, e := range entries {
-		when := tableTime(strVal(e, "created_at"))
+		when := strVal(e, "created_at")
+		if len(when) >= 16 {
+			when = when[:16]
+		}
 		// An activity is far more legible labelled by its action than by the
 		// literal "activity".
 		kind := strVal(e, "type")
@@ -224,23 +227,16 @@ func printIssueTimelineTable(entries []map[string]any, actors actorDisplayLookup
 		rows = append(rows, []string{
 			when,
 			kind,
-			timelineActor(
-				strVal(e, "actor_type"),
-				strVal(e, "actor_id"),
-				strVal(e, "actor_name"),
-				actors,
-				fullID,
-			),
+			timelineActor(strVal(e, "actor_type"), strVal(e, "actor_id"), actors, fullID),
 			timelineDetail(e, actors, fullID),
 		})
 	}
 	cli.PrintTable(os.Stdout, headers, rows)
 }
 
-// timelineActor renders an actor as "member:Alice". The timeline-provided name
-// wins because it remains available after the member leaves the workspace;
-// live directory lookup and then a shortened id are compatibility fallbacks.
-func timelineActor(actorType, actorID, actorName string, actors actorDisplayLookup, fullID bool) string {
+// timelineActor renders an actor as "member:Alice", falling back to a shortened
+// id when the workspace lookup cannot name it (deleted member, foreign id).
+func timelineActor(actorType, actorID string, actors actorDisplayLookup, fullID bool) string {
 	switch {
 	case actorType == "" && actorID == "":
 		return ""
@@ -256,9 +252,6 @@ func timelineActor(actorType, actorID, actorName string, actors actorDisplayLook
 		}
 		return truncateID(actorID)
 	}
-	if actorName != "" {
-		return actorType + ":" + actorName
-	}
 	display := actors.actor(actorType, actorID)
 	if !fullID && strings.HasSuffix(display, ":"+actorID) {
 		return actorType + ":" + truncateID(actorID)
@@ -272,9 +265,6 @@ func timelineActor(actorType, actorID, actorName string, actors actorDisplayLook
 // rather than being dropped.
 func timelineDetail(entry map[string]any, actors actorDisplayLookup, fullID bool) string {
 	if strVal(entry, "type") == "comment" {
-		if strVal(entry, "deleted_at") != "" {
-			return "(deleted)"
-		}
 		return clipTimelineText(singleLineText(strVal(entry, "content")), 60)
 	}
 
@@ -295,8 +285,8 @@ func timelineDetail(entry map[string]any, actors actorDisplayLookup, fullID bool
 	// is absent when that side was unassigned.
 	if hasAnyKey(details, "from_type", "from_id", "to_type", "to_id") {
 		return transitionText(
-			timelineActor(strVal(details, "from_type"), strVal(details, "from_id"), "", actors, fullID),
-			timelineActor(strVal(details, "to_type"), strVal(details, "to_id"), "", actors, fullID),
+			timelineActor(strVal(details, "from_type"), strVal(details, "from_id"), actors, fullID),
+			timelineActor(strVal(details, "to_type"), strVal(details, "to_id"), actors, fullID),
 		)
 	}
 

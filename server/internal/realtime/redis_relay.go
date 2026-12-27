@@ -105,57 +105,22 @@ func redisString(v any) string {
 	}
 }
 
-// Removal notices can close connections that left a room but still hold
-// resource subscriptions. Both local writes and Redis delivery must let
-// those notices reach the hub even when the room is empty.
-func (h *Hub) needsLocalDelivery(scope, id string, contains func(string) bool) bool {
-	if h.HasLocalSubscribers(scope, id) {
-		return true
-	}
-	switch scope {
-	case ScopeWorkspace:
-		return hasMemberRemovalMarker(contains)
-	case ScopeUser:
-		return contains(EventAccountDeleted)
-	default:
-		return false
-	}
-}
-
-func deliverEnvelope(hub *Hub, daemonRuntime DaemonRuntimeDeliverer, wecomOutbound WecomOutboundDeliverer, ev envelope) {
+func deliverEnvelope(hub *Hub, daemonRuntime DaemonRuntimeDeliverer, ev envelope) {
 	if ev.PayloadJSON == "" {
 		return
 	}
-	contains := func(marker string) bool { return strings.Contains(ev.PayloadJSON, marker) }
+	frame := injectEventID([]byte(ev.PayloadJSON), ev.EventID)
 	switch ev.Scope {
 	case ScopeDaemonRuntime:
-		if daemonRuntime == nil {
-			return
+		if daemonRuntime != nil {
+			daemonRuntime.DeliverDaemonRuntime(ev.ScopeID, frame, ev.EventID)
 		}
-		frame := injectEventID([]byte(ev.PayloadJSON), ev.EventID)
-		daemonRuntime.DeliverDaemonRuntime(ev.ScopeID, frame, ev.EventID)
-	case ScopeWecomOutbound:
-		if wecomOutbound == nil {
-			return
-		}
-		frame := injectEventID([]byte(ev.PayloadJSON), ev.EventID)
-		wecomOutbound.DeliverWecomOutbound(ev.ScopeID, frame, ev.EventID)
 	case "global":
-		if hub == nil || !hub.HasLocalClients() {
-			return
-		}
-		frame := injectEventID([]byte(ev.PayloadJSON), ev.EventID)
 		hub.fanoutAllDedup(frame, "", ev.EventID)
+	case ScopeUser:
+		hub.fanoutUser(ev.ScopeID, frame, ev.WorkspaceID, ev.EventID)
 	default:
-		if hub == nil || !hub.needsLocalDelivery(ev.Scope, ev.ScopeID, contains) {
-			return
-		}
-		frame := injectEventID([]byte(ev.PayloadJSON), ev.EventID)
-		if ev.Scope == ScopeUser {
-			hub.fanoutUser(ev.ScopeID, frame, ev.WorkspaceID, ev.EventID)
-		} else {
-			hub.BroadcastToScopeDedup(ev.Scope, ev.ScopeID, frame, ev.EventID)
-		}
+		hub.BroadcastToScopeDedup(ev.Scope, ev.ScopeID, frame, ev.EventID)
 	}
 }
 
@@ -164,8 +129,8 @@ func deliverEnvelope(hub *Hub, daemonRuntime DaemonRuntimeDeliverer, wecomOutbou
 // subscribers. Local fanout is delegated to the wrapped *Hub.
 type RedisRelay struct {
 	hub       *Hub
-	writeRDB  redis.UniversalClient
-	readRDB   redis.UniversalClient
+	writeRDB  *redis.Client
+	readRDB   *redis.Client
 	nodeID    string
 	retention StreamRetentionConfig
 	ttl       *streamTTLRefresher
@@ -182,7 +147,6 @@ type RedisRelay struct {
 	ttlScanSeen       map[string]struct{}
 
 	daemonRuntime DaemonRuntimeDeliverer
-	wecomOutbound WecomOutboundDeliverer
 }
 
 type scopeConsumer struct {
@@ -192,7 +156,7 @@ type scopeConsumer struct {
 
 // NewRedisRelay constructs a relay. The caller is responsible for invoking
 // Start before producing messages.
-func NewRedisRelay(hub *Hub, rdb redis.UniversalClient) *RedisRelay {
+func NewRedisRelay(hub *Hub, rdb *redis.Client) *RedisRelay {
 	return NewRedisRelayWithClients(hub, rdb, rdb)
 }
 
@@ -200,13 +164,13 @@ func NewRedisRelay(hub *Hub, rdb redis.UniversalClient) *RedisRelay {
 // writes and blocking reads. The read client is reserved for XREADGROUP BLOCK
 // calls so long-polling stream consumers cannot exhaust the pool used by XADD,
 // heartbeats, acks, and other request-path Redis operations.
-func NewRedisRelayWithClients(hub *Hub, writeRDB, readRDB redis.UniversalClient) *RedisRelay {
+func NewRedisRelayWithClients(hub *Hub, writeRDB, readRDB *redis.Client) *RedisRelay {
 	return NewRedisRelayWithClientsAndConfig(hub, writeRDB, readRDB, DefaultStreamRetentionConfig())
 }
 
 // NewRedisRelayWithClientsAndConfig applies the same stream retention controls
 // used by sharded mode so legacy and dual-mode rollouts cannot silently diverge.
-func NewRedisRelayWithClientsAndConfig(hub *Hub, writeRDB, readRDB redis.UniversalClient, retention StreamRetentionConfig) *RedisRelay {
+func NewRedisRelayWithClientsAndConfig(hub *Hub, writeRDB, readRDB *redis.Client, retention StreamRetentionConfig) *RedisRelay {
 	if readRDB == nil {
 		readRDB = writeRDB
 	}
@@ -227,10 +191,6 @@ func NewRedisRelayWithClientsAndConfig(hub *Hub, writeRDB, readRDB redis.Univers
 
 // NodeID returns this relay's randomly-assigned node identifier.
 func (r *RedisRelay) NodeID() string { return r.nodeID }
-
-func (r *RedisRelay) SetWecomOutboundDeliverer(d WecomOutboundDeliverer) {
-	r.wecomOutbound = d
-}
 
 func (r *RedisRelay) SetDaemonRuntimeDeliverer(d DaemonRuntimeDeliverer) {
 	r.daemonRuntime = d
@@ -359,12 +319,6 @@ func (r *RedisRelay) publishWithID(scopeType, scopeID, exclude string, frame []b
 // startConsumer kicks off a single per-scope XREADGROUP loop if not already
 // running.
 func (r *RedisRelay) startConsumer(parent context.Context, scopeType, scopeID string) {
-	// Nothing is published to a task scope: a task subscription only narrows
-	// what the workspace stream delivers (MUL-11279), so a consumer would hold
-	// a blocking read connection on a stream that never receives an entry.
-	if scopeType == ScopeTask {
-		return
-	}
 	key := sk(scopeType, scopeID)
 	r.mu.Lock()
 	if r.stopping || parent.Err() != nil {
@@ -506,7 +460,7 @@ func (r *RedisRelay) deliverMessage(scopeType, scopeID string, msg redis.XMessag
 	if ev.ScopeID == "" {
 		ev.ScopeID = scopeID
 	}
-	deliverEnvelope(r.hub, r.daemonRuntime, r.wecomOutbound, ev)
+	deliverEnvelope(r.hub, r.daemonRuntime, ev)
 }
 
 // fanoutUser is implemented in hub.go.
@@ -705,12 +659,10 @@ func newDualWriteBroadcaster(local *Hub, relay RelayPublisher) *DualWriteBroadca
 
 func (d *DualWriteBroadcaster) BroadcastToScope(scopeType, scopeID string, message []byte) {
 	id := ulid.Make().String()
+	frame := injectEventID(message, id)
 	// Local fast path: BroadcastToScopeDedup marks each client as having
 	// seen `id`, so the Redis loopback for the same id will be ignored.
-	if d.local.needsLocalDelivery(scopeType, scopeID, frameContains(message)) {
-		frame := injectEventID(message, id)
-		d.local.BroadcastToScopeDedup(scopeType, scopeID, frame, id)
-	}
+	d.local.BroadcastToScopeDedup(scopeType, scopeID, frame, id)
 	_ = d.relay.PublishWithID(scopeType, scopeID, "", message, id)
 }
 
@@ -724,19 +676,15 @@ func (d *DualWriteBroadcaster) SendToUser(userID string, message []byte, exclude
 		exclude = excludeWorkspace[0]
 	}
 	id := ulid.Make().String()
-	if d.local.needsLocalDelivery(ScopeUser, userID, frameContains(message)) {
-		frame := injectEventID(message, id)
-		d.local.fanoutUser(userID, frame, exclude, id)
-	}
+	frame := injectEventID(message, id)
+	d.local.fanoutUser(userID, frame, exclude, id)
 	_ = d.relay.PublishWithID(ScopeUser, userID, exclude, message, id)
 }
 
 func (d *DualWriteBroadcaster) Broadcast(message []byte) {
 	id := ulid.Make().String()
-	if d.local.HasLocalClients() {
-		frame := injectEventID(message, id)
-		d.local.fanoutAllDedup(frame, "", id)
-	}
+	frame := injectEventID(message, id)
+	d.local.fanoutAllDedup(frame, "", id)
 	_ = d.relay.PublishWithID("global", "all", "", message, id)
 }
 

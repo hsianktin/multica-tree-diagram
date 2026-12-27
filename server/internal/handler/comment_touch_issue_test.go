@@ -181,9 +181,12 @@ func TestUpdateAndDeleteCommentBumpIssueActivity(t *testing.T) {
 	}
 
 	setBase()
-	deleted, err := testHandler.deleteComment(ctx, comment.ID, parseUUID(testWorkspaceID))
-	if err != nil || len(deleted.RemovedIDs) != 1 {
-		t.Fatalf("deleteComment = (%+v, %v), want the comment removed", deleted, err)
+	deleted, err := testHandler.Queries.DeleteComment(ctx, db.DeleteCommentParams{
+		ID:          comment.ID,
+		WorkspaceID: parseUUID(testWorkspaceID),
+	})
+	if err != nil || !deleted.Changed {
+		t.Fatalf("DeleteComment = (%+v, %v), want changed result", deleted, err)
 	}
 	if deleted.IssueRevision == 0 {
 		t.Fatal("comment delete omitted the advanced issue revision")
@@ -240,79 +243,6 @@ func TestCommentMutationEventsCarryIssueRevision(t *testing.T) {
 	}
 }
 
-// A comment write changes only revision, updated_at and last_activity_at on
-// its issue, and its event carries all three. A client holding the issue one
-// revision behind writes them into its cache instead of refetching the issue
-// (MUL-11004), so each event must carry exactly what GET /api/issues/{id}
-// returns right after the write.
-func TestCommentEventsCarryIssueTouchMatchingIssueRead(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	issueID := dbfx.Issue(t, "comment event issue touch")
-
-	h := *testHandler
-	h.Bus = events.New()
-	var published []events.Event
-	for _, eventType := range []string{protocol.EventCommentCreated, protocol.EventCommentUpdated, protocol.EventCommentDeleted} {
-		h.Bus.Subscribe(eventType, func(event events.Event) {
-			published = append(published, event)
-		})
-	}
-
-	assertTouch := func(step, wantType string) {
-		t.Helper()
-		if len(published) == 0 || published[len(published)-1].Type != wantType {
-			t.Fatalf("%s: last published event = %+v, want %s", step, published, wantType)
-		}
-		payload, _ := published[len(published)-1].Payload.(map[string]any)
-		var issue IssueResponse
-		testutil.Call(t, h.GetIssue, withURLParam(newRequest(http.MethodGet, "/api/issues/"+issueID, nil), "id", issueID)).
-			Want(http.StatusOK).JSON(&issue)
-		if issue.LastActivityAt == nil {
-			t.Fatalf("%s: issue read has no last_activity_at", step)
-		}
-		if payload["issue_revision"] != issue.Revision ||
-			payload["issue_updated_at"] != issue.UpdatedAt ||
-			payload["issue_last_activity_at"] != *issue.LastActivityAt {
-			t.Fatalf("%s: event touch = (%v, %v, %v), issue read = (%d, %s, %s)", step,
-				payload["issue_revision"], payload["issue_updated_at"], payload["issue_last_activity_at"],
-				issue.Revision, issue.UpdatedAt, *issue.LastActivityAt)
-		}
-	}
-
-	create := httptest.NewRecorder()
-	h.CreateComment(create, withURLParam(newRequest(http.MethodPost, "/api/issues/"+issueID+"/comments", map[string]any{
-		"content": "before",
-	}), "id", issueID))
-	if create.Code != http.StatusCreated {
-		t.Fatalf("CreateComment = %d: %s", create.Code, create.Body.String())
-	}
-	var created CommentResponse
-	if err := json.NewDecoder(create.Body).Decode(&created); err != nil {
-		t.Fatalf("decode create response: %v", err)
-	}
-	assertTouch("create", protocol.EventCommentCreated)
-
-	// Second-precision updated_at would hide a clock that failed to move.
-	time.Sleep(1100 * time.Millisecond)
-	update := httptest.NewRecorder()
-	h.UpdateComment(update, withURLParam(newRequest(http.MethodPut, "/api/comments/"+created.ID, map[string]any{
-		"content": "after",
-	}), "commentId", created.ID))
-	if update.Code != http.StatusOK {
-		t.Fatalf("UpdateComment = %d: %s", update.Code, update.Body.String())
-	}
-	assertTouch("update", protocol.EventCommentUpdated)
-
-	deleted := httptest.NewRecorder()
-	h.DeleteComment(deleted, withURLParam(newRequest(http.MethodDelete, "/api/comments/"+created.ID, nil), "commentId", created.ID))
-	if deleted.Code != http.StatusNoContent {
-		t.Fatalf("DeleteComment = %d: %s", deleted.Code, deleted.Body.String())
-	}
-	assertTouch("delete", protocol.EventCommentDeleted)
-}
-
 // A conditional update that loses after waiting for the comment row must not
 // advance the parent issue. The old sibling CTEs could run the issue UPDATE
 // from a stale target snapshot even when the comment UPDATE later matched no
@@ -363,8 +293,8 @@ func TestUpdateCommentLosingRaceDoesNotTouchIssue(t *testing.T) {
 }
 
 // A delete that loses after waiting for the same comment row likewise must not
-// mutate the issue. The issue touch runs in the delete transaction only after
-// the comment lock was won, so a lost race rolls back without touching it.
+// mutate the issue. The issue touch now depends on DELETE ... RETURNING, so an
+// empty delete result is an empty activity source.
 func TestDeleteCommentLosingRaceDoesNotTouchIssue(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -385,19 +315,28 @@ func TestDeleteCommentLosingRaceDoesNotTouchIssue(t *testing.T) {
 		t.Fatalf("lock comment: %v", err)
 	}
 
+	type deleteResult struct {
+		row db.DeleteCommentRow
+		err error
+	}
+	done := make(chan deleteResult, 1)
+	go func() {
+		row, deleteErr := testHandler.Queries.DeleteComment(context.Background(), db.DeleteCommentParams{
+			ID:          parseUUID(commentID),
+			WorkspaceID: parseUUID(testWorkspaceID),
+		})
+		done <- deleteResult{row: row, err: deleteErr}
+	}()
 	lockDone := make(chan error, 1)
 	go func() {
-		_, deleteErr := testHandler.deleteComment(context.Background(), parseUUID(commentID), parseUUID(testWorkspaceID))
-		if deleteErr == nil {
+		result := <-done
+		if result.err == nil && result.row.Changed {
 			lockDone <- errors.New("losing delete unexpectedly changed a row")
 			return
 		}
-		if errors.Is(deleteErr, pgx.ErrNoRows) {
-			deleteErr = nil
-		}
-		lockDone <- deleteErr
+		lockDone <- result.err
 	}()
-	waitForCommentMutationLock(t, "LockCommentForDelete", lockDone)
+	waitForCommentMutationLock(t, "DeleteComment", lockDone)
 
 	if _, err := holder.Exec(ctx, `DELETE FROM comment WHERE id = $1`, commentID); err != nil {
 		t.Fatalf("commit winning delete: %v", err)
@@ -444,16 +383,19 @@ func TestCommentMutationsFollowIssueTeardownLockOrder(t *testing.T) {
 		},
 		{
 			name:      "delete",
-			queryName: "LockCommentForDelete",
+			queryName: "DeleteComment",
 			mutate: func(ctx context.Context, commentID string) error {
-				_, err := testHandler.deleteComment(ctx, parseUUID(commentID), parseUUID(testWorkspaceID))
-				if errors.Is(err, pgx.ErrNoRows) {
-					return nil
-				}
+				result, err := testHandler.Queries.DeleteComment(ctx, db.DeleteCommentParams{
+					ID:          parseUUID(commentID),
+					WorkspaceID: parseUUID(testWorkspaceID),
+				})
 				if err != nil {
 					return err
 				}
-				return errors.New("comment delete changed a row after its issue was deleted")
+				if result.Changed {
+					return errors.New("comment delete changed a row after its issue was deleted")
+				}
+				return nil
 			},
 		},
 	}
@@ -472,10 +414,9 @@ func TestCommentMutationsFollowIssueTeardownLockOrder(t *testing.T) {
 			}
 			defer teardown.Rollback(context.Background())
 			qtx := testHandler.Queries.WithTx(teardown)
-			issue := db.Issue{ID: parseUUID(issueID), WorkspaceID: parseUUID(testWorkspaceID)}
 			if _, err := qtx.LockIssueForDelete(ctx, db.LockIssueForDeleteParams{
-				ID:          issue.ID,
-				WorkspaceID: issue.WorkspaceID,
+				ID:          parseUUID(issueID),
+				WorkspaceID: parseUUID(testWorkspaceID),
 			}); err != nil {
 				t.Fatalf("lock issue for teardown: %v", err)
 			}
@@ -488,8 +429,11 @@ func TestCommentMutationsFollowIssueTeardownLockOrder(t *testing.T) {
 
 			// This is the delete phase of deleteIssueAndCollectAttachmentURLs.
 			// If the mutation took the comment before waiting for the issue, the
-			// comment delete below closes a real issue/comment deadlock cycle.
-			deleteErr := deleteIssueRows(ctx, qtx, issue)
+			// ON DELETE CASCADE below closes a real issue/comment deadlock cycle.
+			deleteErr := qtx.DeleteIssue(ctx, db.DeleteIssueParams{
+				ID:          parseUUID(issueID),
+				WorkspaceID: parseUUID(testWorkspaceID),
+			})
 			if deleteErr == nil {
 				deleteErr = teardown.Commit(ctx)
 			} else {
@@ -523,7 +467,7 @@ func waitForCommentMutationLock(t *testing.T, queryName string, done <-chan erro
 				  AND wait_event_type = 'Lock'
 				  AND query LIKE '%' || $1 || '%'
 			)
-		`, "-- name: "+queryName+" :").Scan(&waiting); err != nil {
+		`, "-- name: "+queryName+" :one").Scan(&waiting); err != nil {
 			t.Fatalf("observe blocked %s: %v", queryName, err)
 		}
 		if waiting {

@@ -27,11 +27,8 @@ type WorkspaceMcpServerResponse struct {
 	Name        string `json:"name"`
 	Transport   string `json:"transport"`
 	Enabled     *bool  `json:"enabled,omitempty"`
-	// AgentCount is how many live agents the entry is assigned to. Only the
-	// workspace library listing reports it; per-agent responses omit it.
-	AgentCount *int64 `json:"agent_count,omitempty"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 // mcpTransportOf classifies a server entry for display, and — because the
@@ -73,12 +70,12 @@ func mcpTransportOf(entry json.RawMessage) string {
 	return "unknown"
 }
 
-func (h *Handler) workspaceMcpServerToResponse(server db.WorkspaceMcpServer) WorkspaceMcpServerResponse {
+func workspaceMcpServerToResponse(server db.WorkspaceMcpServer) WorkspaceMcpServerResponse {
 	return WorkspaceMcpServerResponse{
 		ID:          uuidToString(server.ID),
 		WorkspaceID: uuidToString(server.WorkspaceID),
 		Name:        server.Name,
-		Transport:   h.workspaceMcpServerTransport(server),
+		Transport:   mcpTransportOf(server.Config),
 		CreatedAt:   timestampToString(server.CreatedAt),
 		UpdatedAt:   timestampToString(server.UpdatedAt),
 	}
@@ -101,21 +98,9 @@ func (h *Handler) ListWorkspaceMcpServers(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to list workspace MCP servers")
 		return
 	}
-	counts, err := h.Queries.CountWorkspaceMcpServerAgents(r.Context(), idUUID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list workspace MCP servers")
-		return
-	}
-	agentCounts := make(map[string]int64, len(counts))
-	for _, row := range counts {
-		agentCounts[uuidToString(row.ServerID)] = row.AgentCount
-	}
 	resp := make([]WorkspaceMcpServerResponse, 0, len(servers))
 	for _, server := range servers {
-		item := h.workspaceMcpServerToResponse(server)
-		count := agentCounts[item.ID]
-		item.AgentCount = &count
-		resp = append(resp, item)
+		resp = append(resp, workspaceMcpServerToResponse(server))
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -129,7 +114,7 @@ func (h *Handler) requireWorkspaceMcpWriter(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return false
 	}
-	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actsAsAgent(r, actorType) {
+	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actorType == "agent" {
 		writeError(w, http.StatusForbidden, "agents cannot modify the workspace MCP servers")
 		return false
 	}
@@ -191,17 +176,11 @@ func (h *Handler) CreateWorkspaceMcpServer(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	config, configSealed, err := h.sealWorkspaceMcpServerConfig(idUUID, append([]byte(nil), req.Config...))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to create the MCP server")
-		return
-	}
 	server, err := qtx.CreateWorkspaceMcpServer(r.Context(), db.CreateWorkspaceMcpServerParams{
-		WorkspaceID:  idUUID,
-		Name:         name,
-		Config:       config,
-		CreatedBy:    parseUUID(requestUserID(r)),
-		ConfigSealed: configSealed,
+		WorkspaceID: idUUID,
+		Name:        name,
+		Config:      append([]byte(nil), req.Config...),
+		CreatedBy:   parseUUID(requestUserID(r)),
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -220,7 +199,7 @@ func (h *Handler) CreateWorkspaceMcpServer(w http.ResponseWriter, r *http.Reques
 	// copy of the workspace's credentials.
 	slog.Info("workspace mcp server created", append(logger.RequestAttrs(r),
 		"workspace_id", workspaceID, "server_id", uuidToString(server.ID), "name", server.Name)...)
-	writeJSON(w, http.StatusCreated, h.workspaceMcpServerToResponse(server))
+	writeJSON(w, http.StatusCreated, workspaceMcpServerToResponse(server))
 }
 
 // UpdateWorkspaceMcpServer replaces one library entry. Renaming is safe here:
@@ -257,13 +236,7 @@ func (h *Handler) UpdateWorkspaceMcpServer(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		config, configSealed, err := h.sealWorkspaceMcpServerConfig(idUUID, append([]byte(nil), req.Config...))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to update the MCP server")
-			return
-		}
-		params.SetConfig = pgtype.Bool{Bool: true, Valid: true}
-		params.Config, params.ConfigSealed = config, configSealed
+		params.Config = append([]byte(nil), req.Config...)
 	}
 
 	server, err := h.Queries.UpdateWorkspaceMcpServer(r.Context(), params)
@@ -277,7 +250,7 @@ func (h *Handler) UpdateWorkspaceMcpServer(w http.ResponseWriter, r *http.Reques
 	}
 	slog.Info("workspace mcp server updated", append(logger.RequestAttrs(r),
 		"workspace_id", workspaceID, "server_id", uuidToString(server.ID), "name", server.Name)...)
-	writeJSON(w, http.StatusOK, h.workspaceMcpServerToResponse(server))
+	writeJSON(w, http.StatusOK, workspaceMcpServerToResponse(server))
 }
 
 // DeleteWorkspaceMcpServer removes a library entry and every binding to it, in
@@ -364,7 +337,7 @@ func (h *Handler) ListAgentMcpServers(w http.ResponseWriter, r *http.Request) {
 			ID:          uuidToString(row.ID),
 			WorkspaceID: uuidToString(row.WorkspaceID),
 			Name:        row.Name,
-			Transport:   h.agentMcpServerTransport(row),
+			Transport:   mcpTransportOf(row.Config),
 			Enabled:     &enabled,
 			CreatedAt:   timestampToString(row.CreatedAt),
 			UpdatedAt:   timestampToString(row.UpdatedAt),
@@ -382,7 +355,7 @@ func (h *Handler) requireAgentMcpWriter(w http.ResponseWriter, r *http.Request) 
 		return db.Agent{}, false
 	}
 	workspaceID := uuidToString(agent.WorkspaceID)
-	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actsAsAgent(r, actorType) {
+	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actorType == "agent" {
 		writeError(w, http.StatusForbidden, "agents cannot modify MCP server assignments")
 		return db.Agent{}, false
 	}
@@ -547,7 +520,7 @@ func (h *Handler) writeAgentMcpServers(w http.ResponseWriter, r *http.Request, a
 			ID:          uuidToString(row.ID),
 			WorkspaceID: uuidToString(row.WorkspaceID),
 			Name:        row.Name,
-			Transport:   h.agentMcpServerTransport(row),
+			Transport:   mcpTransportOf(row.Config),
 			Enabled:     &enabled,
 			CreatedAt:   timestampToString(row.CreatedAt),
 			UpdatedAt:   timestampToString(row.UpdatedAt),

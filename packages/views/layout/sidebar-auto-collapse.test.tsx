@@ -1,12 +1,15 @@
-import { useLayoutEffect, useRef } from "react";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { SidebarProvider, useSidebar } from "@multica/ui/components/ui/sidebar";
+import {
+  Sidebar,
+  SidebarProvider,
+  useSidebar,
+} from "@multica/ui/components/ui/sidebar";
 import { renderWithI18n } from "../test/i18n";
 
-// A width-driven `matchMedia`: the provider watches the `md`–`lg` band and
-// `useIsCompact` watches `max-width: 767px`, so both have to answer against
+// A width-driven `matchMedia`: the provider watches the `lg`–`xl` band and
+// `useIsCompact` watches `max-width: 1023px`, so both have to answer against
 // the same viewport and both have to be notified when it changes.
 type Listener = (e: MediaQueryListEvent) => void;
 
@@ -38,9 +41,9 @@ function setWidth(next: number) {
 }
 
 function Probe() {
-  const { state, isCompact, toggleSidebar } = useSidebar();
+  const { state, toggleSidebar } = useSidebar();
   return (
-    <button type="button" data-testid="state" data-compact={isCompact} onClick={toggleSidebar}>
+    <button type="button" data-testid="state" onClick={toggleSidebar}>
       {state}
     </button>
   );
@@ -50,7 +53,7 @@ function state() {
   return screen.getByTestId("state").textContent;
 }
 
-describe("sidebar auto-collapse between md and lg", () => {
+describe("sidebar auto-collapse between lg and xl", () => {
   beforeEach(() => {
     queries.clear();
     window.matchMedia = ((query: string) => {
@@ -78,35 +81,6 @@ describe("sidebar auto-collapse between md and lg", () => {
     window.matchMedia = realMatchMedia;
   });
 
-  it.each([
-    [390, "expanded", true],
-    [960, "collapsed", false],
-    [1280, "expanded", false],
-  ] as const)("uses the viewport and saved widths on the first commit at %i", (size, initial, compact) => {
-    setWidth(size);
-    const saved = { sidebar_width: "212", list_column_width: "420", docs_tree_width: "335", chat_list_width: "400" };
-    for (const [key, value] of Object.entries(saved)) localStorage.setItem(key, value);
-    const commits: unknown[] = [];
-    function FirstPaint() {
-      const { state, isCompact } = useSidebar();
-      const ref = useRef<HTMLDivElement>(null);
-      useLayoutEffect(() => {
-        const wrapper = ref.current!.closest<HTMLElement>('[data-slot="sidebar-wrapper"]')!;
-        const widths = Object.keys(saved).map((key) => wrapper.style.getPropertyValue(`--${key.replaceAll("_", "-")}`));
-        commits.push([state, isCompact, ...widths]);
-      });
-      return <div ref={ref} />;
-    }
-    try {
-      renderWithI18n(<SidebarProvider><FirstPaint /><Probe /></SidebarProvider>);
-      expect(commits[0]).toEqual([initial, compact, "212px", "420px", "335px", "400px"]);
-      setWidth(1440);
-      expect(state()).toBe("expanded");
-    } finally {
-      for (const key of Object.keys(saved)) localStorage.removeItem(key);
-    }
-  });
-
   it("leaves the nav alone at desktop widths", () => {
     renderWithI18n(
       <SidebarProvider>
@@ -117,21 +91,8 @@ describe("sidebar auto-collapse between md and lg", () => {
     expect(state()).toBe("expanded");
   });
 
-  it("keeps the nav open in a laptop-sized window", () => {
-    // The rail stays on screen beside the panel, so a window just under the
-    // desktop default of 1280 has room for both.
-    setWidth(1100);
-    renderWithI18n(
-      <SidebarProvider>
-        <Probe />
-      </SidebarProvider>,
-    );
-
-    expect(state()).toBe("expanded");
-  });
-
   it("starts collapsed when the page opens inside the band", () => {
-    setWidth(900);
+    setWidth(1100);
     renderWithI18n(
       <SidebarProvider>
         <Probe />
@@ -148,7 +109,7 @@ describe("sidebar auto-collapse between md and lg", () => {
       </SidebarProvider>,
     );
 
-    setWidth(900);
+    setWidth(1100);
     expect(state()).toBe("collapsed");
 
     setWidth(1440);
@@ -165,33 +126,39 @@ describe("sidebar auto-collapse between md and lg", () => {
       </SidebarProvider>,
     );
 
-    setWidth(900);
+    setWidth(1100);
     fireEvent.click(screen.getByTestId("state"));
     expect(state()).toBe("expanded");
 
-    setWidth(1000);
+    setWidth(1200);
     expect(state()).toBe("expanded");
   });
 
-  it("docks the nav on a foldable's inner screen held sideways", () => {
-    // 951px, iPhone Duo's inner screen in landscape: the nav is a column in
-    // the page rather than a sheet, starts collapsed, and the trigger docks it.
-    setWidth(951);
-    renderWithI18n(
+  it("gates the in-flow sidebar on the same breakpoint the hook uses", () => {
+    // `useIsCompact()` resolves after the first paint, so between the two
+    // breakpoints the CSS gate alone decides that frame. While it said `md`
+    // and the hook said `lg`, every load in 768–1023 painted a 256px sidebar
+    // before collapsing it into a sheet. jsdom applies no stylesheet, so the
+    // agreement is asserted on the class itself.
+    const { container } = renderWithI18n(
       <SidebarProvider>
-        <Probe />
+        <Sidebar />
       </SidebarProvider>,
     );
 
-    expect(screen.getByTestId("state")).toHaveAttribute("data-compact", "false");
-    expect(state()).toBe("collapsed");
+    const root = container.querySelector<HTMLElement>("[data-slot='sidebar']")!;
+    const inner = container.querySelector<HTMLElement>(
+      "[data-slot='sidebar-container']",
+    )!;
 
-    fireEvent.click(screen.getByTestId("state"));
-    expect(state()).toBe("expanded");
+    expect(root.className).toContain("lg:block");
+    expect(root.className).not.toContain("md:block");
+    expect(inner.className).toContain("lg:flex");
+    expect(inner.className).not.toContain("md:flex");
   });
 
   it("does not touch the collapsed state below the band", () => {
-    // Under 768 the nav is a sheet, which has its own open state — the
+    // Under 1024 the nav is a sheet, which has its own open state — the
     // in-flow state must be left where the user last put it.
     renderWithI18n(
       <SidebarProvider>
@@ -199,9 +166,8 @@ describe("sidebar auto-collapse between md and lg", () => {
       </SidebarProvider>,
     );
 
-    setWidth(669);
+    setWidth(851);
 
-    expect(screen.getByTestId("state")).toHaveAttribute("data-compact", "true");
     expect(state()).toBe("expanded");
   });
 
@@ -222,7 +188,7 @@ describe("sidebar auto-collapse between md and lg", () => {
     fireEvent.click(screen.getByTestId("state"));
     expect(document.cookie).not.toContain("sidebar_state");
 
-    setWidth(900);
+    setWidth(1100);
     expect(state()).toBe("collapsed");
     expect(document.cookie).not.toContain("sidebar_state");
   });

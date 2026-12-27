@@ -31,6 +31,15 @@ export function usePublishPluginPackage(wsId: string) {
   });
 }
 
+/** The development channel: publish from MULTICA_PLUGIN_DIR instead of a zip. */
+export function usePublishLocalPluginPackage(wsId: string) {
+  const invalidate = useInvalidatePlugins(wsId);
+  return useMutation({
+    mutationFn: (name: string) => api.publishLocalPluginPackage(wsId, name),
+    onSettled: invalidate,
+  });
+}
+
 export function useDeletePluginPackage(wsId: string) {
   const invalidate = useInvalidatePlugins(wsId);
   return useMutation({
@@ -109,5 +118,21 @@ export function useInvokePluginHook() {
       issueId?: string;
       input?: unknown;
     }) => api.invokePluginHook(installationId, hookKey, request),
+  });
+}
+
+export function useRotatePluginToken(wsId: string) {
+  const invalidate = useInvalidatePlugins(wsId);
+  return useMutation({
+    mutationFn: (installationId: string) => api.rotatePluginToken(wsId, installationId),
+    onSettled: invalidate,
+  });
+}
+
+export function useRevokePluginToken(wsId: string) {
+  const invalidate = useInvalidatePlugins(wsId);
+  return useMutation({
+    mutationFn: (installationId: string) => api.revokePluginToken(wsId, installationId),
+    onSettled: invalidate,
   });
 }

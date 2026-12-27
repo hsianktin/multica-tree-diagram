@@ -17,6 +17,7 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
     runtime_id: "rt-1",
     name: "Test Agent",
     description: "",
+    instructions: "",
     avatar_url: null,
     runtime_mode: "local",
     runtime_config: {},
@@ -401,39 +402,6 @@ describe("buildPresenceMap", () => {
     expect(o?.availability).toBe("offline");
     // Workload still resolves independently — running task counts.
     expect(o?.workload).toBe("working");
-  });
-
-  it("uses an agent liveness projection when its private runtime is hidden", () => {
-    const shared = makeAgent({
-      id: "shared",
-      runtime_id: "private-runtime",
-      runtime_availability: "online",
-    });
-    const map = buildPresenceMap({
-      agents: [shared],
-      runtimes: [],
-      snapshot: [makeTask({ agent_id: "shared", status: "running" })],
-      now: NOW,
-    });
-
-    expect(map.get("shared")?.availability).toBe("online");
-    expect(map.get("shared")?.workload).toBe("working");
-  });
-
-  it("keeps a recent loss unstable from a hidden runtime projection", () => {
-    const shared = makeAgent({
-      id: "shared",
-      runtime_id: "private-runtime",
-      runtime_availability: "unstable",
-    });
-    const map = buildPresenceMap({
-      agents: [shared],
-      runtimes: [],
-      snapshot: [],
-      now: NOW,
-    });
-
-    expect(map.get("shared")?.availability).toBe("unstable");
   });
 
   it("threads the same `now` so every agent on a shared runtime gets the same availability", () => {

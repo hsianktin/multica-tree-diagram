@@ -1,16 +1,5 @@
-import { useCallback, useEffect, useMemo } from "react";
-import {
-  browsingHistoryKeyForUrl,
-  useTabStore,
-  useActiveBrowsingHistory,
-  useActiveBrowsingHistoryTitles,
-  useActiveTabHistory,
-} from "@/stores/tab-store";
-
-export interface BrowsingHistoryEntry {
-  url: string;
-  title?: string;
-}
+import { useCallback, useEffect } from "react";
+import { useTabStore, useActiveTabHistory } from "@/stores/tab-store";
 
 /**
  * Shell back/forward for the active tab (MUL-4741 session architecture).
@@ -22,17 +11,7 @@ export interface BrowsingHistoryEntry {
  * direction hints, no router.navigate(±1).
  */
 export function useTabHistory() {
-  const { historyIndex, historyLength, historyEntries } = useActiveTabHistory();
-  const browsingHistoryUrls = useActiveBrowsingHistory();
-  const browsingHistoryTitles = useActiveBrowsingHistoryTitles();
-  const browsingHistory = useMemo<BrowsingHistoryEntry[]>(
-    () =>
-      browsingHistoryUrls.map((url) => ({
-        url,
-        title: browsingHistoryTitles[browsingHistoryKeyForUrl(url)],
-      })),
-    [browsingHistoryTitles, browsingHistoryUrls],
-  );
+  const { historyIndex, historyLength } = useActiveTabHistory();
 
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < historyLength - 1;
@@ -45,20 +24,7 @@ export function useTabHistory() {
     useTabStore.getState().goForward();
   }, []);
 
-  const goToHistoryIndex = useCallback((index: number) => {
-    useTabStore.getState().goToHistoryIndex(index);
-  }, []);
-
-  return {
-    canGoBack,
-    canGoForward,
-    historyEntries,
-    historyIndex,
-    browsingHistory,
-    goBack,
-    goForward,
-    goToHistoryIndex,
-  };
+  return { canGoBack, canGoForward, goBack, goForward };
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {

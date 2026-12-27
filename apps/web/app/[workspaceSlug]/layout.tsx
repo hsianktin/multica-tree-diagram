@@ -8,15 +8,10 @@ import { workspaceBySlugOptions } from "@multica/core/workspace";
 import { setCurrentWorkspace } from "@multica/core/platform";
 import { useAuthStore } from "@multica/core/auth";
 import { NoAccessPage } from "@multica/views/workspace/no-access-page";
-import { AppShellSkeleton } from "@multica/views/layout";
+import { WelcomeAfterOnboarding } from "@multica/views/workspace/welcome-after-onboarding";
+import { MulticaIcon } from "@multica/ui/components/common/multica-icon";
 import { useWorkspaceSeen } from "@multica/views/workspace/use-workspace-seen";
-import { useDesktopHandoffNoticeStore } from "@multica/core/desktop-handoff";
 import { workspaceSlugFromPathname } from "@/lib/workspace-slug-from-pathname";
-import {
-  buildCleanReturnPath,
-  tryUnauthenticatedDesktopHandoff,
-  useAuthenticatedDesktopAutoHandoff,
-} from "@/platform/desktop-handoff";
 
 export default function WorkspaceLayout({
   children,
@@ -28,37 +23,16 @@ export default function WorkspaceLayout({
   const { workspaceSlug } = use(params);
   const user = useAuthStore((s) => s.user);
   const isAuthLoading = useAuthStore((s) => s.isLoading);
-  const loggedOut = useAuthStore((s) => s.loggedOut);
-  const accessNotAllowed = useAuthStore((s) => s.accessNotAllowed);
   const router = useRouter();
   const pathname = usePathname();
 
-  // Auto-handoff external detail links to Multica Desktop once auth settles
-  // for signed-in visitors. Runs here so it starts in parallel with workspace
-  // resolution instead of waiting for page content.
-  useAuthenticatedDesktopAutoHandoff({
-    userId: user?.id ?? null,
-    isAuthLoading,
-  });
-
   // Workspace routes require auth. If user is unauthenticated (initial visit
   // without a session, token expired, another tab logged out, etc.), bounce
-  // to /login. Carry `next` (including query and `#comment-...`) unless the
-  // user explicitly signed out or the account is not allowed, so switching
-  // accounts does not redirect back to the previous user's page.
+  // to /login. Without this, the layout renders null and the user sees a
+  // blank page stuck on /{slug}/...
   useEffect(() => {
-    if (isAuthLoading || user) return;
-    if (loggedOut || accessNotAllowed) {
-      useDesktopHandoffNoticeStore.getState().dismiss();
-      router.replace(paths.login());
-      return;
-    }
-    tryUnauthenticatedDesktopHandoff();
-    const next = buildCleanReturnPath(pathname);
-    router.replace(
-      next ? `${paths.login()}?next=${encodeURIComponent(next)}` : paths.login(),
-    );
-  }, [isAuthLoading, user, loggedOut, accessNotAllowed, pathname, router]);
+    if (!isAuthLoading && !user) router.replace(paths.login());
+  }, [isAuthLoading, user, router]);
 
   // Hard onboarding gate. Authenticated user but onboarded_at NULL means
   // they bypassed /onboarding (typed the URL, deeplink, etc.). Redirect
@@ -80,10 +54,28 @@ export default function WorkspaceLayout({
     enabled: !!user,
   });
 
-  // Sync routed workspace identity during render so the first child request has
-  // the correct workspace header. Gate this global write on the live pathname:
-  // App Router can retain old layouts whose rerenders would otherwise switch the
-  // singleton and realtime connection back to a stale workspace.
+  // Render-phase sync: feed the URL slug into the platform singleton so
+  // the first child query's X-Workspace-Slug header is already correct.
+  // setCurrentWorkspace self-dedupes + runs rehydrate as a side effect;
+  // safe to call on every render.
+  //
+  // Gated on the live pathname because this is a module-global write from
+  // render, and the App Router can keep a previous workspace's layout mounted
+  // beside the incoming one. Both instances re-render on their own query
+  // activity, so an unguarded write let them alternate — every render flipping
+  // the singleton back to its own slug, indefinitely. Each flip tore down and
+  // rebuilt the realtime socket (packages/core/realtime/provider.tsx binds it
+  // to this slug) and re-pointed the @mention lookup, which reads the same
+  // singleton synchronously and falls back to an empty list when the workspace
+  // it names has no warm cache (packages/views/editor/extensions/
+  // mention-suggestion.tsx). Realtime went dead and the mention list came back
+  // empty for whichever workspace the user was actually looking at.
+  //
+  // Comparing against the pathname resolves it without an ownership handshake:
+  // the URL is the source of truth for workspace identity, and usePathname()
+  // is one value shared by every mounted instance, so exactly one layout — the
+  // routed one — can define it. Desktop needs its own protocol instead
+  // (workspace-route-layout.tsx) because it has no URL bar to appeal to.
   if (workspace && workspaceSlug === workspaceSlugFromPathname(pathname)) {
     setCurrentWorkspace(workspaceSlug, workspace.id);
   }
@@ -103,7 +95,11 @@ export default function WorkspaceLayout({
   // and we just need to hold null briefly.
   const hasBeenSeen = useWorkspaceSeen(workspaceSlug, !!workspace);
 
-  const loadingIndicator = <AppShellSkeleton />;
+  const loadingIndicator = (
+    <div className="flex h-svh items-center justify-center">
+      <MulticaIcon className="size-6 animate-pulse" />
+    </div>
+  );
 
   if (isAuthLoading) return loadingIndicator;
   // Don't render children until workspace is resolved. useWorkspaceId()
@@ -127,6 +123,11 @@ export default function WorkspaceLayout({
   return (
     <WorkspaceSlugProvider slug={workspaceSlug}>
       {children}
+      {/* Reads the welcome-store transient signal parked by
+       *  OnboardingFlow.handleRuntimeNext. Runtime path → loading veil →
+       *  blocking Modal with Helper + starter cards. Skip path → Modal
+       *  with two seeded issues. No signal → null. */}
+      <WelcomeAfterOnboarding />
     </WorkspaceSlugProvider>
   );
 }

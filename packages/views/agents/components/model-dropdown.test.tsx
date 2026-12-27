@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ComponentProps } from "react";
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { I18nProvider } from "@multica/core/i18n/react";
 import type { RuntimeModelsResult } from "@multica/core/types";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import enAgents from "../../locales/en/agents.json";
 import enCommon from "../../locales/en/common.json";
 import enIssues from "../../locales/en/issues.json";
@@ -32,7 +31,6 @@ const CODEX_MODELS: RuntimeModelsResult = {
 // Discovery outcome for the next render. resolveRuntimeModels rejects with the
 // daemon's reported error text, so a failure is modelled as a throwing queryFn.
 let discovery: () => Promise<RuntimeModelsResult> = async () => CODEX_MODELS;
-const mockRefreshRuntimeModels = vi.hoisted(() => vi.fn());
 
 vi.mock("@multica/core/runtimes", () => ({
   runtimeModelsOptions: (runtimeId: string | null) => ({
@@ -40,14 +38,12 @@ vi.mock("@multica/core/runtimes", () => ({
     queryKey: ["runtime-models", runtimeId, discoveryKey],
     queryFn: () => discovery(),
   }),
-  refreshRuntimeModels: (...args: unknown[]) =>
-    mockRefreshRuntimeModels(...args),
 }));
 
 // Bumped per test so React Query cannot serve a previous case's cached result.
 let discoveryKey = 0;
 
-function renderDropdown(props: Partial<ComponentProps<typeof ModelDropdown>> = {}) {
+function renderDropdown() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -60,7 +56,6 @@ function renderDropdown(props: Partial<ComponentProps<typeof ModelDropdown>> = {
           runtimeOnline
           value=""
           onChange={onChange}
-          {...props}
         />
       </QueryClientProvider>
     </I18nProvider>,
@@ -70,39 +65,21 @@ function renderDropdown(props: Partial<ComponentProps<typeof ModelDropdown>> = {
 
 function openDropdown(container: HTMLElement) {
   const trigger = container.querySelector<HTMLButtonElement>(
-    '[data-trigger="popover"]',
+    '[data-slot="popover-trigger"]',
   );
   if (!trigger) throw new Error("model dropdown trigger not rendered");
   fireEvent.click(trigger);
 }
 
 describe("ModelDropdown", () => {
-  beforeEach(() => {
-    mockRefreshRuntimeModels.mockResolvedValue(CODEX_MODELS);
-  });
-
   afterEach(() => {
     cleanup();
     discovery = async () => CODEX_MODELS;
-    mockRefreshRuntimeModels.mockReset();
     discoveryKey += 1;
   });
 
-  it("keeps an overlong model id ellipsized inside the trigger instead of overflowing", () => {
-    // Regression: the trigger label sits in a flex row; without min-w-0 the
-    // flex item refuses to shrink below its content width, so hex-encoded
-    // model ids (e.g. Claude Code custom models) stretched the picker panel.
-    const longModel = `anthropic/claude-ccr-h${"3656e6f76612f646565707365656b".repeat(8)}`;
-    const { container } = renderDropdown({ value: longModel });
-    const trigger = container.querySelector('[data-trigger="popover"]');
-    const label = trigger?.querySelector("span.truncate");
-    expect(label?.textContent).toBe(longModel);
-    expect(label?.className).toContain("min-w-0");
-  });
-
   it("offers the gpt-5.6 Codex models and submits their canonical IDs", async () => {
-    const onAutomaticChange = vi.fn();
-    const { container, onChange } = renderDropdown({ onAutomaticChange });
+    const { container, onChange } = renderDropdown();
     openDropdown(container);
 
     expect(await screen.findByText("GPT-5.6 Sol")).toBeTruthy();
@@ -114,49 +91,6 @@ describe("ModelDropdown", () => {
 
     fireEvent.click(screen.getByText("GPT-5.6 Terra"));
     expect(onChange).toHaveBeenCalledWith("gpt-5.6-terra");
-    expect(onAutomaticChange).not.toHaveBeenCalled();
-  });
-
-  it("routes unsupported model cleanup separately from user selections", async () => {
-    discovery = async () => ({ models: [], supported: false });
-    const onAutomaticChange = vi.fn();
-    const { onChange } = renderDropdown({ value: "saved-model", onAutomaticChange });
-
-    await waitFor(() => expect(onAutomaticChange).toHaveBeenCalledWith(""));
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it("still clears unsupported models for callers with one change handler", async () => {
-    discovery = async () => ({ models: [], supported: false });
-    const { onChange } = renderDropdown({ value: "saved-model" });
-
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith(""));
-  });
-
-  it("treats explicit clearing as a user selection", async () => {
-    const onAutomaticChange = vi.fn();
-    const { container, onChange } = renderDropdown({ value: "saved-model", onAutomaticChange });
-    openDropdown(container);
-    fireEvent.click(await screen.findByText(enAgents.model_dropdown.clear_full));
-
-    expect(onChange).toHaveBeenCalledWith("");
-    expect(onAutomaticChange).not.toHaveBeenCalled();
-  });
-
-  it("offers an explicit refresh that requests the runtime's live catalog", async () => {
-    const { container } = renderDropdown({ workspaceSlug: "new-workspace" });
-    openDropdown(container);
-
-    await screen.findByText("GPT-5.6 Sol");
-    fireEvent.click(
-      screen.getByRole("button", { name: enAgents.pickers.model_refresh }),
-    );
-
-    expect(mockRefreshRuntimeModels).toHaveBeenCalledWith(
-      expect.any(QueryClient),
-      "rt-codex",
-      "new-workspace",
-    );
   });
 
   // MUL-6606: a runtime that could not enumerate its models used to report an
@@ -201,64 +135,5 @@ describe("ModelDropdown", () => {
 
     fireEvent.click(await screen.findByText(/vertex\/gemini-3\.1-pro/));
     expect(onChange).toHaveBeenCalledWith("vertex/gemini-3.1-pro");
-  });
-
-  // MUL-6961: Claude Code reports a model its own version cannot run in a
-  // separate list. It must be visible — a missing row reads as "Multica doesn't
-  // support Fable 5.1" when the truth is the user's CLI is behind — and it must
-  // be impossible to pick, because picking one is a guaranteed 400.
-  describe("models the runtime cannot run", () => {
-    const WITH_UNAVAILABLE: RuntimeModelsResult = {
-      models: [{ id: "claude-fable-5", label: "Fable", provider: "anthropic" }],
-      unavailableModels: [
-        {
-          id: "cc-update-required-1",
-          label: "Fable 5.1 (disabled)",
-          reason: "Update to 2.1.255+ to use Fable 5.1",
-        },
-      ],
-      supported: true,
-    };
-
-    it("shows the row with the runtime's upgrade hint but renders no control for it", async () => {
-      discovery = async () => WITH_UNAVAILABLE;
-      const { container, onChange } = renderDropdown();
-      openDropdown(container);
-
-      const row = await screen.findByText("Fable 5.1 (disabled)");
-      expect(
-        screen.getByText("Update to 2.1.255+ to use Fable 5.1"),
-      ).toBeTruthy();
-
-      // Nothing clickable was rendered for it, so there is no path to select it.
-      expect(row.closest("button")).toBeNull();
-      fireEvent.click(row);
-      expect(onChange).not.toHaveBeenCalled();
-
-      // The model this CLI *can* run is still a normal pick.
-      fireEvent.click(screen.getByText("Fable"));
-      expect(onChange).toHaveBeenCalledWith("claude-fable-5");
-    });
-
-    it("keeps the unavailable id out of the selectable catalog", async () => {
-      discovery = async () => WITH_UNAVAILABLE;
-      const { container, onChange } = renderDropdown();
-      openDropdown(container);
-      await screen.findByText("Fable 5.1 (disabled)");
-
-      // Searching the placeholder id must not surface a selectable row for it.
-      // Manual entry stays available — that escape hatch accepts any string and
-      // is not what this guards — but it must be the only way the text reaches
-      // onChange, and only on an explicit second click.
-      const input = screen.getByPlaceholderText(
-        enAgents.pickers.model_search_placeholder,
-      );
-      fireEvent.change(input, { target: { value: "cc-update-required-1" } });
-
-      expect(
-        screen.queryByRole("button", { name: /cc-update-required-1$/ }),
-      ).toBeNull();
-      expect(onChange).not.toHaveBeenCalled();
-    });
   });
 });

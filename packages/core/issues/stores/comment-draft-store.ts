@@ -1,4 +1,3 @@
-import { type ReplyAnnotation, EMPTY_REPLY_ANNOTATIONS, MAX_REPLY_ANNOTATIONS, MAX_ANNOTATION_QUOTE_LENGTH, normalizeReplyAnnotations } from "../../drafts/reply-annotation";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { createWorkspaceAwareStorage, registerForWorkspaceRehydration } from "../../platform/workspace-storage";
@@ -37,22 +36,20 @@ import type { Attachment } from "../../types";
 export type CommentDraftKey =
   | `new:${string}`              // top-level CommentInput, key = `new:${issueId}`
   | `reply:${string}:${string}`  // ReplyInput inside a thread, key = `reply:${issueId}:${rootCommentId}`
-  | `edit:${string}:${string}`   // inline edit on existing comment, key = `edit:${issueId}:${commentId}`
-  | `chat:${string}`;            // chat composer annotations only, key = `chat:${sessionId}`; text lives in the chat store
+  | `edit:${string}:${string}`;  // inline edit on existing comment, key = `edit:${issueId}:${commentId}`
 
-export interface PendingAnnotationDraft {
-  annotation: ReplyAnnotation;
-  existing: boolean;
+export interface ReplyTarget {
+  parentId: string;
+  author: string;
+  text: string;
+  isExcerpt: boolean;
 }
 
 interface CommentDraft {
+  reply?: ReplyTarget;
   content: string;
   /** Uploads (placeholders + completed) for this composer session. */
   attachments: DraftUpload[];
-  annotations?: ReplyAnnotation[];
-  /** Unconfirmed selection-annotation note kept across virtualization unmount / tab switches. */
-  pendingAnnotation?: PendingAnnotationDraft;
-  replyTarget?: { commentId: string; actorName: string };
   updatedAt: number;
 }
 
@@ -63,6 +60,8 @@ interface CommentDraftStore {
   getAttachments: (key: CommentDraftKey) => Attachment[];
   /** Every upload for this draft (placeholders included) — for status chips. */
   getUploads: (key: CommentDraftKey) => DraftUpload[];
+  /** Returns the old inline draft when it was moved into an empty composer. */
+  setReply: (key: `new:${string}`, reply?: ReplyTarget) => string | undefined;
   setDraft: (key: CommentDraftKey, content: string) => void;
   /**
    * Append a markdown fragment to the draft body (upload write-back,
@@ -81,13 +80,6 @@ interface CommentDraftStore {
   failUpload: (key: CommentDraftKey, clientUploadId: string, error?: string) => void;
   /** Drop a placeholder (e.g. a dismissed failure). */
   removeUpload: (key: CommentDraftKey, clientUploadId: string) => void;
-  getAnnotations: (key: CommentDraftKey) => ReplyAnnotation[];
-  addAnnotation: (key: CommentDraftKey, annotation: ReplyAnnotation) => string | undefined;
-  updateAnnotation: (key: CommentDraftKey, id: string, note: string) => void;
-  removeAnnotation: (key: CommentDraftKey, id: string) => void;
-  getPendingAnnotation: (key: CommentDraftKey) => PendingAnnotationDraft | undefined;
-  setPendingAnnotation: (key: CommentDraftKey, draft: PendingAnnotationDraft) => void;
-  clearPendingAnnotation: (key: CommentDraftKey) => void;
   clearDraft: (key: CommentDraftKey) => void;
 }
 
@@ -120,57 +112,21 @@ function deriveUploaded(uploads: DraftUpload[]): Attachment[] {
 // upload (in any state). Upload-only drafts (text deleted, a file still pending
 // or failed) are meaningful — pruning or dropping them would silently discard
 // the upload the whole persistence exists to protect.
-function isMeaningful(
-  content: string,
-  uploads: DraftUpload[],
-  annotations: ReplyAnnotation[] = EMPTY_REPLY_ANNOTATIONS,
-  pendingAnnotation?: PendingAnnotationDraft,
-): boolean {
-  return content.trim().length > 0 || uploads.length > 0 || annotations.length > 0 || !!pendingAnnotation;
-}
-
-function normalizePendingAnnotation(value: unknown): PendingAnnotationDraft | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const candidate = value as { annotation?: unknown; existing?: unknown };
-  if (typeof candidate.existing !== "boolean") return undefined;
-  const annotation = normalizeReplyAnnotations([candidate.annotation])[0];
-  return annotation ? { annotation, existing: candidate.existing } : undefined;
-}
-
-function samePendingAnnotation(a?: PendingAnnotationDraft, b?: PendingAnnotationDraft): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return (
-    a.existing === b.existing &&
-    a.annotation.id === b.annotation.id &&
-    a.annotation.sourceCommentId === b.annotation.sourceCommentId &&
-    a.annotation.sourceActorName === b.annotation.sourceActorName &&
-    a.annotation.sourceRevision === b.annotation.sourceRevision &&
-    a.annotation.quote === b.annotation.quote &&
-    a.annotation.note === b.annotation.note &&
-    a.annotation.start === b.annotation.start &&
-    a.annotation.prefix === b.annotation.prefix &&
-    a.annotation.suffix === b.annotation.suffix
-  );
+function isMeaningful(content: string, uploads: DraftUpload[]): boolean {
+  return content.trim().length > 0 || uploads.length > 0;
 }
 
 // Shared writer for setDraft/setAttachments/upload mutations: an entry with
-// neither text nor uploads carries nothing to recover, so drop it instead of
-// leaving a blank record behind (parity with the old onUpdate "clear on empty
-// text"). Pass `pendingArg = null` to clear `pendingAnnotation`; omit it
-// (`undefined`) to preserve the existing value.
+// no text or uploads still holds a live reply target until the user cancels.
+// On reload, pruneStaleDrafts keeps only drafts with text or uploads.
 function writeDraft(
   drafts: Record<string, CommentDraft>,
   key: string,
   content: string,
   uploads: DraftUpload[],
-  annotations = drafts[key]?.annotations ?? EMPTY_REPLY_ANNOTATIONS,
-  replyTarget = key.startsWith("reply:") && annotations.length ? drafts[key]?.replyTarget : undefined,
-  pendingArg?: PendingAnnotationDraft | null,
+  reply: ReplyTarget | null = drafts[key]?.reply ?? null,
 ): Record<string, CommentDraft> {
-  const pendingAnnotation =
-    pendingArg === undefined ? drafts[key]?.pendingAnnotation : (pendingArg ?? undefined);
-  if (!isMeaningful(content, uploads, annotations, pendingAnnotation)) {
+  if (!reply && !isMeaningful(content, uploads)) {
     if (!(key in drafts)) return drafts;
     const next = { ...drafts };
     delete next[key];
@@ -181,20 +137,10 @@ function writeDraft(
   // guard compares entry identity — a fresh-but-equal entry would read as "the
   // user edited during the request" and wrongly keep a submitted draft alive.
   const existing = drafts[key];
-  if (
-    existing &&
-    existing.content === content &&
-    existing.replyTarget === replyTarget &&
-    (existing.annotations ?? EMPTY_REPLY_ANNOTATIONS) === annotations &&
-    existing.attachments === uploads &&
-    samePendingAnnotation(existing.pendingAnnotation, pendingAnnotation)
-  ) {
+  if (existing && existing.content === content && existing.attachments === uploads && (existing.reply ?? null) === reply) {
     return drafts;
   }
-  return {
-    ...drafts,
-    [key]: { content, attachments: uploads, annotations, pendingAnnotation, replyTarget, updatedAt: Date.now() },
-  };
+  return { ...drafts, [key]: { ...(reply && { reply }), content, attachments: uploads, updatedAt: Date.now() } };
 }
 
 function uploadsOf(drafts: Record<string, CommentDraft>, key: string): DraftUpload[] {
@@ -209,13 +155,8 @@ function pruneStaleDrafts(drafts: Record<string, CommentDraft>): Record<string, 
     // placeholders, and any placeholder still `uploading` is dropped (the bytes
     // were never persisted, so the upload cannot resume).
     const uploads = normalizeStoredUploads(v.attachments);
-    const annotations = normalizeReplyAnnotations(v.annotations);
-    const pendingAnnotation = normalizePendingAnnotation(v.pendingAnnotation);
-    if (v.updatedAt >= cutoff && isMeaningful(v.content, uploads, annotations, pendingAnnotation)) {
-      const first = annotations[0];
-      const replyTarget = k.startsWith("reply:") && first ? (v.replyTarget && typeof v.replyTarget.commentId === "string" && typeof v.replyTarget.actorName === "string"
-        ? v.replyTarget : { commentId: first.sourceCommentId, actorName: first.sourceActorName }) : undefined;
-      out[k] = { ...v, attachments: uploads, annotations, pendingAnnotation, replyTarget };
+    if (v.updatedAt >= cutoff && isMeaningful(v.content, uploads)) {
+      out[k] = { ...v, attachments: uploads };
     }
   }
   return out;
@@ -228,6 +169,24 @@ export const useCommentDraftStore = create<CommentDraftStore>()(
       getDraft: (key) => get().drafts[key]?.content,
       getAttachments: (key) => deriveUploaded(uploadsOf(get().drafts, key)),
       getUploads: (key) => uploadsOf(get().drafts, key),
+      setReply: (key, reply) => {
+        const drafts = get().drafts;
+        // Preserve drafts from before replies moved into the main composer.
+        // Never replace work in progress or orphan an upload still keyed to
+        // the old composer. The old draft stays available for a later click.
+        if (reply && !drafts[key]) {
+          const oldKey = `reply:${key.slice(4)}:${reply.parentId}`;
+          const old = drafts[oldKey];
+          if (old && !old.attachments.some((upload) => upload.status === "uploading")) {
+            const next = { ...drafts };
+            delete next[oldKey];
+            set({ drafts: writeDraft(next, key, old.content, old.attachments, reply) });
+            return old.content;
+          }
+        }
+        set({ drafts: writeDraft(drafts, key, drafts[key]?.content ?? "", uploadsOf(drafts, key), reply ?? null) });
+        return undefined;
+      },
       setDraft: (key, content) =>
         set((s) => ({
           drafts: writeDraft(s.drafts, key, content, uploadsOf(s.drafts, key)),
@@ -297,81 +256,6 @@ export const useCommentDraftStore = create<CommentDraftStore>()(
             drafts: writeDraft(s.drafts, key, s.drafts[key]?.content ?? "", next),
           };
         }),
-      getAnnotations: (key) => get().drafts[key]?.annotations ?? EMPTY_REPLY_ANNOTATIONS,
-      addAnnotation: (key, annotation) => {
-        if ((!key.startsWith("reply:") && !key.startsWith("new:") && !key.startsWith("chat:")) || !annotation.note.trim() || !annotation.quote.trim() || annotation.quote.length > MAX_ANNOTATION_QUOTE_LENGTH) return undefined;
-        const current = get().getAnnotations(key);
-        const duplicate = current.find((a) => a.sourceCommentId === annotation.sourceCommentId &&
-          a.start === annotation.start && a.quote === annotation.quote && a.prefix === annotation.prefix && a.suffix === annotation.suffix);
-        if (duplicate) return duplicate.id;
-        if (current.length >= MAX_REPLY_ANNOTATIONS) return undefined;
-        set((s) => {
-          const replyTarget = key.startsWith("reply:")
-            ? s.drafts[key]?.replyTarget ?? { commentId: annotation.sourceCommentId, actorName: annotation.sourceActorName }
-            : undefined;
-          return { drafts: writeDraft(s.drafts, key, s.drafts[key]?.content ?? "", uploadsOf(s.drafts, key), [...current, annotation], replyTarget) };
-        });
-        return annotation.id;
-      },
-      updateAnnotation: (key, id, note) => set((s) => {
-        const current = s.drafts[key]?.annotations ?? EMPTY_REPLY_ANNOTATIONS;
-        if (!current.some((a) => a.id === id && a.note !== note)) return s;
-        const annotations = note.trim()
-          ? current.map((a) => a.id === id ? { ...a, note } : a)
-          : current.filter((a) => a.id !== id);
-        return { drafts: writeDraft(s.drafts, key, s.drafts[key]?.content ?? "", uploadsOf(s.drafts, key), annotations) };
-      }),
-      removeAnnotation: (key, id) => set((s) => {
-        const current = s.drafts[key]?.annotations ?? EMPTY_REPLY_ANNOTATIONS;
-        if (!current.some((a) => a.id === id)) return s;
-        const pending = s.drafts[key]?.pendingAnnotation;
-        const nextPending = pending?.annotation.id === id ? null : pending;
-        return {
-          drafts: writeDraft(
-            s.drafts,
-            key,
-            s.drafts[key]?.content ?? "",
-            uploadsOf(s.drafts, key),
-            current.filter((a) => a.id !== id),
-            undefined,
-            nextPending,
-          ),
-        };
-      }),
-      getPendingAnnotation: (key) => get().drafts[key]?.pendingAnnotation,
-      setPendingAnnotation: (key, draft) => {
-        if (!key.startsWith("reply:") && !key.startsWith("new:") && !key.startsWith("chat:")) return;
-        const normalized = normalizePendingAnnotation(draft);
-        set((s) => ({
-          drafts: writeDraft(
-            s.drafts,
-            key,
-            s.drafts[key]?.content ?? "",
-            uploadsOf(s.drafts, key),
-            s.drafts[key]?.annotations ?? EMPTY_REPLY_ANNOTATIONS,
-            key.startsWith("reply:") && (s.drafts[key]?.annotations?.length ?? 0) > 0
-              ? s.drafts[key]?.replyTarget
-              : undefined,
-            normalized ?? null,
-          ),
-        }));
-      },
-      clearPendingAnnotation: (key) => set((s) => {
-        if (!s.drafts[key]?.pendingAnnotation) return s;
-        return {
-          drafts: writeDraft(
-            s.drafts,
-            key,
-            s.drafts[key]?.content ?? "",
-            uploadsOf(s.drafts, key),
-            s.drafts[key]?.annotations ?? EMPTY_REPLY_ANNOTATIONS,
-            key.startsWith("reply:") && (s.drafts[key]?.annotations?.length ?? 0) > 0
-              ? s.drafts[key]?.replyTarget
-              : undefined,
-            null,
-          ),
-        };
-      }),
       clearDraft: (key) =>
         set((s) => {
           if (!(key in s.drafts)) return s;
@@ -383,13 +267,6 @@ export const useCommentDraftStore = create<CommentDraftStore>()(
     {
       name: "multica_comment_drafts",
       storage: createJSONStorage(() => createWorkspaceAwareStorage(defaultStorage)),
-      // Zustand's default merge keeps the previous workspace's drafts when
-      // the destination has no storage entry. An empty namespace must mean
-      // an empty draft set, including private annotations and reply targets.
-      merge: (persisted, current) => ({
-        ...current,
-        drafts: (persisted as { drafts?: Record<string, CommentDraft> } | undefined)?.drafts ?? {},
-      }),
       onRehydrateStorage: () => (state) => {
         if (state) {
           state.drafts = pruneStaleDrafts(state.drafts);

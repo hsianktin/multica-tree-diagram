@@ -1,7 +1,6 @@
 "use client";
 
 import { cloneElement, useState, type ReactElement, type ReactNode } from "react";
-import { DeferredTooltip } from "@multica/ui/components/common/deferred-tooltip";
 
 /**
  * Defers mounting a popup component (Popover/Menu root + trigger machinery)
@@ -34,8 +33,6 @@ export function DeferredPopup({
   triggerRender,
   triggerClassName,
   ariaHasPopup = "dialog",
-  tooltip,
-  tooltipSide,
   children,
 }: {
   /** Trigger content, matching what the host passes to its popup trigger. */
@@ -51,10 +48,6 @@ export function DeferredPopup({
   /** ARIA popup kind of the real trigger ("dialog" for popovers, "menu" for
    *  dropdown menus) so the cold trigger reads the same to assistive tech. */
   ariaHasPopup?: "dialog" | "menu";
-  /** Hover tooltip for the cold trigger. Pass the same content to the real
-   *  component so the tooltip survives the upgrade. */
-  tooltip?: ReactNode;
-  tooltipSide?: "top" | "bottom" | "left" | "right";
   /** Renders the real component once upgraded. */
   children: (open: boolean, onOpenChange: (v: boolean) => void) => ReactNode;
 }) {
@@ -86,22 +79,18 @@ export function DeferredPopup({
     "aria-haspopup": ariaHasPopup,
   };
 
-  let cold: ReactElement<Record<string, unknown>>;
   if (triggerRender) {
     // Mirror Base UI's render-prop semantics: the render element's own
     // children win over the component-level trigger content.
-    cold =
-      triggerRender.props.children != null
-        ? cloneElement(triggerRender, handlers)
-        : cloneElement(triggerRender, handlers, trigger);
-  } else {
-    cold = (
-      <button type="button" className={triggerClassName} {...handlers}>
-        {trigger}
-      </button>
-    );
+    if (triggerRender.props.children != null) {
+      return cloneElement(triggerRender, handlers);
+    }
+    return cloneElement(triggerRender, handlers, trigger);
   }
 
-  if (tooltip == null) return cold;
-  return <DeferredTooltip trigger={cold} content={tooltip} side={tooltipSide} />;
+  return (
+    <button type="button" className={triggerClassName} {...handlers}>
+      {trigger}
+    </button>
+  );
 }

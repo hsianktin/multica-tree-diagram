@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // A plugin's skill resource becomes an ordinary workspace skill, and uninstall
@@ -179,7 +177,7 @@ func TestPluginSkillWillNotOverwriteAHumanAuthoredSkill(t *testing.T) {
 		t.Fatalf("seed human skill: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteSkillByID, existingID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM skill WHERE id = $1`, existingID)
 	})
 
 	root := t.TempDir()

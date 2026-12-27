@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,7 +60,9 @@ while IFS= read -r line; do
   esac
 done
 `
-	writeTestExecutable(t, path, []byte(script))
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write codebuddy ACP stub: %v", err)
+	}
 	return path
 }
 

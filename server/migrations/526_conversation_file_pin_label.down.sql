@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY conversation_file_pin_label;

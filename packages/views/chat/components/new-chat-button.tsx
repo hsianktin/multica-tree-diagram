@@ -1,9 +1,8 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Plus } from "@multica/ui/icons";
+import { Plus } from "lucide-react";
 import { Button } from "@multica/ui/components/ui/button";
-import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@multica/ui/components/ui/tooltip";
 import { ActorAvatar } from "../../common/actor-avatar";
 import {
@@ -31,7 +30,6 @@ export function AgentPicker({
   onSelect,
   trigger,
   triggerRender,
-  tooltip,
   side = "bottom",
   align = "start",
 }: {
@@ -41,7 +39,6 @@ export function AgentPicker({
   onSelect: (agent: Agent) => void;
   trigger: React.ReactNode;
   triggerRender: React.ReactElement;
-  tooltip?: React.ReactNode;
   side?: "top" | "bottom";
   align?: "start" | "center" | "end";
 }) {
@@ -81,7 +78,6 @@ export function AgentPicker({
       onSearchChange={setFilter}
       triggerRender={triggerRender}
       trigger={trigger}
-      tooltip={tooltip}
     >
       {filteredMine.length === 0 && filteredOthers.length === 0 ? (
         <PickerEmpty />
@@ -146,7 +142,7 @@ function AgentPickerItem({
       />
       <span className="truncate flex-1">{agent.name}</span>
       {!runtimeBound && (
-        <span className="shrink-0 text-micro text-warning">
+        <span className="shrink-0 text-micro text-amber-600 dark:text-amber-400">
           {t(($) => $.window.agent_needs_runtime)}
         </span>
       )}
@@ -185,7 +181,7 @@ export function NewChatButton({
             <Button
               variant="ghost"
               size="icon-sm"
-              className="text-muted-foreground"
+              className="rounded-full text-muted-foreground"
               aria-label={label}
               onClick={() => {
                 if (only && !isAgentRuntimeBound(only)) {
@@ -212,12 +208,11 @@ export function NewChatButton({
       side={side}
       align="start"
       triggerRender={
-        <IconButton
+        <Button
           variant="ghost"
           size="icon-sm"
-          className="text-muted-foreground"
-          label={label}
-          tooltipSide={side === "top" ? "top" : "bottom"}
+          className="rounded-full text-muted-foreground"
+          aria-label={label}
         />
       }
       trigger={<Plus />}

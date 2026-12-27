@@ -106,9 +106,7 @@ type APIClient interface {
 	// DownloadMessageResource downloads one binary resource attached to a
 	// message via GET /open-apis/im/v1/messages/{message_id}/resources/{file_key}.
 	// Type is the Open Platform resource class ("image" for image_key,
-	// "file" for file_key-backed video/file/audio). larkFetchTypeBotImage
-	// instead reads an image this app uploaded, via
-	// GET /open-apis/im/v1/images/{image_key}.
+	// "file" for file_key-backed video/file/audio).
 	DownloadMessageResource(ctx context.Context, creds InstallationCredentials, p DownloadResourceParams) (DownloadedResource, error)
 
 	// BatchGetUsers resolves a set of user open_ids to their display names
@@ -145,20 +143,6 @@ type APIClient interface {
 // nothing to forget. Callers type-assert and skip when it is absent.
 type TokenCacheInvalidator interface {
 	InvalidateTokenCache(appID string)
-}
-
-// ReactionLister is implemented by an APIClient that can list the reactions
-// already sitting on a message (GET /im/v1/messages/{message_id}/reactions).
-// The typing-indicator sweep uses it to find and delete the bot's own Typing
-// reactions without consulting any in-process state, which is what keeps the
-// badge removable after a restart or on another replica.
-//
-// It is deliberately separate from APIClient rather than a method on it,
-// mirroring TokenCacheInvalidator: only clients that can read Lark implement
-// it, and fakes that only exercise the add/delete pair are not forced to grow
-// list plumbing. Callers type-assert and skip the sweep when it is absent.
-type ReactionLister interface {
-	ListMessageReactions(ctx context.Context, p ListMessageReactionsParams) ([]MessageReaction, error)
 }
 
 // ListMessagesParams selects a bounded, recent window of messages in a
@@ -314,6 +298,15 @@ type SendTextParams struct {
 	ReplyTarget ReplyTarget
 }
 
+// SendOpenIDTextParams is a proactive 1:1 message addressed to one bound
+// Feishu user. Unlike SendTextParams it does not require a pre-existing chat
+// binding: Feishu opens (or reuses) the bot's p2p conversation for OpenID.
+type SendOpenIDTextParams struct {
+	InstallationID InstallationCredentials
+	OpenID         OpenID
+	Text           string
+}
+
 // SendMarkdownCardParams is the input shape for posting an agent
 // reply as a Lark interactive card with a markdown body element.
 // Markdown is forwarded to Lark verbatim; the client builds the
@@ -358,26 +351,6 @@ type DeleteReactionParams struct {
 	InstallationID InstallationCredentials
 	MessageID      string
 	ReactionID     string
-}
-
-// ListMessageReactionsParams is the input shape for listing the reactions
-// already on a message. EmojiType filters server-side (Lark's
-// reaction_type query parameter); empty lists every reaction.
-type ListMessageReactionsParams struct {
-	InstallationID InstallationCredentials
-	MessageID      string
-	EmojiType      string
-}
-
-// MessageReaction is one reaction on a message as Lark lists it. OperatorType
-// is "app" when the installed bot added it and "user" when a human did — the
-// distinction that lets the typing-indicator sweep delete only the badges the
-// bot itself put on.
-type MessageReaction struct {
-	ReactionID   string
-	OperatorType string
-	OperatorID   string
-	EmojiType    string
 }
 
 // InstallationCredentials is the per-installation transport context the
@@ -494,4 +467,12 @@ func (s *stubAPIClient) AddMessageReaction(ctx context.Context, p AddReactionPar
 func (s *stubAPIClient) DeleteMessageReaction(ctx context.Context, p DeleteReactionParams) error {
 	s.log.Warn("lark stub client: DeleteMessageReaction called", "message_id", p.MessageID, "reaction_id", p.ReactionID)
 	return ErrAPIClientNotConfigured
+}
+
+// SendOpenIDMarkdownParams is a proactive markdown card to one bound user.
+type SendOpenIDMarkdownParams struct {
+	InstallationID InstallationCredentials
+	OpenID         OpenID
+	Markdown       string
+	Summary        string
 }

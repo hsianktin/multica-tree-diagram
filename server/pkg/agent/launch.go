@@ -4,12 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -83,50 +79,6 @@ type Command struct {
 	// logger reports prefix/argument conflicts at the moment a process is
 	// built. Optional: a zero Command logs nothing.
 	logger *slog.Logger
-	// probeDir isolates discovery from the daemon's inherited directory.
-	// Task commands leave it empty and keep their execution directory.
-	probeDir string
-	// versionArgs replaces `--version` in detectCLIVersion for a provider
-	// whose plain `--version` is not a cheap local read. Empty means
-	// `--version`. Set only through ForVersionProbe.
-	versionArgs []string
-	// versionEnv holds KEY=VALUE defaults detectCLIVersion applies to every
-	// probe it runs for this provider, on top of the inherited environment and
-	// behind anything that already set the key. Set only through
-	// ForVersionProbe.
-	versionEnv []string
-}
-
-// ForVersionProbe returns c set up to probe provider's version the way that
-// provider can answer it without side effects. Most CLIs answer `--version`
-// locally; for them this returns c unchanged.
-//
-// Hermes is the exception. `hermes --version` runs a synchronous update check
-// that talks to GitHub (`git ls-remote`, and a `git fetch` on older installs).
-// On a slow network that outlasts detectVersionTimeout, the kill leaves a
-// partial `tmp_pack_*` in the Hermes checkout on every registration round, and
-// because Hermes caches the update result only after the check finishes, the
-// next round fetches again (MUL-9132). `hermes acp --version` prints the same
-// version from the local install stamp or `git rev-parse` and never checks for
-// updates. It is also the entry point the backend launches.
-//
-// Antigravity answers `--version` locally too, but an `agy` invocation that
-// finds the 15-minute update gate open first spawns a detached background
-// updater, whose `agy --version` child flashes a console window on Windows
-// (google-antigravity/antigravity-cli#942). The probe therefore carries
-// AGY_CLI_DISABLE_AUTO_UPDATE=true as a default, like every other `agy`
-// subprocess; see antigravityDisableAutoUpdateEnv.
-func (c Command) ForVersionProbe(provider string) Command {
-	if provider == "hermes" {
-		c.versionArgs = hermesVersionProbeArgs
-	}
-	if provider == "amp" {
-		c.versionArgs = []string{"version"}
-	}
-	if provider == "antigravity" {
-		c.versionEnv = []string{antigravityDisableAutoUpdateEnv}
-	}
-	return c
 }
 
 // NewCommand builds a Command from a resolved executable path and a launch
@@ -159,56 +111,7 @@ func (c Command) Argv(args ...string) []string {
 // reintroduce GH #7046. TestOnlyLaunchGoSpawnsRuntimeProcesses enforces it.
 func (c Command) exec(ctx context.Context, args ...string) *exec.Cmd {
 	warnLaunchPrefixOverlap(c.Prefix, args, c.logger)
-	cmd := exec.CommandContext(ctx, c.Path, c.Argv(args...)...)
-	cmd.Dir = c.probeDir
-	return newRuntimeCmd(cmd)
-}
-
-// withProbeDirectory resolves the executable before moving into an empty
-// directory. Sandboxed wrappers may refuse to launch from the daemon's cwd
-// (notably HOME for GUI launches). HOME and the rest of the environment remain
-// intact so user-level credentials, configuration and extensions still load.
-func (c Command) withProbeDirectory() (Command, func(), error) {
-	path, err := exec.LookPath(c.Path)
-	if err != nil {
-		return c, nil, err
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return c, nil, err
-	}
-	dir, err := os.MkdirTemp("", "multica-probe-*")
-	if err != nil {
-		return c, nil, err
-	}
-	c.Path = path
-	c.probeDir = dir
-	return c, func() { _ = os.RemoveAll(dir) }, nil
-}
-
-// miseVersionProbeEnv checks Unix mise shim entrypoints before dispatching
-// them. A lazy shim can install its tool even with auto-install disabled, so
-// ask mise to look up an installed tool without invoking the shim. Once it is
-// found, keep the original entrypoint so mise still dispatches by name.
-func (c Command) miseVersionProbeEnv(ctx context.Context) ([]string, error) {
-	name := filepath.Base(c.Path)
-	if runtime.GOOS == "windows" || strings.EqualFold(name, "mise") {
-		return nil, nil
-	}
-	target, err := filepath.EvalSymlinks(c.Path)
-	if err != nil || !strings.EqualFold(filepath.Base(target), "mise") {
-		return nil, nil
-	}
-
-	// Offline mode also suppresses mise's on-launch tool updates.
-	env := []string{"MISE_OFFLINE=true", "MISE_AUTO_INSTALL=false", "MISE_NOT_FOUND_AUTO_INSTALL=false"}
-	manager := Command{Path: target, probeDir: c.probeDir, logger: c.logger}
-	cmd := manager.exec(ctx, "which", "--", name)
-	cmd.Env = append(cmd.Environ(), env...)
-	if err := runOwned(cmd, c.logger); err != nil {
-		return nil, fmt.Errorf("mise could not resolve an installed %s: %w", name, err)
-	}
-	return env, nil
+	return newRuntimeCmd(exec.CommandContext(ctx, c.Path, c.Argv(args...)...))
 }
 
 // newRuntimeCmd applies the process-lifecycle defaults every runtime process in
@@ -263,23 +166,21 @@ func runOwned(cmd *exec.Cmd, logger *slog.Logger) error {
 	if err := startOwnedProcessTree(cmd, logger); err != nil {
 		return err
 	}
-	// A plain Wait, not waitOwnedProcessTree: a wrapper can exit before the
-	// program it started has printed the answer, and only os/exec's wait for
-	// pipe EOF (bounded above) collects it.
 	err := cmd.Wait()
-	// The probe is over the moment its output is: nothing it spawned should
-	// outlive the answer.
-	releaseOwnedProcessTree(cmd)
+	// The probe is over the moment its leader is: nothing it spawned should
+	// outlive the answer. Signalling before the release covers Unix, where
+	// releasing a process group is a no-op; on Windows closing the Job Object
+	// would take the tree down on its own.
+	signalProcessGroup(cmd, syscall.SIGKILL)
+	releaseProcessGroup(cmd)
 	return err
 }
 
 // probeWaitDelay bounds how long a finished probe waits on output pipes its
-// descendants left open. detectCLIVersion sets the same bound on its own
-// command. The timer only starts once the child has exited or the context is
+// descendants left open. It matches the bound detectCLIVersion already sets by
+// hand. The timer only starts once the child has exited or the context is
 // done, so a healthy probe never pays it.
-// Package tests shorten it while preserving the delayed-descendant ordering;
-// production never reassigns it.
-var probeWaitDelay = 2 * time.Second
+const probeWaitDelay = 2 * time.Second
 
 // outputOwned is cmd.Output() over an owned process tree. It matches the
 // stdlib's contract — stdout returned, a failed run's stderr attached to the
@@ -366,9 +267,7 @@ type invocationChooser func(execName, lookedUp string, args []string, logger *sl
 func (c Command) execVia(ctx context.Context, choose invocationChooser, lookedUp string, args []string, logger *slog.Logger) (*exec.Cmd, string, []string) {
 	warnLaunchPrefixOverlap(c.Prefix, args, logger)
 	argv0, cmdArgs := choose(c.Path, lookedUp, c.Argv(args...), logger)
-	cmd := exec.CommandContext(ctx, argv0, cmdArgs...)
-	cmd.Dir = c.probeDir
-	return newRuntimeCmd(cmd), argv0, cmdArgs
+	return newRuntimeCmd(exec.CommandContext(ctx, argv0, cmdArgs...)), argv0, cmdArgs
 }
 
 // withFilteredPrefix returns a copy of the command whose prefix has been
@@ -545,17 +444,15 @@ var launchPrefixBlockedArgs = map[string]map[string]blockedArgMode{
 	"antigravity": antigravityBlockedArgs,
 	"claude":      claudeBlockedArgs,
 	"codebuddy":   codebuddyBlockedArgs,
-	"codearts":    codeartsBlockedArgs,
 	"codex":       codexBlockedArgs,
 	"copilot":     copilotBlockedArgs,
 	"cursor":      cursorBlockedArgs,
 	"deveco":      devecoBlockedArgs,
+	"freehand":    freehandBlockedArgs,
 	"grok":        grokBlockedArgs,
 	"hermes":      hermesBlockedArgs,
 	"kimi":        kimiBlockedArgs,
 	"kiro":        kiroBlockedArgs,
-	"mcode":       mcodeBlockedArgs,
-	"muse":        museBlockedArgs,
 	"opencode":    opencodeBlockedArgs,
 	"openclaw":    openclawBlockedArgs,
 	"pi":          piBlockedArgs,
@@ -563,38 +460,29 @@ var launchPrefixBlockedArgs = map[string]map[string]blockedArgMode{
 	"qoderclicn":  qoderBlockedArgs,
 	"qwen":        qwenBlockedArgs,
 	"qwenpaw":     qwenpawBlockedArgs,
-	"droid":       droidBlockedArgs,
-	"amp":         ampBlockedArgs,
 	"reasonix":    reasonixBlockedArgs,
 	"traecli":     traecliBlockedArgs,
 	"dim":         dimBlockedArgs,
-	"devin":       devinBlockedArgs,
 	"zeroclaw":    zeroclawBlockedArgs,
-	"zcode":       zcodeBlockedArgs,
 }
 
-// ValidateCustomArgs rejects arguments that the runtime always discards at launch.
-func ValidateCustomArgs(agentType string, args []string) error {
-	protocolFamily := agentType
-	if family, ok := RuntimeProtocolFamily(agentType); ok {
-		protocolFamily = family
-	}
-	blocked := launchPrefixBlockedArgs[protocolFamily]
-	for _, arg := range args {
-		flag := unshellQuoteArg(arg)
-		if idx := strings.Index(flag, "="); idx > 0 {
-			flag = flag[:idx]
+// launchPrefixArgMatchers are the families whose CLI resolves an abbreviated
+// flag to a real one, so an exact-name lookup in launchPrefixBlockedArgs cannot
+// see `--api-b` coming. The matcher answers with the mode of the flag the
+// abbreviation resolves to, the same way the backend's own custom_args filter
+// does.
+var launchPrefixArgMatchers = map[string]func(string) (blockedArgMode, bool){
+	"freehand": func(flag string) (blockedArgMode, bool) {
+		if _, attached := freehandAttachedShortFlag(flag); attached {
+			// `-pFOO` carries its value in the token, so nothing follows to
+			// skip.
+			return blockedStandalone, true
 		}
-		_, isBlocked := blocked[flag]
-		if agentType == "omp" {
-			_, sessionArg := ompSessionArgs[flag]
-			isBlocked = isBlocked || sessionArg
+		if mode := freehandBlockedPrefixMode(flag); mode != -1 {
+			return mode, true
 		}
-		if isBlocked {
-			return fmt.Errorf("custom_args: %q is managed by Multica for runtime %q and cannot be overridden; remove it from custom_args", flag, agentType)
-		}
-	}
-	return nil
+		return blockedWithValue, false
+	},
 }
 
 // FilterLaunchPrefix is the exported form for callers outside this package —
@@ -602,12 +490,6 @@ func ValidateCustomArgs(agentType string, args []string) error {
 // Without it a `--version` probe and a task launch would disagree about what
 // the runtime's prefix is.
 func FilterLaunchPrefix(agentType string, prefix []string, logger *slog.Logger) []string {
-	if family, ok := RuntimeProtocolFamily(agentType); ok {
-		agentType = family
-	}
-	if agentType == "amp" {
-		prefix = normalizeAmpArgs(prefix)
-	}
 	return filterLaunchPrefix(prefix, agentType, logger)
 }
 
@@ -656,6 +538,12 @@ func filterLaunchPrefix(prefix []string, agentType string, logger *slog.Logger) 
 			continue
 		}
 		mode, isBlocked := blocked[flag]
+		if !isBlocked {
+			// A family whose CLI abbreviates flags needs the prefix rule too.
+			if match, ok := launchPrefixArgMatchers[agentType]; ok {
+				mode, isBlocked = match(flag)
+			}
+		}
 		if !isBlocked {
 			filtered = append(filtered, arg)
 			continue

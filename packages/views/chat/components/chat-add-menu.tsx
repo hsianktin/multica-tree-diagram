@@ -1,8 +1,8 @@
 "use client";
 
 import { useRef } from "react";
-import { Check, FolderKanban, Image as ImageIcon, Plus, X } from "@multica/ui/icons";
-import { IconButton } from "@multica/ui/components/common/icon-button";
+import { Check, FolderKanban, Image as ImageIcon, Plus, X } from "lucide-react";
+import { Button } from "@multica/ui/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -60,17 +60,17 @@ export function ChatAddMenu({
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <IconButton
-              data-mc="chat-add"
+            <Button
               type="button"
               variant="ghost"
               size="icon-sm"
               disabled={disabled}
-              label={t(($) => $.input.add_tooltip)}
-              className="text-muted-foreground"
+              aria-label={t(($) => $.input.add_tooltip)}
+              title={t(($) => $.input.add_tooltip)}
+              className="rounded-full text-muted-foreground"
             >
               <Plus />
-            </IconButton>
+            </Button>
           }
         />
         <DropdownMenuContent align="start" side="top" sideOffset={6}>

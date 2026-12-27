@@ -7,6 +7,11 @@ export {
   isIssueIdentifier,
   ISSUE_IDENTIFIER_PATTERN,
 } from './issue-identifiers'
+export {
+  preprocessResearchReferences,
+  parseResearchReferenceHref,
+  type ResearchReference,
+} from './research-references'
 export { preprocessMentionShortcodes } from './mentions'
 export { markdownSanitizeSchema, markdownUrlTransform } from './sanitize'
 export {

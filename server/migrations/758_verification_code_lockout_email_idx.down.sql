@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS uq_verification_code_lockout_email;

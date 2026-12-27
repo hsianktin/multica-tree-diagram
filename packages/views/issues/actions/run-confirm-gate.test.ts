@@ -6,11 +6,7 @@ import { runConfirmIntent, resolveStatusCategory, type GateIssue } from "./run-c
 
 // The canonical matrix for "does this write need confirming" (MUL-6463). The
 // hook and table suites only prove they route on this answer.
-function entry(
-  key: string,
-  category: string,
-  overrides: Partial<IssueStatusEntry> = {},
-): IssueStatusEntry {
+function entry(key: string, category: string): IssueStatusEntry {
   return {
     id: key,
     workspace_id: "ws-1",
@@ -24,23 +20,15 @@ function entry(
     archived_at: null,
     created_at: "",
     updated_at: "",
-    ...overrides,
   };
 }
 
-// `later` is an unstarted custom status that auto-starts, `icebox` is a custom
-// parked status, while `rework` and `qa` start work.
+// `later` parks like Backlog, `rework` starts work like Todo, `qa` sits in
+// in_review — the three custom shapes a raw key comparison gets wrong.
 const CATALOG = buildIssueStatusCatalog([
   entry("later", "backlog"),
-  entry("icebox", "unstarted", { parks_agent: true }),
-  entry("rework", "unstarted"),
-  entry("qa", "started"),
-  entry("shipped", "done"),
-  entry("wont_fix", "closed"),
-]);
-const AUTO_START_BACKLOG_CATALOG = buildIssueStatusCatalog([
-  entry("backlog", "unstarted", { is_system: true, parks_agent: false }),
-  entry("todo", "unstarted", { is_system: true, parks_agent: false }),
+  entry("rework", "todo"),
+  entry("qa", "in_review"),
 ]);
 // A catalog that has not loaded: every custom key is unresolvable.
 const COLD = buildIssueStatusCatalog(undefined);
@@ -57,21 +45,21 @@ function issue(overrides: Partial<GateIssue> = {}): GateIssue {
 
 describe("resolveStatusCategory", () => {
   it("prefers the category the payload carries", () => {
-    expect(resolveStatusCategory("qa", "started", COLD)).toBe("started");
+    expect(resolveStatusCategory("qa", "in_review", COLD)).toBe("in_review");
   });
 
   it("resolves a built-in key without a catalog", () => {
-    expect(resolveStatusCategory("backlog", undefined, COLD)).toBe("unstarted");
+    expect(resolveStatusCategory("backlog", undefined, COLD)).toBe("backlog");
   });
 
   it("resolves a custom key through the catalog", () => {
-    expect(resolveStatusCategory("later", undefined, CATALOG)).toBe("unstarted");
+    expect(resolveStatusCategory("later", undefined, CATALOG)).toBe("backlog");
   });
 
   it("answers null — never a guess — for a custom key nothing can resolve", () => {
-    // catalog.categoryOf would say `unstarted` here, which is the guess this gate
+    // catalog.categoryOf would say `todo` here, which is the guess this gate
     // exists to avoid: it decides whether a write may start an agent.
-    expect(CATALOG.categoryOf("unknown")).toBe("unstarted");
+    expect(CATALOG.categoryOf("unknown")).toBe("todo");
     expect(resolveStatusCategory("unknown", undefined, CATALOG)).toBeNull();
     expect(resolveStatusCategory("later", undefined, COLD)).toBeNull();
   });
@@ -85,37 +73,17 @@ describe("runConfirmIntent — assign", () => {
   });
 
   it.each([
-    ["built-in parked backlog", "backlog", undefined],
-    ["custom parked status", "icebox", undefined],
-  ])("opens assign-parked confirmation for a parked issue (%s)", (_label, status, carried) => {
+    ["built-in backlog", "backlog", undefined],
+    ["custom backlog-category status", "later", undefined],
+    ["custom key resolved by the payload", "anything", "backlog" as const],
+  ])("applies directly for a parked issue (%s) — assigning there never starts a run", (_label, status, carried) => {
     expect(
       runConfirmIntent(
         issue({ status, status_category: carried }),
         { assignee_type: "agent", assignee_id: "a-2" },
         CATALOG,
       ),
-    ).toEqual({
-      issueIds: ["issue-1"],
-      mode: "assign-parked",
-      status,
-      assigneeType: "agent",
-      assigneeId: "a-2",
-    });
-  });
-
-  it("uses normal assign confirmation when backlog has auto-start enabled", () => {
-    expect(
-      runConfirmIntent(
-        issue({ status: "backlog" }),
-        { assignee_type: "agent", assignee_id: "a-2" },
-        AUTO_START_BACKLOG_CATALOG,
-      ),
-    ).toEqual({
-      issueIds: ["issue-1"],
-      mode: "assign",
-      assigneeType: "agent",
-      assigneeId: "a-2",
-    });
+    ).toBeNull();
   });
 
   it("confirms when the issue's own category is unresolvable", () => {
@@ -131,27 +99,13 @@ describe("runConfirmIntent — assign", () => {
       runConfirmIntent(issue({ status: "todo" }), { assignee_type: "member", assignee_id: "u-1" }, CATALOG),
     ).toBeNull();
   });
-
-  it.each([
-    ["built-in done", "done"],
-    ["built-in cancelled", "cancelled"],
-    ["custom done", "shipped"],
-    ["custom closed", "wont_fix"],
-  ])("applies directly without confirming on terminal status (%s)", (_label, status) => {
-    expect(
-      runConfirmIntent(issue({ status }), { assignee_type: "agent", assignee_id: "a-2" }, CATALOG),
-    ).toBeNull();
-    expect(
-      runConfirmIntent(issue({ status }), { assignee_type: "squad", assignee_id: "s-1" }, CATALOG),
-    ).toBeNull();
-  });
 });
 
 describe("runConfirmIntent — promote", () => {
   it.each([
     ["built-in todo", "backlog", "todo"],
     ["custom Todo-category status", "backlog", "rework"],
-    ["custom unstarted target is not parked", "backlog", "later"],
+    ["custom backlog-category origin", "later", "rework"],
     ["a non-todo target that still starts a run", "backlog", "in_progress"],
     ["a custom in_review target", "backlog", "qa"],
   ])("confirms the promotion (%s)", (_label, from, to) => {
@@ -166,8 +120,6 @@ describe("runConfirmIntent — promote", () => {
 
   it.each([
     ["unresolvable origin", COLD, { status: "later" }, "todo"],
-    ["custom origin with carried category but unloaded parks_agent", COLD, { status: "icebox", status_category: "unstarted" as const }, "todo"],
-    ["custom origin moving to backlog while catalog is unloaded (backlog may auto-start)", COLD, { status: "icebox", status_category: "unstarted" as const }, "backlog"],
     ["unresolvable target", CATALOG, { status: "backlog" }, "unknown"],
   ])("confirms when %s leaves it unknown whether a run starts", (_label, catalog, from, to) => {
     expect(runConfirmIntent(issue(from), { status: to }, catalog)).not.toBeNull();
@@ -179,26 +131,9 @@ describe("runConfirmIntent — promote", () => {
     ["already active", { status: "todo" }, "in_progress"],
     ["closing the issue", { status: "backlog" }, "done"],
     ["cancelling the issue", { status: "backlog" }, "cancelled"],
-    ["moving between parked statuses", { status: "backlog" }, "icebox"],
-    ["custom unstarted origin has no promotion trigger", { status: "later" }, "rework"],
+    ["re-parking inside backlog", { status: "backlog" }, "later"],
     ["the same status again", { status: "backlog" }, "backlog"],
   ])("applies directly when no run starts (%s)", (_label, from, to) => {
     expect(runConfirmIntent(issue(from as Partial<GateIssue>), { status: to }, CATALOG)).toBeNull();
-  });
-
-  it("confirms promotion out of a custom parked status", () => {
-    expect(runConfirmIntent(issue({ status: "icebox" }), { status: "todo" }, CATALOG)).toEqual({
-      issueIds: ["issue-1"],
-      mode: "promote",
-      status: "todo",
-      assigneeType: "agent",
-      assigneeId: "agent-1",
-    });
-  });
-
-  it("does not treat moving out of auto-start backlog as a promotion", () => {
-    expect(
-      runConfirmIntent(issue({ status: "backlog" }), { status: "todo" }, AUTO_START_BACKLOG_CATALOG),
-    ).toBeNull();
   });
 });

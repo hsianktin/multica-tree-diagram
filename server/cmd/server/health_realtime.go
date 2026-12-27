@@ -98,10 +98,8 @@ func hasForwardingHeader(r *http.Request) bool {
 		"X-Real-Ip",
 		"Forwarded",
 	} {
-		for _, v := range r.Header.Values(h) {
-			if strings.TrimSpace(v) != "" {
-				return true
-			}
+		if strings.TrimSpace(r.Header.Get(h)) != "" {
+			return true
 		}
 	}
 	return false

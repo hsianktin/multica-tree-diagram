@@ -1,7 +1,7 @@
 export { AgentsPage, AgentDetailPage } from "./components";
 export {
-  ChooseRuntimePage,
-  AgentCreatedPage,
+  ChooseCreateMethodPage,
   ManualCreateAgentPage,
+  AiCreateAgentPage,
   AiBuilderSessionPage,
 } from "./create";

@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -37,24 +36,21 @@ import (
 	"github.com/multica-ai/multica/server/internal/integrations/channel"
 	"github.com/multica-ai/multica/server/internal/integrations/channel/engine"
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/testdb"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 func mediaBindTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
-	}
+	dsn := testdb.URL()
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		t.Skipf("no database: %v", err)
+		testdb.Unavailable(t, err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("database not reachable: %v", err)
+		testdb.Unavailable(t, err)
 	}
 	var migrated bool
 	if err := pool.QueryRow(ctx, `
@@ -99,10 +95,10 @@ func seedMediaBindFixture(t *testing.T, pool *pgxpool.Pool) mediaBindFixture {
 		if f.workspaceID.Valid {
 			_, _ = pool.Exec(cleanup, `DELETE FROM channel_media_pending_object WHERE workspace_id = $1`, f.workspaceID)
 			_, _ = pool.Exec(cleanup, `DELETE FROM channel_inbound_message_dedup WHERE installation_id = $1`, f.installationID)
-			_, _ = pool.Exec(cleanup, testutil.DeleteWorkspaceByID, f.workspaceID)
+			_, _ = pool.Exec(cleanup, `DELETE FROM workspace WHERE id = $1`, f.workspaceID)
 		}
 		if f.userID.Valid {
-			_, _ = pool.Exec(cleanup, testutil.DeleteUserByID, f.userID)
+			_, _ = pool.Exec(cleanup, `DELETE FROM "user" WHERE id = $1`, f.userID)
 		}
 	})
 	if err := pool.QueryRow(ctx, `INSERT INTO workspace (name, slug, description) VALUES ($1, $2, '') RETURNING id`,
@@ -178,20 +174,12 @@ func (*bindTestTasks) EnqueuePreparedChannelChatTaskInTx(context.Context, pgx.Tx
 	return db.AgentTaskQueue{}, nil
 }
 func (*bindTestTasks) FinalizeChatTaskEnqueue(context.Context, db.AgentTaskQueue) {}
-func (*bindTestTasks) TaskAwaitsRuntime(context.Context, db.AgentTaskQueue) (bool, error) {
-	return false, nil
-}
 func (b *bindTestTasks) PromoteChannelChatTasksIfMediaReady(context.Context, pgtype.UUID) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.promoted++
 	return nil
 }
-func (*bindTestTasks) MemberMayInvokeAgent(context.Context, pgtype.UUID, pgtype.UUID) (bool, error) {
-	// This rig is about media binding, not permission; the sender may run it.
-	return true, nil
-}
-
 func (*bindTestTasks) PromoteDeferredChannelIssueTask(context.Context, pgtype.UUID) error {
 	return nil
 }

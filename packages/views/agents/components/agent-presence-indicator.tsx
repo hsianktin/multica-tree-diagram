@@ -1,6 +1,5 @@
 "use client";
 
-import { Badge } from "@multica/ui/components/ui/badge";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import type { AgentPresenceDetail } from "@multica/core/agents";
 import { availabilityConfig, workloadConfig } from "../presence";
@@ -14,9 +13,6 @@ interface PresenceIndicatorProps {
   detail: AgentPresenceDetail | null | undefined;
   // Compact = dot only, no label / no workload chip. Used in dense rows.
   compact?: boolean;
-  // Drops the running / queued counts, for surfaces that list the runs
-  // themselves next to the label.
-  hideCounts?: boolean;
 }
 
 /**
@@ -37,14 +33,13 @@ interface PresenceIndicatorProps {
 export function AgentPresenceIndicator({
   detail,
   compact,
-  hideCounts,
 }: PresenceIndicatorProps) {
   const { t } = useT("agents");
   if (!detail) {
     return compact ? (
       <Skeleton className="h-1.5 w-1.5 rounded-full" />
     ) : (
-      <Skeleton className="h-3 w-24 rounded-xs" />
+      <Skeleton className="h-3 w-24 rounded" />
     );
   }
 
@@ -54,9 +49,7 @@ export function AgentPresenceIndicator({
   const workloadLabel = t(($) => $.workload[detail.workload]);
   const isWorking = detail.workload === "working";
   const isQueued = detail.workload === "queued";
-  const showWorkingCount = !hideCounts && isWorking;
-  const showQueuedCount = !hideCounts && isQueued;
-  const showQueueBadge = showWorkingCount && detail.queuedCount > 0;
+  const showQueueBadge = isWorking && detail.queuedCount > 0;
   // Queued's amber comes from workloadConfig as the *severe* tone — meant
   // for "stuck on offline runtime", which is the dominant cause. But on a
   // healthy runtime, queued is just a brief race between enqueue and the
@@ -101,20 +94,20 @@ export function AgentPresenceIndicator({
         >
           {workloadLabel}
         </span>
-        {showWorkingCount && (
+        {isWorking && (
           <span className="font-mono text-caption tabular-nums text-muted-foreground">
             {detail.runningCount} / {detail.capacity}
           </span>
         )}
         {showQueueBadge && (
-          <Badge variant="neutral" size="sm">
+          <span className="rounded-md bg-muted px-1 py-0 text-caption font-medium text-muted-foreground">
             {t(($) => $.presence.queue_badge, { count: detail.queuedCount })}
-          </Badge>
+          </span>
         )}
         {/* Queued (no running) — show the queued count directly, since
             there's no running/capacity ratio to anchor on. Honestly
             surfaces "stuck" on offline runtimes. */}
-        {showQueuedCount && (
+        {isQueued && (
           <span className="font-mono text-caption tabular-nums text-muted-foreground">
             {detail.queuedCount}
           </span>

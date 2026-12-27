@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS idx_personal_access_token_workspace;

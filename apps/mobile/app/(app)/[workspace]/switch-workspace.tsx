@@ -11,7 +11,8 @@
  *   The previous flow ("popover → tap row → instant switch") had no friction
  *   against fat-finger taps in the cramped popover, and the user lost their
  *   entire navigation context (tabs, scroll position) with one accidental
- *   tap. iOS Alert is the platform-correct gate.
+ *   tap. iOS Alert is the platform-correct gate (mobile/CLAUDE.md Principle
+ *   3 — iOS native > RNR > discuss).
  *
  * Switching itself stays minimal: `router.dismiss()` to close this sheet,
  * then `router.replace(/${slug}/inbox)`. The downstream WorkspaceRouteLayout
@@ -34,25 +35,23 @@ import { workspaceListOptions } from "@/data/queries/workspaces";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
-import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export default function SwitchWorkspaceRoute() {
   const activeSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const { colorScheme } = useColorScheme();
-  const theme = THEME[colorScheme];
+  const t = THEME[colorScheme];
   const { data, isLoading } = useQuery(workspaceListOptions());
-  const { t } = useT("workspace");
 
   const onSelect = (ws: Workspace) => {
     if (ws.slug === activeSlug) return;
     Alert.alert(
-      t("switch.title"),
-      t("switch.message", { name: ws.name }),
+      "Switch workspace",
+      `Switch to "${ws.name}"?`,
       [
-        { text: t("common:actions.cancel"), style: "cancel" },
+        { text: "Cancel", style: "cancel" },
         {
-          text: t("switch.confirm"),
+          text: "Switch",
           onPress: () => {
             router.dismiss();
             router.replace(`/${ws.slug}/inbox`);
@@ -66,7 +65,7 @@ export default function SwitchWorkspaceRoute() {
     <View className="flex-1">
       <View className="px-4 pt-4 pb-3">
         <Text className="text-base font-semibold text-foreground">
-          {t("switch.title")}
+          Switch workspace
         </Text>
       </View>
       {isLoading ? (
@@ -81,7 +80,7 @@ export default function SwitchWorkspaceRoute() {
               workspace={ws}
               active={ws.slug === activeSlug}
               onPress={() => onSelect(ws)}
-              iconTint={theme.foreground}
+              iconTint={t.foreground}
             />
           ))}
         </ScrollView>
@@ -101,15 +100,14 @@ function WorkspaceRow({
   onPress: () => void;
   iconTint: string;
 }) {
-  const { t } = useT("workspace");
   return (
     <Pressable
       onPress={onPress}
       disabled={active}
       accessibilityLabel={
         active
-          ? t("switch.current_a11y", { name: workspace.name })
-          : t("switch.switch_a11y", { name: workspace.name })
+          ? `${workspace.name}, current workspace`
+          : `Switch to ${workspace.name}`
       }
       className={cn(
         "flex-row items-center gap-3 px-4 py-3 active:bg-secondary",

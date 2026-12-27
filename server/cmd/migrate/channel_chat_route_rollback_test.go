@@ -2,18 +2,18 @@ package main
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 func TestChannelChatRouteRollbackGuardRunsBeforeConcurrentIndexDrop(t *testing.T) {
-	t.Parallel()
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}
@@ -23,10 +23,7 @@ func TestChannelChatRouteRollbackGuardRunsBeforeConcurrentIndexDrop(t *testing.T
 	if err != nil {
 		t.Fatalf("connect to Postgres: %v", err)
 	}
-	// A cleanup rather than a defer, so the pool outlives the schema drop
-	// registered below: a deferred Close ran first and the drop failed
-	// silently, leaving one schema behind per run.
-	t.Cleanup(pool.Close)
+	defer pool.Close()
 
 	schema := "channel_route_rollback_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	quotedSchema := pgx.Identifier{schema}.Sanitize()

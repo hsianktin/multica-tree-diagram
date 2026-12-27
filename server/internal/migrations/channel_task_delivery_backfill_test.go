@@ -2,7 +2,6 @@ package migrations
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
@@ -10,10 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/chatoriginbackfill"
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 func TestChatOriginHookBackfillsOnlyFirstPartySessionsInShortPages(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}
@@ -148,7 +148,7 @@ func TestChatOriginHookBackfillsOnlyFirstPartySessionsInShortPages(t *testing.T)
 }
 
 func TestChannelTaskDeliveryBackfillSnapshotsOnlyTasksWithLiveRoutingData(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}
@@ -271,7 +271,7 @@ func TestChannelTaskDeliveryBackfillSnapshotsOnlyTasksWithLiveRoutingData(t *tes
 }
 
 func TestChannelTaskDeliveryPrimaryKeyReusesConcurrentIndex(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}

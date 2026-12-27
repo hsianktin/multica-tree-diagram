@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -40,7 +39,7 @@ func TestDeleteChatSession_BroadcastsTaskCancelled(t *testing.T) {
 	`, testWorkspaceID, agentID, testUserID).Scan(&sessionID); err != nil {
 		t.Fatalf("setup: create chat session: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteChatSessionByID, sessionID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM chat_session WHERE id = $1`, sessionID) })
 
 	var taskID string
 	if err := testPool.QueryRow(ctx, `

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/migrations"
 	"github.com/multica-ai/multica/server/internal/taskusagebackfill"
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 // TestHook_DirectV034Upgrade simulates the path described in
@@ -35,10 +38,7 @@ import (
 // disturb the shared development DB. If the postgres server is not
 // reachable the test skips (mirrors the rest of the integration suite).
 func TestHook_DirectV034Upgrade(t *testing.T) {
-	adminURL := os.Getenv("DATABASE_URL")
-	if adminURL == "" {
-		adminURL = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
-	}
+	adminURL := testdb.URL()
 
 	ctx := context.Background()
 	if !databaseReachable(ctx, adminURL) {
@@ -155,10 +155,7 @@ func TestHook_DirectV034Upgrade(t *testing.T) {
 // 103, but task_usage is empty. The hook should stamp the watermark
 // (so the guard's "fresh DB" branch passes) and not touch any rows.
 func TestHook_FreshDatabaseStampsWatermarkOnly(t *testing.T) {
-	adminURL := os.Getenv("DATABASE_URL")
-	if adminURL == "" {
-		adminURL = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
-	}
+	adminURL := testdb.URL()
 	ctx := context.Background()
 	if !databaseReachable(ctx, adminURL) {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
@@ -206,18 +203,20 @@ func TestHook_FreshDatabaseStampsWatermarkOnly(t *testing.T) {
 // database without coupling to cmd/migrate's exit-on-error model.
 // ---------------------------------------------------------------------
 
-// resolveMigrationsDir locates server/migrations relative to this
-// package's directory. The shared migrations.ResolveDir() walks parent
+// resolveMigrationsDir locates server/migrations relative to this test
+// file's source path. The shared migrations.ResolveDir() walks parent
 // directories looking for any folder literally named "migrations",
 // which collides with the Go package server/internal/migrations and
-// returns the wrong directory. go test runs in the package directory, so
-// a fixed relative path avoids that ambiguity; runtime.Caller is not used
-// because -trimpath turns its result into a module path.
+// returns the wrong directory. Anchoring on runtime.Caller's file path
+// avoids that ambiguity entirely.
 func resolveMigrationsDir() (string, error) {
-	dir, err := filepath.Abs(filepath.Join("..", "..", "migrations"))
-	if err != nil {
-		return "", err
+	_, here, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("runtime.Caller(0) failed")
 	}
+	// here = .../server/internal/taskusagebackfill/hook_test.go
+	dir := filepath.Join(filepath.Dir(here), "..", "..", "migrations")
+	dir = filepath.Clean(dir)
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", fmt.Errorf("migrations dir not at %s", dir)
 	}
@@ -281,8 +280,7 @@ func applyMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, lastVersion st
 	if err != nil {
 		return err
 	}
-	// Numeric, not lexical: 1000_x must apply after 999_x.
-	migrations.SortFiles(files, "up")
+	sort.Strings(files)
 
 	if _, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (

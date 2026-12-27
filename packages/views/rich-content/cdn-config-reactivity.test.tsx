@@ -75,7 +75,15 @@ vi.mock("../editor/attachment", () => ({
   ),
 }));
 
+// Runs once per parse, so it counts them.
+vi.mock("./streaming-fence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./streaming-fence")>();
+  return { ...actual, computeClosedFenceOffsets: vi.fn(actual.computeClosedFenceOffsets) };
+});
+
+import { resetAllRegisteredDrafts } from "@multica/core/drafts/cleanup-registry";
 import { RichContent } from "./rich-content";
+import { computeClosedFenceOffsets } from "./streaming-fence";
 
 const CDN_DOMAIN = "multica-static.example.com";
 const FILE_URL = `https://${CDN_DOMAIN}/workspaces/w1/files/report.pdf`;
@@ -127,5 +135,33 @@ describe("RichContent CDN config reactivity", () => {
     expect(
       container.querySelector('a[href="https://example.com/spec.pdf"]'),
     ).not.toBeNull();
+  });
+});
+
+describe("RichContent parse reuse", () => {
+  const parses = vi.mocked(computeClosedFenceOffsets);
+  const show = (content: string, phase?: "streaming") => {
+    const view = render(<RichContent content={content} phase={phase} />);
+    const html = view.container.innerHTML;
+    view.unmount();
+    return html;
+  };
+
+  it("parses settled text once across mounts, until sign-out", () => {
+    parses.mockClear();
+    const first = show("Some **settled** text");
+    expect(show("Some **settled** text")).toBe(first);
+    expect(first).toContain("<strong>settled</strong>");
+    expect(parses).toHaveBeenCalledTimes(1);
+    resetAllRegisteredDrafts();
+    show("Some **settled** text");
+    expect(parses).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not keep text that is still arriving", () => {
+    parses.mockClear();
+    show("Growing", "streaming");
+    show("Growing", "streaming");
+    expect(parses).toHaveBeenCalledTimes(2);
   });
 });

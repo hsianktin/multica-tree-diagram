@@ -46,7 +46,6 @@ type WecomInstallationResponse struct {
 	WorkspaceID     string `json:"workspace_id"`
 	AgentID         string `json:"agent_id"`
 	BotID           string `json:"bot_id"`
-	BotName         string `json:"bot_name,omitempty"`
 	InstallerUserID string `json:"installer_user_id"`
 	Status          string `json:"status"`
 }
@@ -57,7 +56,6 @@ func wecomInstallationToResponse(inst wecom.Installation) WecomInstallationRespo
 		WorkspaceID:     uuidToString(inst.WorkspaceID),
 		AgentID:         uuidToString(inst.AgentID),
 		BotID:           inst.BotID,
-		BotName:         inst.BotDisplayName,
 		InstallerUserID: uuidToString(inst.InstallerUserID),
 		Status:          string(inst.Status),
 	}
@@ -65,7 +63,7 @@ func wecomInstallationToResponse(inst wecom.Installation) WecomInstallationRespo
 
 // wecomIntegrationConfigured reports whether the wecom integration is
 // wired on this deployment. Both surfaces (list + register) short-circuit
-// on it: list degrades to an empty response, register returns 403.
+// on it: list degrades to an empty response, register returns 503.
 func (h *Handler) wecomIntegrationConfigured() bool {
 	return h.WecomStore != nil && h.WecomCredentials != nil && h.ChannelRouter != nil
 }
@@ -76,10 +74,9 @@ func (h *Handler) wecomIntegrationConfigured() bool {
 func (h *Handler) ListWecomInstallations(w http.ResponseWriter, r *http.Request) {
 	if !h.wecomIntegrationConfigured() {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"installations":          []WecomInstallationResponse{},
-			"configured":             false,
-			"install_supported":      false,
-			"scan_install_supported": false,
+			"installations":     []WecomInstallationResponse{},
+			"configured":        false,
+			"install_supported": false,
 		})
 		return
 	}
@@ -89,7 +86,7 @@ func (h *Handler) ListWecomInstallations(w http.ResponseWriter, r *http.Request)
 	}
 	svc := h.wecomInstallService()
 	if svc == nil {
-		writeFeatureDisabled(w, "wecom_not_configured", "wecom integration not enabled")
+		writeError(w, http.StatusServiceUnavailable, "wecom integration not enabled")
 		return
 	}
 	rows, err := svc.ListByWorkspace(r.Context(), wsUUID)
@@ -105,10 +102,6 @@ func (h *Handler) ListWecomInstallations(w http.ResponseWriter, r *http.Request)
 		"installations":     out,
 		"configured":        true,
 		"install_supported": true,
-		// Scan install additionally needs a QR provider (a source id), so it can
-		// be off on a deployment where the BYO path works. The UI hides the
-		// "create a new bot" option rather than offering a button that 503s.
-		"scan_install_supported": h.WecomInstall != nil && h.WecomInstall.Configured(),
 	})
 }
 
@@ -133,12 +126,12 @@ type RegisterWecomBYORequest struct {
 // Admin-only at the router.
 func (h *Handler) RegisterWecomBYO(w http.ResponseWriter, r *http.Request) {
 	if !h.wecomIntegrationConfigured() {
-		writeFeatureDisabled(w, "wecom_not_configured", "wecom integration not enabled")
+		writeError(w, http.StatusServiceUnavailable, "wecom integration not enabled")
 		return
 	}
 	svc := h.wecomInstallService()
 	if svc == nil {
-		writeFeatureDisabled(w, "wecom_not_configured", "wecom integration not enabled")
+		writeError(w, http.StatusServiceUnavailable, "wecom integration not enabled")
 		return
 	}
 	userID, ok := requireUserID(w, r)
@@ -271,12 +264,12 @@ func writeWecomInstallError(w http.ResponseWriter, err error, wsUUID, agentUUID 
 // re-install through Upsert flips it back to 'active' atomically.
 func (h *Handler) RevokeWecomInstallation(w http.ResponseWriter, r *http.Request) {
 	if !h.wecomIntegrationConfigured() {
-		writeFeatureDisabled(w, "wecom_not_configured", "wecom integration not enabled")
+		writeError(w, http.StatusServiceUnavailable, "wecom integration not enabled")
 		return
 	}
 	svc := h.wecomInstallService()
 	if svc == nil {
-		writeFeatureDisabled(w, "wecom_not_configured", "wecom integration not enabled")
+		writeError(w, http.StatusServiceUnavailable, "wecom integration not enabled")
 		return
 	}
 	userID, ok := requireUserID(w, r)
@@ -365,7 +358,7 @@ type RedeemWecomBindingTokenResponse struct {
 //   - 403 Forbidden: redeemer is not a workspace member
 func (h *Handler) RedeemWecomBindingToken(w http.ResponseWriter, r *http.Request) {
 	if h.WecomBindingTokens == nil {
-		writeFeatureDisabled(w, "wecom_not_configured", "wecom integration not configured")
+		writeError(w, http.StatusServiceUnavailable, "wecom integration not configured")
 		return
 	}
 	userID, ok := requireUserID(w, r)

@@ -16,7 +16,6 @@ import {
   type StoredAgentDraft,
 } from "@multica/core/agents";
 import { api } from "@multica/core/api";
-import { useSaveOnLeave } from "../../common/use-save-on-leave";
 
 /** How long editing pauses before the configuration is written back. */
 const AUTOSAVE_DELAY_MS = 800;
@@ -31,8 +30,6 @@ interface BuilderDraftSync {
   /** The assistant message whose draft is already reflected in the form. */
   appliedMessageId: string | null;
   markApplied: (messageId: string) => void;
-  dismissedMessageId: string | null;
-  markDismissed: (messageId: string) => void;
 }
 
 /**
@@ -49,8 +46,6 @@ interface BuilderDraftSync {
  * what stops a restore from re-applying the last reply over edits made after
  * it. Held only in memory it died with the page, which is precisely when the
  * next restore needs it.
- * Dismissed recovery notices have a separate marker: older clients must still
- * recognize the last applied draft rather than replay it over manual edits.
  */
 export function useBuilderDraftSync(options: {
   sessionId: string;
@@ -67,8 +62,7 @@ export function useBuilderDraftSync(options: {
     options;
 
   const [restored, setRestored] = useState(false);
-  const [appliedMessageId, markApplied] = useState<string | null>(null);
-  const [dismissedMessageId, markDismissed] = useState<string | null>(null);
+  const appliedMessageIdRef = useRef<string | null>(null);
   // The last shape known to be on the server, so an unchanged draft never
   // produces a request. Also seeded by the restore, which must not immediately
   // save back what it just read.
@@ -77,8 +71,7 @@ export function useBuilderDraftSync(options: {
   useEffect(() => {
     if (!sessionId || restored || !storedSettled) return;
     if (stored) {
-      markApplied(stored.applied_message_id);
-      markDismissed(stored.dismissed_message_id ?? null);
+      appliedMessageIdRef.current = stored.applied_message_id;
       savedRef.current = stored;
       setDraft(fromStoredAgentDraft(stored, runtimeId));
     }
@@ -109,32 +102,30 @@ export function useBuilderDraftSync(options: {
 
   useEffect(() => {
     if (!sessionId || !restored) return;
-    const next = toStoredAgentDraft(draft, appliedMessageId, dismissedMessageId);
+    const next = toStoredAgentDraft(draft, appliedMessageIdRef.current);
     if (savedRef.current && storedAgentDraftsEqual(savedRef.current, next)) {
-      // Undo also cancels the snapshot the unmount handler would flush.
-      pendingRef.current = null;
       return;
     }
     pendingRef.current = next;
     const timer = setTimeout(() => save(next), AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [appliedMessageId, dismissedMessageId, draft, restored, save, sessionId]);
+  }, [draft, restored, save, sessionId]);
 
   // Unmount is the deadline: a tab switch, a route change or a session switch
-  // all tear this down, and the debounce timer dies with it. Closing or
-  // reloading the page never unmounts, so it is a deadline of its own.
-  const flush = useCallback(() => {
-    const pending = pendingRef.current;
-    if (pending) saveRef.current(pending);
-  }, []);
-  useEffect(() => flush, [flush]);
-  useSaveOnLeave(flush);
+  // all tear this down, and the debounce timer dies with it.
+  useEffect(
+    () => () => {
+      const pending = pendingRef.current;
+      if (pending) saveRef.current(pending);
+    },
+    [],
+  );
 
   return {
     restored,
-    appliedMessageId,
-    markApplied,
-    dismissedMessageId,
-    markDismissed,
+    appliedMessageId: appliedMessageIdRef.current,
+    markApplied: (messageId: string) => {
+      appliedMessageIdRef.current = messageId;
+    },
   };
 }

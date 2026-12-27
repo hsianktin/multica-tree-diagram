@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // patchRuntimeCustomName is a small helper that PATCHes /api/runtimes/:id with
@@ -99,7 +97,7 @@ func TestUpdateAgentRuntime_CustomNameMachineFanout(t *testing.T) {
 			t.Fatalf("create runtime %s: %v", provider, err)
 		}
 		t.Cleanup(func() {
-			testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, id)
+			testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, id)
 		})
 		return id
 	}
@@ -132,14 +130,14 @@ func TestUpdateAgentRuntime_CustomNameMachineFanout(t *testing.T) {
 func registerRuntimeOnDaemon(t *testing.T, daemonID, provider string) map[string]any {
 	t.Helper()
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/register", map[string]any{
+	req := newDaemonTokenRequest("POST", "/api/daemon/register", map[string]any{
 		"workspace_id": testWorkspaceID,
 		"daemon_id":    daemonID,
 		"device_name":  "host",
 		"runtimes": []map[string]any{
 			{"name": provider + " (host)", "type": provider, "version": "1.0.0", "status": "online"},
 		},
-	})
+	}, testWorkspaceID, daemonID)
 	testHandler.DaemonRegister(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("register %s: expected 200, got %d: %s", provider, w.Code, w.Body.String())
@@ -167,7 +165,7 @@ func TestDaemonRegister_PreservesCustomNameInResponse(t *testing.T) {
 	ctx := context.Background()
 	const daemonID = "custom-name-register-preserve"
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimesWhere(`daemon_id = $1`), daemonID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE daemon_id = $1`, daemonID)
 	})
 
 	first := registerRuntimeOnDaemon(t, daemonID, "claude")
@@ -195,7 +193,7 @@ func TestDaemonRegister_NewRuntimeInheritsMachineName(t *testing.T) {
 	ctx := context.Background()
 	const daemonID = "custom-name-register-inherit"
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimesWhere(`daemon_id = $1`), daemonID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE daemon_id = $1`, daemonID)
 	})
 
 	// Provider A registers, then the whole machine is named.
@@ -232,7 +230,7 @@ func TestDaemonRegister_FailedProfileInheritsMachineName(t *testing.T) {
 	ctx := context.Background()
 	const daemonID = "custom-name-register-failed-profile"
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimesWhere(`daemon_id = $1`), daemonID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE daemon_id = $1`, daemonID)
 	})
 
 	// A named machine: register a normal runtime, then name the whole machine.
@@ -243,7 +241,6 @@ func TestDaemonRegister_FailedProfileInheritsMachineName(t *testing.T) {
 
 	// A custom runtime profile fails to resolve on this machine.
 	profileID := insertRuntimeProfileFixture(t, ctx, "Custom Codex", "codex", "missing-codex")
-	dbfx.Exec(t, `UPDATE runtime_profile SET daemon_id = $1 WHERE id = $2`, daemonID, profileID)
 
 	w := httptest.NewRecorder()
 	req := newDaemonTokenRequest("POST", "/api/daemon/register", map[string]any{

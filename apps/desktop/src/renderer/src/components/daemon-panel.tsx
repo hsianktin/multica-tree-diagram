@@ -14,25 +14,22 @@ import {
   Server,
   Trash2,
   X,
-} from "@multica/ui/icons";
-import { truncateWithEllipsis } from "@multica/core/utils";
+} from "lucide-react";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { Button } from "@multica/ui/components/ui/button";
-import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import {
   Dialog,
   DialogContent,
   DialogTitle,
 } from "@multica/ui/components/ui/dialog";
 import { toast } from "sonner";
-import { useT } from "@multica/views/i18n";
 import type { DaemonStatus } from "../../../shared/daemon-types";
 import {
   DAEMON_STATE_COLORS,
+  DAEMON_STATE_LABELS,
   formatUptime,
 } from "../../../shared/daemon-types";
-import { daemonStateLabel } from "./daemon-i18n";
 import { parseLogLine, type LogLevel, type ParsedLogLine } from "./parse-daemon-log";
 
 interface DaemonPanelProps {
@@ -66,7 +63,6 @@ export function DaemonPanel({
   status,
   runtimeCount,
 }: DaemonPanelProps) {
-  const { t } = useT("settings");
   const [logs, setLogs] = useState<ParsedLogLine[]>([]);
   const [search, setSearch] = useState("");
   // Each level chip is an independent toggle. DEBUG is off by default so
@@ -201,12 +197,12 @@ export function DaemonPanel({
     const text = filtered.map((l) => l.raw).join("\n");
     if (await copyText(text)) {
       toast.success(
-        t(($) => $.desktop.daemon.copied_lines, { count: filtered.length }),
+        `Copied ${filtered.length} line${filtered.length === 1 ? "" : "s"}`,
       );
     } else {
-      toast.error(t(($) => $.desktop.daemon.copy_failed));
+      toast.error("Failed to copy");
     }
-  }, [filtered, t]);
+  }, [filtered]);
 
   const handleClear = useCallback(() => {
     setLogs([]);
@@ -246,7 +242,7 @@ export function DaemonPanel({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="flex h-[85%] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
+        className="flex h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
         showCloseButton={false}
       >
         {/* Header */}
@@ -254,20 +250,18 @@ export function DaemonPanel({
           <div className="flex min-w-0 items-center gap-2">
             <Server className="size-4 shrink-0 text-muted-foreground" />
             <DialogTitle className="text-body font-medium">
-              {t(($) => $.desktop.daemon.logs_title)}
+              Local daemon logs
             </DialogTitle>
             <ContextBadge status={status} runtimeCount={runtimeCount} />
           </div>
-          <TooltipHint label={t(($) => $.desktop.daemon.close)} side="bottom">
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              aria-label={t(($) => $.desktop.daemon.close)}
-              className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <X className="size-4" />
-            </button>
-          </TooltipHint>
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label="Close"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X className="size-4" />
+          </button>
         </div>
 
         {/* Toolbar */}
@@ -278,7 +272,7 @@ export function DaemonPanel({
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={t(($) => $.desktop.daemon.search)}
+              placeholder="Search…"
               className="h-7 w-full rounded-md border bg-background pl-7 pr-2 text-caption placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             />
           </div>
@@ -309,7 +303,7 @@ export function DaemonPanel({
               disabled={filtered.length === 0}
             >
               <CopyIcon className="size-3.5 mr-1.5" />
-              {t(($) => $.desktop.daemon.copy)}
+              Copy
             </Button>
             <Button
               variant="ghost"
@@ -319,7 +313,7 @@ export function DaemonPanel({
               disabled={logs.length === 0}
             >
               <Trash2 className="size-3.5 mr-1.5" />
-              {t(($) => $.desktop.daemon.clear)}
+              Clear
             </Button>
           </div>
         </div>
@@ -370,13 +364,10 @@ export function DaemonPanel({
             paused" (it isn't — data keeps flowing into the buffer). */}
         <div className="flex shrink-0 items-center justify-between border-t bg-muted/30 px-4 py-1.5 text-caption text-muted-foreground">
           <span className="tabular-nums">
-            {t(($) => $.desktop.daemon.showing_logs, {
-              shown: filtered.length,
-              total: logs.length,
-            })}
+            Showing {filtered.length} of {logs.length}
             {logs.length === MAX_LOG_LINES && (
               <span className="ml-1 text-muted-foreground">
-                {t(($) => $.desktop.daemon.buffer_full)}
+                (buffer full)
               </span>
             )}
           </span>
@@ -387,7 +378,7 @@ export function DaemonPanel({
               className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-muted hover:text-foreground"
             >
               <ArrowDown className="size-3" />
-              {t(($) => $.desktop.daemon.jump_latest)}
+              Jump to latest
             </button>
           )}
         </div>
@@ -405,7 +396,6 @@ function ContextBadge({
   status: DaemonStatus;
   runtimeCount: number;
 }) {
-  const { t } = useT("settings");
   const isRunning = status.state === "running";
   return (
     <span className="inline-flex items-center gap-1.5 rounded-md border bg-background px-1.5 py-0.5 text-caption font-normal">
@@ -421,7 +411,7 @@ function ContextBadge({
           isRunning ? "text-foreground" : "text-muted-foreground",
         )}
       >
-        {daemonStateLabel(status.state, t)}
+        {DAEMON_STATE_LABELS[status.state]}
       </span>
       {isRunning && status.uptime && (
         <span className="text-muted-foreground">
@@ -430,7 +420,7 @@ function ContextBadge({
       )}
       {isRunning && runtimeCount > 0 && (
         <span className="text-muted-foreground">
-          · {t(($) => $.desktop.daemon.runtime_count, { count: runtimeCount })}
+          · {runtimeCount} runtime{runtimeCount === 1 ? "" : "s"}
         </span>
       )}
     </span>
@@ -480,7 +470,7 @@ function LevelBadge({ level }: { level: LogLevel }) {
   return (
     <span
       className={cn(
-        "inline-flex h-4 shrink-0 items-center rounded-xs border px-1 text-micro font-medium uppercase tracking-wide",
+        "inline-flex h-4 shrink-0 items-center rounded border px-1 text-micro font-medium uppercase tracking-wide",
         LEVEL_BADGE_CLASS[level],
       )}
     >
@@ -516,7 +506,7 @@ function LogLineRow({
   return (
     <div
       className={cn(
-        "grid grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-2 rounded-xs px-2 py-0.5 hover:bg-accent/30",
+        "grid grid-cols-[auto_auto_minmax(0,1fr)] items-baseline gap-2 rounded px-2 py-0.5 hover:bg-accent/30",
         hasFields && "cursor-pointer",
       )}
       onClick={hasFields ? onToggle : undefined}
@@ -568,7 +558,6 @@ function GroupRows({
   onToggleFields: (id: number) => void;
   search: string;
 }) {
-  const { t } = useT("settings");
   // Folded: show the first occurrence so the user still sees a sample
   // (timestamp, level, message), then a click-to-expand placeholder for
   // the suppressed run. The placeholder uses a dashed border + italics
@@ -585,14 +574,12 @@ function GroupRows({
         <button
           type="button"
           onClick={onToggle}
-          className="my-0.5 ml-2 inline-flex w-fit items-center gap-2 rounded-xs border border-dashed border-muted-foreground/25 bg-muted/30 px-2 py-0.5 text-micro italic text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+          className="my-0.5 ml-2 inline-flex w-fit items-center gap-2 rounded border border-dashed border-muted-foreground/25 bg-muted/30 px-2 py-0.5 text-micro italic text-muted-foreground hover:bg-muted/60 hover:text-foreground"
         >
           <span>···</span>
           <span>
-            {t(($) => $.desktop.daemon.more_repeated, {
-              count: rest.length,
-              message: truncateValue(first.message, 48),
-            })}
+            {rest.length} more &ldquo;{truncateValue(first.message, 48)}
+            &rdquo; — click to expand
           </span>
         </button>
       </>
@@ -621,14 +608,10 @@ function GroupRows({
       <button
         type="button"
         onClick={onToggle}
-        className="my-0.5 ml-2 inline-flex w-fit items-center gap-2 rounded-xs border border-dashed border-muted-foreground/25 px-2 py-0.5 text-micro italic text-muted-foreground hover:text-foreground"
+        className="my-0.5 ml-2 inline-flex w-fit items-center gap-2 rounded border border-dashed border-muted-foreground/25 px-2 py-0.5 text-micro italic text-muted-foreground hover:text-foreground"
       >
         <span>···</span>
-        <span>
-          {t(($) => $.desktop.daemon.collapse_repeated, {
-            count: rest.length + 1,
-          })}
-        </span>
+        <span>collapse {rest.length + 1} repeated</span>
       </button>
     </>
   );
@@ -643,18 +626,17 @@ function EmptyState({
   hasFilter: boolean;
   isRunning: boolean;
 }) {
-  const { t } = useT("settings");
   let title: string;
   let subtitle: string;
   if (hasFilter) {
-    title = t(($) => $.desktop.daemon.no_matching_logs);
-    subtitle = t(($) => $.desktop.daemon.no_matching_logs_description);
+    title = "No matching log lines";
+    subtitle = "Try a different search or level toggle.";
   } else if (!isRunning) {
-    title = t(($) => $.desktop.daemon.not_running);
-    subtitle = t(($) => $.desktop.daemon.not_running_description);
+    title = "Daemon isn't running";
+    subtitle = "Start the daemon to see logs here.";
   } else if (!hasLogs) {
-    title = t(($) => $.desktop.daemon.waiting_logs);
-    subtitle = "";
+    title = "Waiting for logs…";
+    subtitle = "New entries will appear in real time.";
   } else {
     title = "";
     subtitle = "";
@@ -662,21 +644,15 @@ function EmptyState({
   return (
     <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-muted-foreground">
       <p className="text-body">{title}</p>
-      {subtitle && <p className="text-caption text-muted-foreground">{subtitle}</p>}
+      <p className="text-caption text-muted-foreground">{subtitle}</p>
     </div>
   );
 }
 
 // ---------- Helpers ----------
 
-// 36 is the width of a canonical UUID. Task, chat-session and holder ids are
-// logged in full so concurrent runs stay distinguishable (#7326), and those
-// ids carry their entropy in the tail — a budget that clipped them would put
-// the ambiguity right back into this collapsed row.
-function truncateValue(value: string, max = 36): string {
-  // `max` is a content-character budget; the shared helper counts the ellipsis
-  // toward its own budget, so pass `max + 1`.
-  return truncateWithEllipsis(value, max + 1);
+function truncateValue(value: string, max = 32): string {
+  return value.length > max ? `${value.slice(0, max)}…` : value;
 }
 
 function highlight(text: string, query: string): ReactNode {
@@ -688,7 +664,7 @@ function highlight(text: string, query: string): ReactNode {
   return (
     <>
       {text.slice(0, idx)}
-      <mark className="rounded-xs bg-warning/30 px-0.5 text-foreground">
+      <mark className="rounded bg-warning/30 px-0.5 text-foreground">
         {text.slice(idx, idx + query.length)}
       </mark>
       {text.slice(idx + query.length)}

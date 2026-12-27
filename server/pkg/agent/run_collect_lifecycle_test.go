@@ -35,7 +35,9 @@ func writeWrapperExitingBeforeChild(t *testing.T, delay, answer string) string {
 	body := "#!/bin/sh\n" +
 		"( sleep " + delay + "; printf '%s\\n' '" + answer + "' ) &\n" +
 		"exit 0\n"
-	writeTestExecutable(t, bin, []byte(body))
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
 	return bin
 }
 
@@ -50,11 +52,7 @@ func writeWrapperExitingBeforeChild(t *testing.T, delay, answer string) string {
 // this function, and a caller cannot tell that answer from a CLI that legitimately
 // prints nothing.
 func TestDetectCLIVersionWaitsForAWrapperDescendant(t *testing.T) {
-	oldWaitDelay := probeWaitDelay
-	probeWaitDelay = 3 * time.Second
-	t.Cleanup(func() { probeWaitDelay = oldWaitDelay })
-
-	bin := writeWrapperExitingBeforeChild(t, "0.2", "fake-cli 1.2.3")
+	bin := writeWrapperExitingBeforeChild(t, "0.5", "fake-cli 1.2.3")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -97,17 +95,17 @@ func TestDetectCLIVersionWaitsForAWrapperDescendant(t *testing.T) {
 // The contract: when the bound expires and no *recognised* version arrived, the
 // original error stands. There is no answer to salvage.
 func TestDetectCLIVersionDoesNotSalvageABannerAsTheVersion(t *testing.T) {
-	t.Parallel()
-
 	// Banner on stdout, leader exits 0, and the real version arrives from a
-	// descendant holding the pipe well past the probeWaitDelay this probe sets.
+	// descendant holding the pipe well past the 2s WaitDelay this probe sets.
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-cli")
 	body := "#!/bin/sh\n" +
 		"printf 'initializing plugins\\n'\n" +
 		"( sleep 5; printf 'fake-cli 1.2.3\\n' ) &\n" +
 		"exit 0\n"
-	writeTestExecutable(t, bin, []byte(body))
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -135,12 +133,12 @@ func TestDetectCLIVersionDoesNotSalvageABannerAsTheVersion(t *testing.T) {
 // With a rule that is not yet satisfied at leader exit, it has to keep waiting —
 // bounded by collectDrainGrace — or it kills the process that owes the answer.
 func TestRunCollectQuietWaitsForAWrapperDescendant(t *testing.T) {
-	bin := writeWrapperExitingBeforeChild(t, "0.2", `{"ok":true}`)
+	bin := writeWrapperExitingBeforeChild(t, "0.5", `{"ok":true}`)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	out, _, _, err := RunCollectQuiet(ctx, nil, 3*time.Second, JSONOutputComplete, bin)
+	out, _, _, err := RunCollectQuiet(ctx, nil, 0, JSONOutputComplete, bin)
 	if err != nil {
 		t.Fatalf("RunCollectQuiet: %v", err)
 	}
@@ -163,17 +161,9 @@ func TestRunCollectQuietDoesNotWaitWhenTheAnswerIsIn(t *testing.T) {
 		"printf '{\"ok\":true}\\n'\n" +
 		"sleep 300 &\n" + // inherits stdout, so EOF never arrives
 		"exit 0\n"
-	writeTestExecutable(t, bin, []byte(body))
-
-	// Make the drain wait unmistakable: at the package-wide test value (750ms)
-	// a broken short-circuit costs about as long as this fixture's own startup
-	// jitter, so no wall-clock bound could tell the two apart — which is how an
-	// earlier revision of this test ended up either flaky or unfailable. With a
-	// 10s grace the healthy path still returns in ~300ms and a regression pays
-	// at least 10s, so the 3s bound below has ~3x headroom on both sides.
-	restore := collectDrainGrace
-	collectDrainGrace = 10 * time.Second
-	t.Cleanup(func() { collectDrainGrace = restore })
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -187,9 +177,9 @@ func TestRunCollectQuietDoesNotWaitWhenTheAnswerIsIn(t *testing.T) {
 	if strings.TrimSpace(string(out)) != `{"ok":true}` {
 		t.Fatalf("stdout = %q", out)
 	}
-	if elapsed >= 3*time.Second {
-		t.Errorf("took %v against a %v drain grace — a satisfied completeness "+
-			"rule must short-circuit the wait for EOF", elapsed, collectDrainGrace)
+	if elapsed >= collectDrainGrace {
+		t.Errorf("took %v, i.e. at least the full drain grace (%v) — a satisfied "+
+			"completeness rule must short-circuit the wait for EOF", elapsed, collectDrainGrace)
 	}
 }
 
@@ -211,7 +201,9 @@ func TestCollectedStderrKeepsOnlyItsTail(t *testing.T) {
 		"while [ $i -lt 200 ]; do printf '%s\\n' \"$line\" >&2; i=$((i+1)); done\n" +
 		"printf 'LAST-STDERR-LINE\\n' >&2\n" +
 		"printf '{\"ok\":true}\\n'\n"
-	writeTestExecutable(t, bin, []byte(body))
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -247,7 +239,9 @@ func TestCollectedStdoutOverflowIsReportedNotTruncated(t *testing.T) {
 		"line=$(printf 'y%.0s' $(seq 1 65536))\n" +
 		"i=0\n" +
 		"while [ $i -lt 8 ]; do printf '%s\\n' \"$line\"; i=$((i+1)); done\n"
-	writeTestExecutable(t, bin, []byte(body))
+	if err := os.WriteFile(bin, []byte(body), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -299,7 +293,9 @@ func TestCollectedStdoutBoundaryIsExact(t *testing.T) {
 				t.Fatalf("write payload: %v", err)
 			}
 			bin := filepath.Join(dir, "fake-cli")
-			writeTestExecutable(t, bin, []byte("#!/bin/sh\n"+catBin+" "+payload+"\n"))
+			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+catBin+" "+payload+"\n"), 0o755); err != nil {
+				t.Fatalf("write stub: %v", err)
+			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
@@ -364,7 +360,9 @@ func TestCollectStdoutLimitHasHeadroomOverTheLargestAnswer(t *testing.T) {
 		t.Fatalf("write payload: %v", err)
 	}
 	bin := filepath.Join(dir, "fake-cli")
-	writeTestExecutable(t, bin, []byte("#!/bin/sh\n"+catBin+" "+payloadPath+"\n"))
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+catBin+" "+payloadPath+"\n"), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

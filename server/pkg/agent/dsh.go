@@ -16,11 +16,8 @@ import (
 )
 
 const (
-	dshProfile = "multica"
-	// DshProtocolVersion is the DSH stdio protocol this backend speaks. Exported
-	// because the daemon's profile probe accepts or rejects a runtime profile on
-	// this exact number, and a second copy of it there is a copy that can drift.
-	DshProtocolVersion = 1
+	dshProfile         = "multica"
+	dshProtocolVersion = 1
 	dshCancelGrace     = 3 * time.Second
 	dshTerminateGrace  = 2 * time.Second
 )
@@ -254,7 +251,7 @@ func (b *dshBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 		requestID = "multica-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
 	command := dshExecuteCommand{
-		Version: DshProtocolVersion, Type: "execute", RequestID: requestID,
+		Version: dshProtocolVersion, Type: "execute", RequestID: requestID,
 		Cwd: opts.Cwd, Prompt: prompt, ResumeSessionID: opts.ResumeSessionID,
 		Model: model, ReasoningEffort: opts.ThinkingLevel, MCPServers: mcpServers,
 	}
@@ -265,37 +262,64 @@ func (b *dshBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 		defer writeMu.Unlock()
 		return encoder.Encode(value)
 	}
-	if err := writeFrame(command); err != nil {
-		signalProcessGroup(cmd, syscall.SIGKILL)
-		_ = waitOwnedProcessTree(cmd)
-		cancel()
-		return nil, fmt.Errorf("send dsh execute command: %w", err)
-	}
 
 	b.cfg.Logger.Info("dsh started", "pid", cmd.Process.Pid, "cwd", opts.Cwd, "model", opts.Model)
 	msgCh := make(chan Message, 256)
 	resCh := make(chan Result, 1)
 	procDone := make(chan struct{})
+	// teardownDone closes when the cancellation handler below returns.
+	teardownDone := make(chan struct{})
+	// execWritten closes once the execute frame is written or has failed;
+	// execErr is read only after that.
+	execWritten := make(chan struct{})
+	var execErr error
 
+	// The cancellation handler is installed before the first write to stdin:
+	// a DSH that never reads its opening prompt (a large prompt fills the
+	// pipe) must still be stopped within the termination bound. Frame writes
+	// run off the handler, so a blocked write delays neither the grace timer
+	// nor the escalation; the group's death breaks the pipe and ends it.
 	go func() {
+		defer close(teardownDone)
 		select {
 		case <-procDone:
 			return
 		case <-runCtx.Done():
 		}
-		_ = writeFrame(dshCancelCommand{Version: DshProtocolVersion, Type: "cancel", RequestID: requestID})
-		timer := time.NewTimer(dshCancelGrace)
+		// The cancel frame names the request the execute frame opens, so it
+		// must follow it on the wire: on an immediate cancellation this
+		// writer could otherwise take the lock first. Only the frame waits;
+		// the grace timer below starts now.
+		go func() {
+			<-execWritten
+			if execErr == nil {
+				_ = writeFrame(dshCancelCommand{Version: dshProtocolVersion, Type: "cancel", RequestID: requestID})
+			}
+		}()
+		timer := time.NewTimer(terminateGrace(runCtx, dshCancelGrace))
 		defer timer.Stop()
 		select {
 		case <-procDone:
-			return
+			// The leader honoured the cancel frame, but a descendant may
+			// still run: only an empty group ends the teardown here.
+			if waitProcessGroupGone(cmd, 0) {
+				return
+			}
 		case <-timer.C:
 		}
 		signalProcessGroup(cmd, syscall.SIGTERM)
-		if !waitProcessGroupGone(cmd, dshTerminateGrace) {
+		if !waitProcessGroupGone(cmd, terminateGrace(runCtx, dshTerminateGrace)) {
 			signalProcessGroup(cmd, syscall.SIGKILL)
 		}
 		_ = stdout.Close()
+	}()
+
+	go func() {
+		defer close(execWritten)
+		if execErr = writeFrame(command); execErr != nil && runCtx.Err() == nil {
+			// A DSH that cannot take its command would wait for it forever.
+			signalProcessGroup(cmd, syscall.SIGKILL)
+		}
 	}()
 
 	go func() {
@@ -323,8 +347,12 @@ func (b *dshBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 		if scanErr != nil {
 			_ = stdout.Close()
 		}
-		exitErr := waitOwnedProcessTree(cmd)
+		exitErr := cmd.Wait()
 		close(procDone)
+		releaseProcessGroup(cmd)
+		awaitTerminatedGroup(runCtx, cmd, teardownDone)
+		// Wait closed our end of stdin, which ends a write still blocked on it.
+		<-execWritten
 
 		result := state.result
 		if result == nil {
@@ -336,6 +364,8 @@ func (b *dshBackend) Execute(ctx context.Context, prompt string, opts ExecOption
 			case errors.Is(runCtx.Err(), context.Canceled):
 				result.Status = "cancelled"
 				result.Error = "dsh execution cancelled"
+			case execErr != nil:
+				result.Error = fmt.Sprintf("send dsh execute command: %v", execErr)
 			case scanErr != nil:
 				result.Error = fmt.Sprintf("read dsh event stream: %v", scanErr)
 			case state.protocolError != "":
@@ -372,7 +402,7 @@ type dshRunState struct {
 }
 
 func handleDshFrame(frame dshFrame, requestID string, ch chan<- Message, state *dshRunState) {
-	if frame.Version != DshProtocolVersion {
+	if frame.Version != dshProtocolVersion {
 		state.protocolError = fmt.Sprintf("dsh returned unsupported protocol version %d", frame.Version)
 		return
 	}
@@ -450,7 +480,7 @@ func discoverDshModels(ctx context.Context, runtimeCmd Command) ([]Model, error)
 	scanner := newAgentStreamScanner(stdout)
 	for scanner.Scan() {
 		var frame dshFrame
-		if json.Unmarshal(scanner.Bytes(), &frame) != nil || frame.Version != DshProtocolVersion || frame.Type != "models" {
+		if json.Unmarshal(scanner.Bytes(), &frame) != nil || frame.Version != dshProtocolVersion || frame.Type != "models" {
 			continue
 		}
 		for _, item := range frame.Models {
@@ -462,7 +492,8 @@ func discoverDshModels(ctx context.Context, runtimeCmd Command) ([]Model, error)
 		}
 	}
 	scanErr := scanner.Err()
-	exitErr := waitOwnedProcessTree(cmd)
+	exitErr := cmd.Wait()
+	releaseProcessGroup(cmd)
 	if scanErr != nil {
 		return nil, scanErr
 	}

@@ -1,20 +1,18 @@
 "use client";
 
 import type { CSSProperties, ReactNode } from "react";
-import { motion } from "motion/react";
-import { ArrowLeft, Check } from "@multica/ui/icons";
-import { useReducedMotion } from "@multica/core/appearance";
+import { ArrowLeft, Check } from "lucide-react";
 import {
   ONBOARDING_STEP_ORDER,
   type OnboardingStep,
 } from "@multica/core/onboarding";
-import { UI_SPRING_SNAPPY } from "@multica/ui/lib/motion";
 import { cn } from "@multica/ui/lib/utils";
-import { IconButton } from "@multica/ui/components/common/icon-button";
-import { MulticaWordmark } from "@multica/ui/components/common/multica-wordmark";
+import { Button } from "@multica/ui/components/ui/button";
+import { MulticaIcon } from "@multica/ui/components/common/multica-icon";
 import { DotSphere } from "@multica/ui/components/ui/dot-sphere";
 import {
   Stepper,
+  StepperDescription,
   StepperIndicator,
   StepperItem,
   StepperNav,
@@ -85,19 +83,18 @@ export function StepProgressBar({
   return (
     <div className="mb-6 flex items-center gap-3 md:hidden">
       {onBack ? (
-        <IconButton
+        <Button
           type="button"
           variant="ghost"
           size="icon-sm"
           onClick={onBack}
           disabled={backDisabled}
-          label={t(($) => $.common.back)}
-          tooltipSide="bottom"
+          aria-label={t(($) => $.common.back)}
           className="-ml-2 shrink-0"
           style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
         >
           <ArrowLeft />
-        </IconButton>
+        </Button>
       ) : null}
       <span
         aria-hidden
@@ -107,7 +104,7 @@ export function StepProgressBar({
           <span
             key={stepId}
             className={cn(
-              "h-1 flex-1 rounded-full transition-colors duration-200 ease-ui-out motion-reduce:transition-none",
+              "h-1 flex-1 rounded-full transition-colors",
               index <= currentIndex ? "bg-foreground" : "bg-border",
             )}
           />
@@ -141,7 +138,6 @@ export function StepSidebar({
   footer?: ReactNode;
 }) {
   const { t } = useT("onboarding");
-  const reduceMotion = useReducedMotion();
   const currentIndex = Math.max(0, ONBOARDING_STEP_ORDER.indexOf(currentStep));
 
   return (
@@ -168,23 +164,24 @@ export function StepSidebar({
 
         <div className="relative flex min-h-0 flex-1 flex-col pt-5">
           <header className="flex min-h-9 shrink-0 items-center justify-between gap-3">
-            <MulticaWordmark
-              title={t(($) => $.step_nav.wordmark)}
-              className="h-[17px] text-foreground"
-            />
+            <span className="flex min-w-0 items-center gap-2">
+              <MulticaIcon className="size-5 shrink-0 text-foreground" noSpin />
+              <span className="truncate text-label font-medium text-foreground">
+                {t(($) => $.step_nav.wordmark)}
+              </span>
+            </span>
             {onBack ? (
-              <IconButton
+              <Button
                 type="button"
                 variant="ghost"
                 size="icon-sm"
                 onClick={onBack}
                 disabled={backDisabled}
-                label={t(($) => $.common.back)}
-                tooltipSide="bottom"
+                aria-label={t(($) => $.common.back)}
                 style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
               >
                 <ArrowLeft />
-              </IconButton>
+              </Button>
             ) : null}
           </header>
 
@@ -208,7 +205,7 @@ export function StepSidebar({
                     <>
                       <StepperIndicator
                         className={cn(
-                          "mt-0.5 size-4 shrink-0 border-0 bg-transparent ring-1 transition-colors duration-150 ease-ui-out motion-reduce:transition-none",
+                          "mt-0.5 size-4 shrink-0 border-0 bg-transparent ring-1 transition-colors",
                           isDone
                             ? "bg-foreground text-background ring-foreground"
                             : isCurrent
@@ -217,22 +214,10 @@ export function StepSidebar({
                         )}
                       >
                         {isDone ? (
-                          <motion.span
-                            key="done"
-                            initial={reduceMotion ? false : { scale: 0.5, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            transition={reduceMotion ? { duration: 0 } : UI_SPRING_SNAPPY}
-                            className="inline-flex items-center justify-center"
-                          >
-                            <Check aria-hidden className="size-3" />
-                          </motion.span>
+                          <Check aria-hidden className="size-3" />
                         ) : isCurrent ? (
-                          <motion.span
-                            key="current"
+                          <span
                             aria-hidden
-                            initial={reduceMotion ? false : { scale: 0.4, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            transition={reduceMotion ? { duration: 0 } : UI_SPRING_SNAPPY}
                             className="block size-1.5 rounded-full bg-foreground"
                           />
                         ) : (
@@ -250,6 +235,9 @@ export function StepSidebar({
                         >
                           {t(($) => $.step_nav[key].label)}
                         </StepperTitle>
+                        <StepperDescription className="mt-0.5 max-w-none text-muted-foreground">
+                          {t(($) => $.step_nav[key].description)}
+                        </StepperDescription>
                       </div>
                     </>
                   );
@@ -289,24 +277,16 @@ export function StepSidebar({
                       {!isLast ? (
                         <StepperSeparator
                           className={cn(
-                            "absolute left-2 top-6 -order-1 m-0 w-px -translate-x-1/2 overflow-hidden bg-border",
+                            "absolute left-2 top-6 -order-1 m-0 w-px -translate-x-1/2",
                             // StepperSeparator hardcodes a 3rem height for
                             // vertical navs, which overshot the row and drew
                             // the line straight through the next indicator.
                             // Same variant, so tailwind-merge drops theirs
                             // rather than us needing !important.
                             "group-data-[orientation=vertical]/stepper-nav:h-[calc(100%-1.75rem)]",
+                            isDone ? "bg-muted-foreground" : "bg-border",
                           )}
-                        >
-                          <span
-                            aria-hidden
-                            data-slot="step-connector-fill"
-                            className={cn(
-                              "block h-full w-full origin-top bg-muted-foreground transition-[scale] duration-200 ease-ui-out motion-reduce:transition-none",
-                              isDone ? "scale-y-100" : "scale-y-0",
-                            )}
-                          />
-                        </StepperSeparator>
+                        />
                       ) : null}
                     </StepperItem>
                   );

@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -152,7 +151,7 @@ func TestDeleteChannelInstallationsBySystemRuntimeAgents(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_outbound_card_message WHERE chat_session_id = ANY($1)`, []string{ccChatArch, ccChatLive})
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_inbound_message_dedup WHERE message_id = 'msg_cc_dedup'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_inbound_audit WHERE channel_event_id = ANY($1)`, []string{ccAuditArch, ccAuditLive})
-		_, _ = pool.Exec(ctx, testutil.DeleteWorkspaceByID, ccWS)
+		_, _ = pool.Exec(ctx, `DELETE FROM workspace WHERE id = $1`, ccWS)
 	}
 	clean()
 	t.Cleanup(clean)
@@ -198,7 +197,7 @@ func TestDeleteWorkspace_SweepsChannelInstallations(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_outbound_card_message WHERE chat_session_id = $1`, ccChatWs)
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_inbound_message_dedup WHERE message_id = 'msg_cc_dedup'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_inbound_audit WHERE channel_event_id = $1`, ccAuditWs)
-		_, _ = pool.Exec(ctx, testutil.DeleteWorkspaceByID, ccWSDel)
+		_, _ = pool.Exec(ctx, `DELETE FROM workspace WHERE id = $1`, ccWSDel)
 	}
 	clean()
 	t.Cleanup(clean)

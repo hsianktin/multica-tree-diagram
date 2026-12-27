@@ -9,6 +9,9 @@ import {
 export type CurrentIssueRenderContextValue = Readonly<{
   id: string;
   identifier: string;
+  // Local reply links can land in unloaded history, even in the inbox.
+  onJumpToComment?: (id: string) => void;
+  cachedIdentifier?: (id: string) => string | undefined;
 }>;
 
 /**

@@ -4,19 +4,11 @@ export {
   type RichContentDensity,
   type RichContentPhase,
 } from "./rich-content";
-export { RichLinkContext, type ResolveRichLink } from "./link-context";
 export {
   isRichFenceLanguage,
-  resolveRichFenceMode,
+  isVizFenceLanguage,
   shouldUpgradeFence,
   type RichFenceLanguage,
-  type RichFenceMode,
+  type VizFenceLanguage,
 } from "./rich-code-block";
-export {
-  computeClosedFences,
-  computeFences,
-  hasUnclosedRichFence,
-  trimTrailingPendingFenceOpener,
-  type ClosedFence,
-  type FenceInfo,
-} from "./streaming-fence";
+export { computeClosedFenceOffsets } from "./streaming-fence";

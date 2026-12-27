@@ -4,13 +4,13 @@
  * Avatar tap opens an iOS native ActionSheet (Take Photo / Choose from Library
  * / Remove). Mirrors the avatar upload flow in
  * packages/views/settings/components/account-tab.tsx but the picker uses
- * native iOS/RN APIs.
+ * native APIs per CLAUDE.md "iOS native > RNR > discuss" waterfall.
  *
  * Save runs PATCH /api/me then writes the returned user back to the auth
  * store via setUser — same source-of-truth pattern as web (server response
  * is authoritative, never the local form state).
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ActionSheetIOS,
   Alert,
@@ -28,9 +28,6 @@ import { Separator } from "@/components/ui/separator";
 import { useAuthStore } from "@/data/auth-store";
 import { api } from "@/data/api";
 import type { FileAsset } from "@/data/api";
-import { useT } from "@/lib/i18n";
-import { isStorageLimitReached } from "@/lib/upload-error";
-import { resolveAttachmentUrl } from "@/lib/attachment-url";
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB — matches what's reasonable on cellular.
 
@@ -48,7 +45,6 @@ function initialsOf(name: string | undefined): string {
 export default function ProfileSettingsScreen() {
   const user = useAuthStore((s) => s.user);
   const setUser = useAuthStore((s) => s.setUser);
-  const { t } = useT("settings");
 
   const [name, setName] = useState(user?.name ?? "");
   const [saving, setSaving] = useState(false);
@@ -56,30 +52,17 @@ export default function ProfileSettingsScreen() {
 
   // Resync if `user` updates from outside (avatar upload, refetch, login as
   // different user). Without this the form would render stale init forever.
-  const [previousUser, setPreviousUser] = useState(user);
-  if (previousUser !== user) {
-    setPreviousUser(user);
+  useEffect(() => {
     setName(user?.name ?? "");
-  }
+  }, [user]);
 
   const dirty = name.trim() !== (user?.name ?? "") && name.trim().length > 0;
-  const avatarUrl = resolveAttachmentUrl(user?.avatar_url);
 
   const handleAvatarPick = () => {
-    const actions = ["camera", "library"];
-    if (user?.avatar_url) actions.push("remove");
-    actions.push("cancel");
+    const options = ["Take Photo", "Choose from Library", "Remove Photo", "Cancel"];
     const removeIndex = user?.avatar_url ? 2 : -1;
-    const cancelIndex = actions.length - 1;
-    const visibleOptions = actions.map((action) =>
-      action === "camera"
-        ? t("avatar.take")
-        : action === "library"
-          ? t("avatar.library")
-          : action === "remove"
-            ? t("avatar.remove")
-            : t("common:actions.cancel"),
-    );
+    const cancelIndex = user?.avatar_url ? 3 : 2;
+    const visibleOptions = user?.avatar_url ? options : options.filter((_, i) => i !== 2);
 
     ActionSheetIOS.showActionSheetWithOptions(
       {
@@ -89,10 +72,9 @@ export default function ProfileSettingsScreen() {
       },
       async (index) => {
         if (index === cancelIndex) return;
-        const action = actions[index];
-        if (action === "camera") await pickFromCamera();
-        else if (action === "library") await pickFromLibrary();
-        else if (action === "remove") await removeAvatar();
+        if (index === 0) await pickFromCamera();
+        else if (index === 1) await pickFromLibrary();
+        else if (index === removeIndex) await removeAvatar();
       },
     );
   };
@@ -100,10 +82,7 @@ export default function ProfileSettingsScreen() {
   const pickFromCamera = async () => {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert(
-        t("avatar.permission_title"),
-        t("avatar.permission_message"),
-      );
+      Alert.alert("Permission needed", "Camera access is required to take a photo.");
       return;
     }
     const result = await ImagePicker.launchCameraAsync({
@@ -127,7 +106,7 @@ export default function ProfileSettingsScreen() {
 
   const uploadAvatar = async (asset: ImagePicker.ImagePickerAsset) => {
     if (asset.fileSize && asset.fileSize > MAX_AVATAR_BYTES) {
-      Alert.alert(t("avatar.too_large_title"), t("avatar.too_large_message"));
+      Alert.alert("Image too large", "Pick an image under 5 MB.");
       return;
     }
     const fileAsset: FileAsset = {
@@ -144,18 +123,9 @@ export default function ProfileSettingsScreen() {
       const updated = await api.updateMe({ avatar_url: attachment.url });
       setUser(updated);
     } catch (err) {
-      if (isStorageLimitReached(err)) {
-        Alert.alert(
-          t("editor:upload.storage_full_title"),
-          t("editor:upload.storage_full_message"),
-        );
-        return;
-      }
       Alert.alert(
-        t("avatar.upload_failed"),
-        err instanceof Error
-          ? err.message
-          : t("avatar.upload_failed_default"),
+        "Upload failed",
+        err instanceof Error ? err.message : "Could not upload avatar.",
       );
     } finally {
       setUploading(false);
@@ -169,10 +139,8 @@ export default function ProfileSettingsScreen() {
       setUser(updated);
     } catch (err) {
       Alert.alert(
-        t("avatar.remove_failed"),
-        err instanceof Error
-          ? err.message
-          : t("avatar.remove_failed_default"),
+        "Remove failed",
+        err instanceof Error ? err.message : "Could not remove avatar.",
       );
     } finally {
       setUploading(false);
@@ -187,8 +155,8 @@ export default function ProfileSettingsScreen() {
       setUser(updated);
     } catch (err) {
       Alert.alert(
-        t("errors.save_failed"),
-        err instanceof Error ? err.message : t("errors.save_failed_default"),
+        "Save failed",
+        err instanceof Error ? err.message : "Could not update profile.",
       );
     } finally {
       setSaving(false);
@@ -203,9 +171,9 @@ export default function ProfileSettingsScreen() {
     >
       <View className="items-center gap-3">
         <Pressable onPress={handleAvatarPick} disabled={uploading}>
-          <Avatar alt={user?.name ?? t("profile.name")} className="size-24">
-            {avatarUrl ? (
-              <AvatarImage source={{ uri: avatarUrl }} />
+          <Avatar alt={user?.name ?? "Your avatar"} className="size-24">
+            {user?.avatar_url ? (
+              <AvatarImage source={{ uri: user.avatar_url }} />
             ) : null}
             <AvatarFallback>
               <Text className="text-2xl font-semibold text-muted-foreground">
@@ -218,7 +186,7 @@ export default function ProfileSettingsScreen() {
           <ActivityIndicator />
         ) : (
           <Text className="text-xs text-muted-foreground">
-            {t("avatar.change_hint")}
+            Tap to change photo
           </Text>
         )}
       </View>
@@ -227,35 +195,31 @@ export default function ProfileSettingsScreen() {
 
       <View className="gap-4">
         <View>
-          <Text className="text-xs text-muted-foreground mb-1.5">
-            {t("profile.name")}
-          </Text>
+          <Text className="text-xs text-muted-foreground mb-1.5">Name</Text>
           <TextField
             value={name}
             onChangeText={setName}
-            placeholder={t("profile.name")}
+            placeholder="Your name"
             autoCapitalize="words"
             autoCorrect={false}
             returnKeyType="done"
           />
         </View>
         <View>
-          <Text className="text-xs text-muted-foreground mb-1.5">
-            {t("profile.email")}
-          </Text>
+          <Text className="text-xs text-muted-foreground mb-1.5">Email</Text>
           <View className="rounded-md border border-border bg-muted px-3 py-2.5">
             <Text className="text-base text-muted-foreground">
               {user?.email ?? "—"}
             </Text>
           </View>
           <Text className="text-xs text-muted-foreground mt-1.5">
-            {t("email_fixed")}
+            Email is set at sign-up and can&apos;t be changed here.
           </Text>
         </View>
       </View>
 
       <Button onPress={handleSave} disabled={!dirty || saving}>
-        <Text>{saving ? t("profile.saving") : t("common:actions.save")}</Text>
+        <Text>{saving ? "Saving…" : "Save"}</Text>
       </Button>
     </ScrollView>
   );

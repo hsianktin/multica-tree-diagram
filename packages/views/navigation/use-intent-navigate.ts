@@ -33,7 +33,7 @@ export function useIntentNavigate() {
         }
         return;
       }
-      window.open(getShareableUrl(href), "_blank", "noopener");
+      window.open(getShareableUrl(href), "_blank", "noopener,noreferrer");
     },
     [navigation],
   );

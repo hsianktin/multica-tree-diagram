@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { Issue } from "@multica/core/types";
 import { renderWithI18n } from "../test/i18n";
@@ -24,7 +24,6 @@ vi.mock("../issues/hooks", () => ({
 }));
 
 vi.mock("../issues/components/issue-chip", () => ({
-  useChipIssue: () => undefined,
   IssueChip: ({
     issueId,
     children,
@@ -147,6 +146,25 @@ beforeEach(() => {
 });
 
 describe("RichContent current-issue rendering", () => {
+  it("keeps fragment links in the owning conversation, with a portable issue URL", () => {
+    const onJumpToComment = vi.fn();
+    renderContent({ ...CURRENT_CONTEXT, onJumpToComment }, "[reply](#comment-abc)");
+    const reply = screen.getByRole("link", { name: "reply" });
+    expect(reply).toHaveAttribute("href", "/acme/issues/MUL-7#comment-abc");
+    // Check the event after React's handler, then suppress jsdom navigation.
+    const nativeClick = vi.fn((event: MouseEvent) => {
+      const handled = event.defaultPrevented;
+      event.preventDefault();
+      return handled;
+    });
+    document.addEventListener("click", nativeClick, { once: true });
+    fireEvent.click(reply, { ctrlKey: true });
+    expect(nativeClick).toHaveReturnedWith(false);
+    expect(onJumpToComment).not.toHaveBeenCalled();
+    fireEvent.click(reply);
+    expect(onJumpToComment).toHaveBeenCalledWith("abc");
+  });
+
   it("marks only the current UUID mention in a paragraph with two other references as current", () => {
     renderContent(CURRENT_CONTEXT);
 

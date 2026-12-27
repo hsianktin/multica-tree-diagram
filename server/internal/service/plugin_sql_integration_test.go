@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/multica-ai/multica/server/internal/testdb"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -32,7 +32,7 @@ func mustParseUUID(t *testing.T, value string) pgtype.UUID {
 // table itself. workspace_delete_manifest_test.go asserts the three tables are
 // registered; this asserts the query actually empties them.
 func TestDeleteWorkspacePluginDataClearsEveryPluginTable(t *testing.T) {
-	databaseURL := os.Getenv("DATABASE_URL")
+	databaseURL := testdb.FromEnv()
 	if databaseURL == "" {
 		t.Skip("DATABASE_URL not set; skipping live-Postgres plugin teardown test")
 	}

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 env_input="${1:-.env}"
 
 if [[ "$env_input" = /* ]]; then
@@ -21,21 +20,21 @@ set -a
 set +a
 
 POSTGRES_DB="${POSTGRES_DB:-}"
-POSTGRES_USER="${POSTGRES_USER:-multica}"
 DATABASE_URL="${DATABASE_URL:-}"
+
+# shellcheck source=scripts/dev-db.sh
+. "$(dirname "${BASH_SOURCE[0]}")/dev-db.sh"
 
 if [ -z "$POSTGRES_DB" ]; then
   echo "Refusing to drop a database: POSTGRES_DB is empty in $env_input." >&2
   exit 1
 fi
 
-case "$DATABASE_URL" in
-  "" | *@localhost:* | *@localhost/* | *@127.0.0.1:* | *@127.0.0.1/* | *@\[::1\]:* | *@\[::1\]/*) ;;
-  *)
-    echo "Refusing to drop database '$POSTGRES_DB': DATABASE_URL points at a remote host." >&2
-    exit 1
-    ;;
-esac
+dev_db_guard "$DATABASE_URL"
+if ! dev_db_is_local; then
+  echo "Refusing to drop database '$POSTGRES_DB': DATABASE_URL points at a remote host." >&2
+  exit 1
+fi
 
 case "$POSTGRES_DB" in
   postgres | template0 | template1)
@@ -68,10 +67,9 @@ case "$answer" in
     ;;
 esac
 
-cd "$root_dir"
-docker compose exec -T postgres \
+dev_db_compose exec -T postgres \
   dropdb \
-  --username "$POSTGRES_USER" \
+  --username "$DEV_DB_USER" \
   --maintenance-db postgres \
   --if-exists \
   --force \

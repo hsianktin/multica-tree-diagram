@@ -9,8 +9,6 @@ import (
 	"net/url"
 	"testing"
 	"time"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 func TestIssueCollectionProjectionsIncludePositiveRevision(t *testing.T) {
@@ -55,7 +53,7 @@ func TestIssueCollectionProjectionsIncludePositiveRevision(t *testing.T) {
 		t.Fatalf("seed issue: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM project WHERE id = $1`, projectID)
 	})
 

@@ -2,18 +2,19 @@ package migrations
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 const telegramOriginMigrationTestSchema = "telegram_origin_migration_test"
 
 func TestTelegramOriginMigrationsUpDownAndCatalog(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}

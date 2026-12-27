@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // seedRunningChatTask inserts a running chat task (chat_session_id set) for the
@@ -26,7 +24,7 @@ func seedRunningChatTask(t *testing.T, agentID, sessionID string) string {
 		t.Fatalf("seed running chat task: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 	})
 	return taskID
 }
@@ -251,7 +249,7 @@ func TestChatAttachment_UnboundOrphanReapedOnSessionDelete(t *testing.T) {
 	attID := seedAgentChatAttachment(t, agentID, sessionID, taskID)
 
 	if _, err := testPool.Exec(context.Background(),
-		testutil.DeleteChatSessionByID, sessionID); err != nil {
+		`DELETE FROM chat_session WHERE id = $1`, sessionID); err != nil {
 		t.Fatalf("delete chat session: %v", err)
 	}
 

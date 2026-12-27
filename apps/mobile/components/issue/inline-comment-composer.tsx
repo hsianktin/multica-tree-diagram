@@ -17,11 +17,9 @@ import { useCreateComment } from "@/data/mutations/issues";
 import { useReplyTargetStore } from "@/data/stores/reply-target-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { MessageComposer } from "@/components/composer/message-composer";
-import { useT } from "@/lib/i18n";
 
 export function InlineCommentComposer({ issueId }: { issueId: string }) {
   const createComment = useCreateComment(issueId);
-  const { t } = useT("issues");
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const replyTarget = useReplyTargetStore((s) => s.target);
   const clearReplyTarget = useReplyTargetStore((s) => s.clear);
@@ -47,7 +45,7 @@ export function InlineCommentComposer({ issueId }: { issueId: string }) {
         throw err;
       }
     },
-    [createComment, replyTarget],
+    [createComment, replyTarget?.commentId],
   );
 
   return (
@@ -58,8 +56,8 @@ export function InlineCommentComposer({ issueId }: { issueId: string }) {
         params: { workspace: wsSlug ?? "", mode: "comment" },
       }}
       uploadContext={{ issueId }}
-      placeholder={t("comments.composer_placeholder")}
-      pillLabel={t("comments.composer_pill")}
+      placeholder="Add a comment…"
+      pillLabel="Add a comment, @ to mention…"
       pillIcon="chatbubble-ellipses-outline"
       replyTarget={
         replyTarget

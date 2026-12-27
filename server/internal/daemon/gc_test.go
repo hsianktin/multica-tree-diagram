@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,20 +47,6 @@ func createTaskDir(t *testing.T, root, wsID, dirName string, meta *execenv.GCMet
 	t.Helper()
 	taskDir := filepath.Join(root, wsID, dirName)
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Production task directories end in the task key rather than the full
-	// task ID. Keep human-readable fixture names while making the owner marker
-	// obey the same path/identity contract enforced by GC.
-	taskID := dirName
-	if i := strings.LastIndex(dirName, "-"); i >= 0 && i+1 < len(dirName) {
-		taskID = dirName[i+1:]
-	}
-	owner, err := json.Marshal(execenv.EnvRootOwner{WorkspaceID: wsID, TaskID: taskID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(taskDir, ".task_owner"), owner, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if meta != nil {
@@ -528,148 +512,12 @@ func TestCleanTaskDir_RemovesDirectory(t *testing.T) {
 		t.Fatal("task dir should exist before cleanup")
 	}
 
-	if bytes, removed := d.cleanTaskDir(taskDir); !removed || bytes < 64 {
+	if bytes := d.cleanTaskDir(taskDir); bytes < 64 {
 		t.Fatalf("reclaimed bytes = %d, want at least payload size", bytes)
 	}
 
 	if _, err := os.Stat(taskDir); !os.IsNotExist(err) {
 		t.Fatal("task dir should be removed after cleanup")
-	}
-}
-
-func TestRunGC_SharedRootPreservesForeignDirectories(t *testing.T) {
-	t.Parallel()
-
-	d := newGCTestDaemon(t, http.NewServeMux())
-	d.cfg.GCOrphanTTL = 0
-	projectDir := filepath.Join(d.cfg.WorkspacesRoot, "analyze-serenity-event-study-20260827")
-	dataDir := filepath.Join(projectDir, "data")
-	database := filepath.Join(dataDir, "research.sqlite")
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(database, []byte("do not delete"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	d.runGC(context.Background())
-
-	if got, err := os.ReadFile(database); err != nil || string(got) != "do not delete" {
-		t.Fatalf("GC mutated non-Multica data under a shared root: data=%q err=%v", got, err)
-	}
-}
-
-// The incident regression above only proves the no-meta orphan path returns
-// early. applyGCAction is the single gate every mutating action passes
-// through, so pin all four: an unowned directory must survive full cleanup,
-// orphan removal, pattern artifact cleanup and managed artifact cleanup alike.
-func TestApplyGCAction_RefusesEveryMutationWithoutOwner(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		name   string
-		action gcAction
-	}{
-		{"clean", gcActionClean},
-		{"orphan", gcActionOrphan},
-		{"artifacts", gcActionCleanArtifacts},
-		{"managed artifacts", gcActionCleanManagedArtifacts},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			d := newGCTestDaemon(t, http.NewServeMux())
-			taskDir := filepath.Join(d.cfg.WorkspacesRoot, "source-repository", "data")
-			// Give both artifact actions something they would delete if the
-			// ownership gate were absent, so a passing test means refusal
-			// rather than an empty fixture.
-			artifactDir := filepath.Join(taskDir, d.cfg.GCArtifactPatterns[0])
-			managedDir := filepath.Join(taskDir, execenv.ManagedReclaimableArtifactSubpaths()[0])
-			for _, dir := range []string{artifactDir, managedDir} {
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, "payload"), []byte("keep"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			database := filepath.Join(taskDir, "research.sqlite")
-			if err := os.WriteFile(database, []byte("do not delete"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-
-			stats := &gcStats{byPattern: map[string]int{}}
-			if removed := d.applyGCAction(context.Background(), taskDir, tc.action, stats); removed != 0 {
-				t.Fatalf("applyGCAction reported %d removals on an unowned directory", removed)
-			}
-			if stats.cleaned != 0 || stats.orphaned != 0 || stats.artifactDirs != 0 || stats.bytesReclaimed != 0 {
-				t.Fatalf("unowned mutation was counted: cleaned=%d orphaned=%d artifactDirs=%d bytes=%d",
-					stats.cleaned, stats.orphaned, stats.artifactDirs, stats.bytesReclaimed)
-			}
-			for _, path := range []string{database, filepath.Join(artifactDir, "payload"), filepath.Join(managedDir, "payload")} {
-				if _, err := os.Stat(path); err != nil {
-					t.Fatalf("unowned content was mutated: %s: %v", path, err)
-				}
-			}
-		})
-	}
-}
-
-func TestCleanTaskDir_RefusesOwnerPathMismatch(t *testing.T) {
-	t.Parallel()
-
-	d := newGCTestDaemon(t, http.NewServeMux())
-	taskDir := filepath.Join(d.cfg.WorkspacesRoot, "source-repository", "data")
-	if err := os.MkdirAll(taskDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	owner, err := json.Marshal(execenv.EnvRootOwner{WorkspaceID: "workspace-id", TaskID: "task-id"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(taskDir, ".task_owner"), owner, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	survivor := filepath.Join(taskDir, "research.sqlite")
-	if err := os.WriteFile(survivor, []byte("keep"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if bytes, removed := d.cleanTaskDir(taskDir); removed || bytes != 0 {
-		t.Fatalf("cleanTaskDir removed owner/path mismatch: removed=%v bytes=%d", removed, bytes)
-	}
-	if _, err := os.Stat(survivor); err != nil {
-		t.Fatalf("owner/path mismatch data was not preserved: %v", err)
-	}
-}
-
-func TestCleanTaskDir_AcceptsLegacyOwnerWithGCWorkspaceIdentity(t *testing.T) {
-	t.Parallel()
-
-	d := newGCTestDaemon(t, http.NewServeMux())
-	taskDir := filepath.Join(d.cfg.WorkspacesRoot, "ws1", "task1")
-	if err := os.MkdirAll(taskDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(taskDir, ".task_owner"), []byte("task1"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	meta, err := json.Marshal(execenv.GCMeta{Kind: execenv.GCKindIssue, WorkspaceID: "ws1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(taskDir, ".gc_meta.json"), meta, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(taskDir, "payload"), []byte("owned"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, removed := d.cleanTaskDir(taskDir); !removed {
-		t.Fatal("legacy task owner with matching GC workspace identity was not removed")
-	}
-	if _, err := os.Stat(taskDir); !os.IsNotExist(err) {
-		t.Fatalf("legacy owned task directory still exists: %v", err)
 	}
 }
 
@@ -691,7 +539,7 @@ func TestCleanTaskDir_RemovesStableRootRecord(t *testing.T) {
 	}
 	original := env.RootDir
 	d := &Daemon{cfg: Config{WorkspacesRoot: root}, logger: slog.Default()}
-	if bytes, removed := d.cleanTaskDir(original); !removed || bytes <= 0 {
+	if bytes := d.cleanTaskDir(original); bytes <= 0 {
 		t.Fatalf("reclaimed bytes = %d, want owner metadata bytes", bytes)
 	}
 
@@ -909,225 +757,6 @@ func TestGCWorkspace_BatchFailureDoesNotFanOutOrClean(t *testing.T) {
 	}
 }
 
-// gcParentFixture is one chat, autopilot run, or quick-create task dir and
-// whether a GC pass must reclaim it.
-type gcParentFixture struct {
-	dir         string
-	meta        execenv.GCMeta
-	wantRemoved bool
-}
-
-func createGCParentFixtures(t *testing.T, root, workspaceID string, fixtures []gcParentFixture) map[string]string {
-	t.Helper()
-	paths := make(map[string]string, len(fixtures))
-	for _, f := range fixtures {
-		meta := f.meta
-		meta.WorkspaceID = workspaceID
-		meta.CompletedAt = time.Now()
-		paths[f.dir] = createTaskDir(t, root, workspaceID, f.dir, &meta)
-	}
-	return paths
-}
-
-func assertGCParentFixtures(t *testing.T, paths map[string]string, fixtures []gcParentFixture) {
-	t.Helper()
-	for _, f := range fixtures {
-		_, err := os.Stat(paths[f.dir])
-		if removed := os.IsNotExist(err); removed != f.wantRemoved {
-			t.Errorf("%s: removed = %v, want %v (stat err %v)", f.dir, removed, f.wantRemoved, err)
-		}
-	}
-}
-
-// TestGCWorkspace_BatchesNonIssueChecks pins MUL-11125: chat, autopilot run,
-// and quick-create task dirs are reconciled with one workspace request instead
-// of one gc-check per dir, and each kind keeps its per-dir decision — a
-// hard-deleted chat goes at once, a missing autopilot run waits for the
-// orphan TTL, terminal runs and tasks go, live ones stay.
-func TestGCWorkspace_BatchesNonIssueChecks(t *testing.T) {
-	const ws = "ws-parents"
-	statuses := map[string]map[string]any{
-		"chat-active":   {"found": true, "status": "active", "updated_at": time.Now()},
-		"chat-archived": {"found": true, "status": "archived", "updated_at": time.Now().Add(-10 * 24 * time.Hour)},
-		"chat-deleted":  {"found": false},
-		"run-done":      {"found": true, "status": "completed"},
-		"run-running":   {"found": true, "status": "running"},
-		"run-missing":   {"found": false},
-		"task-done":     {"found": true, "status": "completed"},
-		"task-running":  {"found": true, "status": "running"},
-	}
-	fixtures := []gcParentFixture{
-		{dir: "chat-active", meta: execenv.GCMeta{Kind: execenv.GCKindChat, ChatSessionID: "chat-active"}},
-		{dir: "chat-archived-a", meta: execenv.GCMeta{Kind: execenv.GCKindChat, ChatSessionID: "chat-archived"}, wantRemoved: true},
-		{dir: "chat-archived-b", meta: execenv.GCMeta{Kind: execenv.GCKindChat, ChatSessionID: "chat-archived"}, wantRemoved: true},
-		{dir: "chat-deleted", meta: execenv.GCMeta{Kind: execenv.GCKindChat, ChatSessionID: "chat-deleted"}, wantRemoved: true},
-		{dir: "run-done", meta: execenv.GCMeta{Kind: execenv.GCKindAutopilotRun, AutopilotRunID: "run-done"}, wantRemoved: true},
-		{dir: "run-running", meta: execenv.GCMeta{Kind: execenv.GCKindAutopilotRun, AutopilotRunID: "run-running"}},
-		{dir: "run-missing", meta: execenv.GCMeta{Kind: execenv.GCKindAutopilotRun, AutopilotRunID: "run-missing"}},
-		{dir: "task-done", meta: execenv.GCMeta{Kind: execenv.GCKindQuickCreate, TaskID: "task-done"}, wantRemoved: true},
-		{dir: "task-running", meta: execenv.GCMeta{Kind: execenv.GCKindQuickCreate, TaskID: "task-running"}},
-	}
-	var batchRequests, legacyRequests int
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/daemon/workspaces/"+ws+"/gc-check", func(w http.ResponseWriter, r *http.Request) {
-		batchRequests++
-		if r.Method != http.MethodPost {
-			t.Errorf("batch method = %s, want POST", r.Method)
-		}
-		var body WorkspaceGCCheckRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode batch request: %v", err)
-		}
-		for kind, got := range map[string][]string{
-			"chat_session_ids":  body.ChatSessionIDs,
-			"autopilot_run_ids": body.AutopilotRunIDs,
-			"task_ids":          body.TaskIDs,
-		} {
-			sorted := slices.Sorted(slices.Values(got))
-			want := map[string][]string{
-				"chat_session_ids":  {"chat-active", "chat-archived", "chat-deleted"},
-				"autopilot_run_ids": {"run-done", "run-missing", "run-running"},
-				"task_ids":          {"task-done", "task-running"},
-			}[kind]
-			if !slices.Equal(sorted, want) {
-				t.Errorf("%s = %v, want %v (deduplicated)", kind, sorted, want)
-			}
-		}
-		results := func(ids []string) []map[string]any {
-			out := make([]map[string]any, 0, len(ids))
-			for _, id := range ids {
-				result := map[string]any{"id": id}
-				maps.Copy(result, statuses[id])
-				out = append(out, result)
-			}
-			return out
-		}
-		json.NewEncoder(w).Encode(map[string]any{
-			"chat_sessions":  results(body.ChatSessionIDs),
-			"autopilot_runs": results(body.AutopilotRunIDs),
-			"tasks":          results(body.TaskIDs),
-		})
-	})
-	for _, prefix := range []string{"/api/daemon/chat-sessions/", "/api/daemon/autopilot-runs/", "/api/daemon/tasks/"} {
-		mux.HandleFunc(prefix, func(w http.ResponseWriter, r *http.Request) {
-			legacyRequests++
-			http.Error(w, "per-ID endpoint must not be called", http.StatusInternalServerError)
-		})
-	}
-
-	d := newGCTestDaemon(t, mux)
-	paths := createGCParentFixtures(t, d.cfg.WorkspacesRoot, ws, fixtures)
-	stats := &gcStats{byPattern: map[string]int{}}
-	d.gcWorkspace(context.Background(), filepath.Join(d.cfg.WorkspacesRoot, ws), stats)
-
-	if batchRequests != 1 || legacyRequests != 0 {
-		t.Fatalf("requests: batch=%d per-ID=%d, want batch=1 per-ID=0", batchRequests, legacyRequests)
-	}
-	assertGCParentFixtures(t, paths, fixtures)
-	if stats.cleaned != 5 || stats.skipped != 4 {
-		t.Fatalf("stats = cleaned:%d skipped:%d, want 5/4", stats.cleaned, stats.skipped)
-	}
-}
-
-// TestGCWorkspace_NonIssueBatchOldServerFallbackIsCached: a server without
-// the workspace gc-check route answers with the router's plain 404. The daemon
-// probes it once, then uses the per-ID endpoints for the rest of the process,
-// where a 404 still means "not found" (a deleted chat is reclaimed at once).
-func TestGCWorkspace_NonIssueBatchOldServerFallbackIsCached(t *testing.T) {
-	var batchRequests, legacyRequests int
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/daemon/workspaces/", func(w http.ResponseWriter, r *http.Request) {
-		batchRequests++
-		http.NotFound(w, r)
-	})
-	mux.HandleFunc("/api/daemon/chat-sessions/", func(w http.ResponseWriter, r *http.Request) {
-		legacyRequests++
-		http.NotFound(w, r)
-	})
-	mux.HandleFunc("/api/daemon/autopilot-runs/", func(w http.ResponseWriter, r *http.Request) {
-		legacyRequests++
-		json.NewEncoder(w).Encode(map[string]any{"status": "running"})
-	})
-	mux.HandleFunc("/api/daemon/tasks/", func(w http.ResponseWriter, r *http.Request) {
-		legacyRequests++
-		json.NewEncoder(w).Encode(map[string]any{"status": "failed"})
-	})
-
-	d := newGCTestDaemon(t, mux)
-	for _, ws := range []string{"ws-legacy-parents-a", "ws-legacy-parents-b"} {
-		fixtures := []gcParentFixture{
-			{dir: "chat", meta: execenv.GCMeta{Kind: execenv.GCKindChat, ChatSessionID: "chat-" + ws}, wantRemoved: true},
-			{dir: "run", meta: execenv.GCMeta{Kind: execenv.GCKindAutopilotRun, AutopilotRunID: "run-" + ws}},
-			{dir: "task", meta: execenv.GCMeta{Kind: execenv.GCKindQuickCreate, TaskID: "task-" + ws}, wantRemoved: true},
-		}
-		paths := createGCParentFixtures(t, d.cfg.WorkspacesRoot, ws, fixtures)
-		d.gcWorkspace(context.Background(), filepath.Join(d.cfg.WorkspacesRoot, ws), &gcStats{byPattern: map[string]int{}})
-		assertGCParentFixtures(t, paths, fixtures)
-	}
-
-	if batchRequests != 1 {
-		t.Fatalf("batch requests = %d, want 1 capability probe", batchRequests)
-	}
-	if legacyRequests != 6 {
-		t.Fatalf("per-ID requests = %d, want 6", legacyRequests)
-	}
-}
-
-// TestGCWorkspace_NonIssueBatchFailureDoesNotFanOutOrClean: any batch failure
-// other than an old server's missing route — a 5xx, or the JSON 404 a current
-// server returns when the caller lost workspace access — skips the cycle for
-// these dirs without falling back to per-ID requests.
-func TestGCWorkspace_NonIssueBatchFailureDoesNotFanOutOrClean(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fail func(http.ResponseWriter)
-	}{
-		{name: "server error", fail: func(w http.ResponseWriter) {
-			http.Error(w, "temporary failure", http.StatusInternalServerError)
-		}},
-		{name: "workspace access denied", fail: func(w http.ResponseWriter) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			w.Write([]byte(`{"error":"not found"}`))
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const ws = "ws-parents-fail"
-			var batchRequests, legacyRequests int
-			mux := http.NewServeMux()
-			mux.HandleFunc("/api/daemon/workspaces/"+ws+"/gc-check", func(w http.ResponseWriter, r *http.Request) {
-				batchRequests++
-				tc.fail(w)
-			})
-			for _, prefix := range []string{"/api/daemon/chat-sessions/", "/api/daemon/autopilot-runs/", "/api/daemon/tasks/"} {
-				mux.HandleFunc(prefix, func(w http.ResponseWriter, r *http.Request) {
-					legacyRequests++
-					http.NotFound(w, r)
-				})
-			}
-
-			d := newGCTestDaemon(t, mux)
-			fixtures := []gcParentFixture{
-				{dir: "chat", meta: execenv.GCMeta{Kind: execenv.GCKindChat, ChatSessionID: "chat"}},
-				{dir: "run", meta: execenv.GCMeta{Kind: execenv.GCKindAutopilotRun, AutopilotRunID: "run"}},
-				{dir: "task", meta: execenv.GCMeta{Kind: execenv.GCKindQuickCreate, TaskID: "task"}},
-			}
-			paths := createGCParentFixtures(t, d.cfg.WorkspacesRoot, ws, fixtures)
-			stats := &gcStats{byPattern: map[string]int{}}
-			d.gcWorkspace(context.Background(), filepath.Join(d.cfg.WorkspacesRoot, ws), stats)
-
-			if batchRequests != 1 || legacyRequests != 0 {
-				t.Fatalf("requests: batch=%d per-ID=%d, want batch=1 per-ID=0", batchRequests, legacyRequests)
-			}
-			assertGCParentFixtures(t, paths, fixtures)
-			if stats.cleaned != 0 || stats.orphaned != 0 || stats.skipped != 3 {
-				t.Fatalf("unexpected stats after failure: %+v", stats)
-			}
-		})
-	}
-}
-
 func TestGCWorkspace_ReclaimsLegacyCodexSandboxWithoutConfiguredPatterns(t *testing.T) {
 	issueID := "77777777-7777-7777-7777-777777777776"
 
@@ -1284,110 +913,6 @@ func TestShouldCleanTaskDir_CompletedTaskTTLUnknownIssueStatusFailsClosed(t *tes
 	}
 }
 
-// MUL-7240 collapsed issue_status.category to four values and stopped
-// projecting nonterminal custom statuses onto a built-in key, so the gc-check
-// response started carrying keys this binary has never heard of. The full
-// cleanup path required a status it recognized, which silently turned that path
-// off for any workspace using a custom status — environment skeletons pile up
-// for as long as the parent issue sits there. Deciding on the lifecycle
-// category instead keeps it alive without teaching the daemon about custom
-// keys. (MUL-7364)
-func TestShouldCleanTaskDir_CompletedTaskTTLAcceptsCustomStatusByCategory(t *testing.T) {
-	t.Parallel()
-	issueID := "88888888-8888-8888-8888-88888888886a"
-
-	mux := http.NewServeMux()
-	mux.HandleFunc(fmt.Sprintf("/api/daemon/issues/%s/gc-check", issueID), func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"status": "human_review", "category": "started", "updated_at": time.Now(),
-		})
-	})
-
-	d := newGCTestDaemon(t, mux)
-	d.cfg.GCCompletedTaskTTL = time.Hour
-	// Artifact cleanup does not consult the status at all, so switching it off
-	// leaves the full-cleanup decision as the only thing this can measure.
-	d.cfg.GCArtifactTTL = 0
-	taskDir := createTaskDir(t, d.cfg.WorkspacesRoot, "ws1", "completed-custom-status", &execenv.GCMeta{
-		Kind:        execenv.GCKindIssue,
-		IssueID:     issueID,
-		WorkspaceID: "ws1",
-		CompletedAt: time.Now().Add(-2 * time.Hour),
-	})
-
-	if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionClean {
-		t.Fatalf("expected full cleanup for a started-category custom status, got %d", action)
-	}
-}
-
-// A category the daemon does not recognize is not an answer. It falls back to
-// the legacy status enum, which fails closed on a raw custom key — data is kept
-// rather than deleted on a response this binary cannot read. (MUL-7364)
-func TestShouldCleanTaskDir_CompletedTaskTTLUnknownCategoryFallsBackAndFailsClosed(t *testing.T) {
-	t.Parallel()
-	issueID := "88888888-8888-8888-8888-88888888886b"
-
-	mux := http.NewServeMux()
-	mux.HandleFunc(fmt.Sprintf("/api/daemon/issues/%s/gc-check", issueID), func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"status": "human_review", "category": "lifecycle_from_the_future", "updated_at": time.Now(),
-		})
-	})
-
-	d := newGCTestDaemon(t, mux)
-	d.cfg.GCCompletedTaskTTL = time.Hour
-	d.cfg.GCArtifactTTL = 0
-	taskDir := createTaskDir(t, d.cfg.WorkspacesRoot, "ws1", "completed-unknown-category", &execenv.GCMeta{
-		Kind:        execenv.GCKindIssue,
-		IssueID:     issueID,
-		WorkspaceID: "ws1",
-		CompletedAt: time.Now().Add(-2 * time.Hour),
-	})
-
-	if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionSkip {
-		t.Fatalf("expected unknown category to fail closed, got %d", action)
-	}
-}
-
-// Terminality is a category question too: `closed` covers Cancelled and every
-// custom status a workspace parks cancelled work on, and neither key is
-// something this binary can enumerate. (MUL-7364)
-func TestShouldCleanTaskDir_TerminalCategoryReclaimsWorkdir(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		status   string
-		category string
-	}{
-		{"custom done-category status", "gate_approved", "done"},
-		{"custom closed-category status", "wont_fix", "closed"},
-		{"built-in cancelled", "cancelled", "closed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			issueID := "88888888-8888-8888-8888-88888888886c"
-
-			mux := http.NewServeMux()
-			mux.HandleFunc(fmt.Sprintf("/api/daemon/issues/%s/gc-check", issueID), func(w http.ResponseWriter, r *http.Request) {
-				json.NewEncoder(w).Encode(map[string]any{
-					"status": tc.status, "category": tc.category,
-					"updated_at": time.Now().Add(-30 * 24 * time.Hour),
-				})
-			})
-
-			d := newGCTestDaemon(t, mux)
-			taskDir := createTaskDir(t, d.cfg.WorkspacesRoot, "ws1", "terminal-category", &execenv.GCMeta{
-				Kind: execenv.GCKindIssue, IssueID: issueID, WorkspaceID: "ws1",
-				CompletedAt: time.Now().Add(-30 * 24 * time.Hour),
-			})
-
-			if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionClean {
-				t.Fatalf("expected terminal category to reclaim the workdir, got %d", action)
-			}
-		})
-	}
-}
-
 func TestShouldCleanTaskDir_CompletedTaskTTLRequiresCompletionTime(t *testing.T) {
 	t.Parallel()
 	issueID := "88888888-8888-8888-8888-888888888881"
@@ -1464,7 +989,8 @@ func TestShouldCleanTaskDir_CompletedTaskTTLPreservesActiveEnv(t *testing.T) {
 		Kind: execenv.GCKindIssue, IssueID: issueID, WorkspaceID: "ws1",
 		CompletedAt: time.Now().Add(-2 * time.Hour),
 	})
-	defer d.markActiveEnvRoot(taskDir)()
+	d.markActiveEnvRoot(taskDir)
+	defer d.unmarkActiveEnvRoot(taskDir)
 
 	if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionSkip {
 		t.Fatalf("expected active env to remain despite completed-task TTL, got %d", action)
@@ -1554,7 +1080,8 @@ func TestShouldCleanTaskDir_ActiveEnvRootSkipsArtifactCleanup(t *testing.T) {
 		CompletedAt: time.Now().Add(-24 * time.Hour),
 	})
 
-	defer d.markActiveEnvRoot(taskDir)()
+	d.markActiveEnvRoot(taskDir)
+	defer d.unmarkActiveEnvRoot(taskDir)
 
 	if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionSkip {
 		t.Fatalf("expected gcActionSkip while task is active, got %d", action)
@@ -1586,7 +1113,8 @@ func TestShouldCleanTaskDir_ActiveEnvRootSkipsFullCleanup(t *testing.T) {
 		CompletedAt: time.Now().Add(-30 * 24 * time.Hour),
 	})
 
-	defer d.markActiveEnvRoot(taskDir)()
+	d.markActiveEnvRoot(taskDir)
+	defer d.unmarkActiveEnvRoot(taskDir)
 
 	if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionSkip {
 		t.Fatalf("expected gcActionSkip on active env root with done+stale issue, got %d", action)
@@ -1611,7 +1139,8 @@ func TestShouldCleanTaskDir_ActiveEnvRootSkipsOrphan404(t *testing.T) {
 		CompletedAt: time.Now(),
 	})
 
-	defer d.markActiveEnvRoot(taskDir)()
+	d.markActiveEnvRoot(taskDir)
+	defer d.unmarkActiveEnvRoot(taskDir)
 
 	if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionSkip {
 		t.Fatalf("expected gcActionSkip on active env root with 404 issue, got %d", action)
@@ -1625,7 +1154,8 @@ func TestShouldCleanTaskDir_ActiveEnvRootSkipsNoMetaOrphan(t *testing.T) {
 	d.cfg.GCOrphanTTL = 0
 	taskDir := createTaskDir(t, d.cfg.WorkspacesRoot, "ws1", "active-no-meta", nil)
 
-	defer d.markActiveEnvRoot(taskDir)()
+	d.markActiveEnvRoot(taskDir)
+	defer d.unmarkActiveEnvRoot(taskDir)
 
 	if action := d.shouldCleanTaskDir(context.Background(), taskDir); action != gcActionSkip {
 		t.Fatalf("expected gcActionSkip on active env root with no-meta orphan, got %d", action)
@@ -1705,10 +1235,8 @@ func TestCleanTaskArtifacts_RemovesOnlyMatchedDirs(t *testing.T) {
 
 	mustMkdir("workdir/repo/src")
 	mustWrite("workdir/repo/src/index.ts", "console.log('hi')")
-	if out, err := exec.Command("git", "-C", filepath.Join(taskDir, "workdir/repo"), "init").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
-	mustWrite("workdir/repo/.git/objects/pack/test.pack", "binary")
+	mustMkdir("workdir/repo/.git/objects")
+	mustWrite("workdir/repo/.git/objects/pack", "binary")
 	mustMkdir("workdir/repo/node_modules/lodash")
 	mustWrite("workdir/repo/node_modules/lodash/index.js", "module.exports = {}")
 	mustMkdir("workdir/repo/.next/cache")
@@ -1721,7 +1249,7 @@ func TestCleanTaskArtifacts_RemovesOnlyMatchedDirs(t *testing.T) {
 	mustMkdir("output")
 	mustWrite("output/result.txt", "done")
 
-	removed, bytes, perPattern := d.cleanTaskArtifacts(context.Background(), taskDir, []string{"node_modules", ".next", ".turbo"})
+	removed, bytes, perPattern := d.cleanTaskArtifacts(taskDir, []string{"node_modules", ".next", ".turbo"})
 
 	if removed != 3 {
 		t.Fatalf("expected 3 artifact dirs removed, got %d", removed)
@@ -1736,7 +1264,7 @@ func TestCleanTaskArtifacts_RemovesOnlyMatchedDirs(t *testing.T) {
 	// Verify protected paths are intact.
 	for _, rel := range []string{
 		"workdir/repo/src/index.ts",
-		"workdir/repo/.git/objects/pack/test.pack",
+		"workdir/repo/.git/objects/pack",
 		"workdir/repo/dist/main.js",
 		"output/result.txt",
 		".gc_meta.json",
@@ -1758,45 +1286,6 @@ func TestCleanTaskArtifacts_RemovesOnlyMatchedDirs(t *testing.T) {
 	}
 }
 
-func TestCleanTaskArtifacts_PreservesTrackedArtifactDirectory(t *testing.T) {
-	t.Parallel()
-
-	d := newGCTestDaemon(t, http.NewServeMux())
-	taskDir := t.TempDir()
-	repoDir := filepath.Join(taskDir, "workdir", "repo")
-	tracked := filepath.Join(repoDir, ".next", "server", "page.js")
-	untracked := filepath.Join(repoDir, "node_modules", "dependency", "index.js")
-	for path, content := range map[string]string{
-		tracked:   "committed build output",
-		untracked: "regenerable dependency",
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if out, err := exec.Command("git", "-C", repoDir, "init").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
-	if out, err := exec.Command("git", "-C", repoDir, "add", ".next/server/page.js").CombinedOutput(); err != nil {
-		t.Fatalf("git add tracked artifact: %v: %s", err, out)
-	}
-
-	removed, _, perPattern := d.cleanTaskArtifacts(context.Background(), taskDir, []string{"node_modules", ".next"})
-
-	if removed != 1 || perPattern["node_modules"] != 1 || perPattern[".next"] != 0 {
-		t.Fatalf("removed=%d perPattern=%v, want only untracked node_modules removed", removed, perPattern)
-	}
-	if got, err := os.ReadFile(tracked); err != nil || string(got) != "committed build output" {
-		t.Fatalf("tracked artifact was mutated: data=%q err=%v", got, err)
-	}
-	if _, err := os.Stat(filepath.Dir(filepath.Dir(untracked))); !os.IsNotExist(err) {
-		t.Fatalf("untracked artifact directory survived: %v", err)
-	}
-}
-
 func TestCleanTaskArtifacts_RejectsPatternsWithSeparators(t *testing.T) {
 	t.Parallel()
 
@@ -1806,7 +1295,7 @@ func TestCleanTaskArtifacts_RejectsPatternsWithSeparators(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	removed, _, _ := d.cleanTaskArtifacts(context.Background(), taskDir, []string{"workdir/node_modules", "../etc"})
+	removed, _, _ := d.cleanTaskArtifacts(taskDir, []string{"workdir/node_modules", "../etc"})
 	if removed != 0 {
 		t.Fatalf("expected 0 removals from separator-bearing patterns, got %d", removed)
 	}
@@ -1834,7 +1323,7 @@ func TestCleanTaskArtifacts_DoesNotFollowSymlinks(t *testing.T) {
 		t.Skipf("symlink not supported: %v", err)
 	}
 
-	removed, _, _ := d.cleanTaskArtifacts(context.Background(), taskDir, []string{"node_modules"})
+	removed, _, _ := d.cleanTaskArtifacts(taskDir, []string{"node_modules"})
 	if removed != 0 {
 		t.Fatalf("expected 0 removals (symlinked node_modules), got %d", removed)
 	}
@@ -1854,7 +1343,7 @@ func TestCleanTaskArtifacts_ManagedPathIsExactAndDeduplicated(t *testing.T) {
 		writeFile(t, filepath.Join(taskDir, "workdir/repo/.sandbox-bin/keep"), 400)
 		writeFile(t, filepath.Join(taskDir, "codex-home/auth.json"), 10)
 
-		removed, bytes, perPattern := d.cleanTaskArtifacts(context.Background(), taskDir, nil)
+		removed, bytes, perPattern := d.cleanTaskArtifacts(taskDir, nil)
 		if removed != 1 || bytes != 300 {
 			t.Fatalf("removed=%d bytes=%d, want 1/300", removed, bytes)
 		}
@@ -1873,7 +1362,7 @@ func TestCleanTaskArtifacts_ManagedPathIsExactAndDeduplicated(t *testing.T) {
 		writeFile(t, filepath.Join(taskDir, "codex-home/.sandbox-bin/codex.exe"), 300)
 		writeFile(t, filepath.Join(taskDir, "workdir/repo/.sandbox-bin/cache"), 400)
 
-		removed, bytes, perPattern := d.cleanTaskArtifacts(context.Background(), taskDir, []string{".sandbox-bin"})
+		removed, bytes, perPattern := d.cleanTaskArtifacts(taskDir, []string{".sandbox-bin"})
 		if removed != 2 || bytes != 700 {
 			t.Fatalf("removed=%d bytes=%d, want 2/700 without double counting", removed, bytes)
 		}
@@ -1908,7 +1397,7 @@ func TestCleanTaskArtifacts_ManagedPathDoesNotFollowSymlinks(t *testing.T) {
 				t.Skipf("symlink not supported: %v", err)
 			}
 
-			removed, _, _ := d.cleanTaskArtifacts(context.Background(), taskDir, nil)
+			removed, _, _ := d.cleanTaskArtifacts(taskDir, nil)
 			if removed != 0 {
 				t.Fatalf("removed=%d, want 0 for symlinked managed path", removed)
 			}
@@ -1928,16 +1417,16 @@ func TestActiveEnvRootRefcount(t *testing.T) {
 	if d.isActiveEnvRoot(root) {
 		t.Fatal("expected inactive before mark")
 	}
-	releaseFirst := d.markActiveEnvRoot(root)
-	releaseSecond := d.markActiveEnvRoot(root) // second mark from reuse path
+	d.markActiveEnvRoot(root)
+	d.markActiveEnvRoot(root) // second mark from reuse path
 	if !d.isActiveEnvRoot(root) {
 		t.Fatal("expected active after mark")
 	}
-	releaseFirst()
+	d.unmarkActiveEnvRoot(root)
 	if !d.isActiveEnvRoot(root) {
 		t.Fatal("expected still active after one unmark")
 	}
-	releaseSecond()
+	d.unmarkActiveEnvRoot(root)
 	if d.isActiveEnvRoot(root) {
 		t.Fatal("expected inactive after both unmarks")
 	}
@@ -1949,11 +1438,11 @@ func TestReserveEnvRootForGCIsExclusive(t *testing.T) {
 	d := newGCTestDaemon(t, http.NewServeMux())
 	root := "/tmp/fake/gc-reservation"
 
-	releaseActive := d.markActiveEnvRoot(root)
+	d.markActiveEnvRoot(root)
 	if _, ok := d.reserveEnvRootForGC(root); ok {
 		t.Fatal("GC reservation must fail while a task is active")
 	}
-	releaseActive()
+	d.unmarkActiveEnvRoot(root)
 
 	release, ok := d.reserveEnvRootForGC(root)
 	if !ok {
@@ -2032,75 +1521,23 @@ func TestPruneWorktree_RemovesOnlyStaleAgentBranches(t *testing.T) {
 func TestMaintainRepoCacheRunsLightCleanupWhileTaskActive(t *testing.T) {
 	t.Parallel()
 
-	t.Run("defers heavy maintenance when active task uses same repo", func(t *testing.T) {
-		d := newGCTestDaemon(t, http.NewServeMux())
-		sourceRepo := createGCGitRepo(t)
-		barePath := filepath.Join(t.TempDir(), "cache.git")
-		runGitForGC(t, "", "clone", "--bare", sourceRepo, barePath)
+	d := newGCTestDaemon(t, http.NewServeMux())
+	sourceRepo := createGCGitRepo(t)
+	barePath := filepath.Join(t.TempDir(), "cache.git")
+	runGitForGC(t, "", "clone", "--bare", sourceRepo, barePath)
+	const staleBranch = "agent/stale/87654321"
+	runGitForGC(t, "", "-C", barePath, "branch", staleBranch, "HEAD")
 
-		activeTaskDir := filepath.Join(d.cfg.WorkspacesRoot, "ws1", "active-task")
-		activeWT := filepath.Join(activeTaskDir, "workdir", "repo")
-		if err := os.MkdirAll(filepath.Dir(activeWT), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		runGitForGC(t, "", "-C", barePath, "worktree", "add", "-b", "agent/active/11111111", activeWT, "HEAD")
+	d.activeTasks.Add(1)
+	defer d.activeTasks.Add(-1)
+	d.maintainRepoCache(context.Background(), barePath, &gcStats{})
 
-		const staleBranch = "agent/stale/87654321"
-		runGitForGC(t, "", "-C", barePath, "branch", staleBranch, "HEAD")
-
-		defer d.markActiveEnvRoot(activeTaskDir)()
-		d.activeTasks.Add(1)
-		defer d.activeTasks.Add(-1)
-		d.maintainRepoCache(context.Background(), barePath, &gcStats{})
-
-		if gitRefExists(t, barePath, "refs/heads/"+staleBranch) {
-			t.Fatalf("expected stale branch %q to be deleted while a task is active", staleBranch)
-		}
-		if _, err := os.Stat(filepath.Join(barePath, repoMaintenanceMarker)); err != nil {
-			t.Fatalf("heavy maintenance should remain pending while this repo has an active worktree: %v", err)
-		}
-	})
-
-	t.Run("runs heavy maintenance on idle repo while another repo has an active task", func(t *testing.T) {
-		d := newGCTestDaemon(t, http.NewServeMux())
-		sourceRepo := createGCGitRepo(t)
-		barePath := filepath.Join(t.TempDir(), "idle-cache.git")
-		runGitForGC(t, "", "clone", "--bare", sourceRepo, barePath)
-
-		const staleBranch = "agent/stale/87654321"
-		runGitForGC(t, "", "-C", barePath, "branch", staleBranch, "HEAD")
-		// 10 days old: exceeds the tightened 7-day prune horizon, whereas a
-		// 3-day-old loose object must still be preserved (possibly repacked
-		// into a cruft pack by `git gc`, so verify object reachability via
-		// `git cat-file -e` rather than loose file presence).
-		prunableBlob := writeOldLooseBlob(t, barePath, "prunable-10d-blob", 10*24*time.Hour)
-		recentBlob := writeOldLooseBlob(t, barePath, "recent-3d-blob", 3*24*time.Hour)
-		prunableSHA := filepath.Base(filepath.Dir(prunableBlob)) + filepath.Base(prunableBlob)
-		recentSHA := filepath.Base(filepath.Dir(recentBlob)) + filepath.Base(recentBlob)
-
-		unrelatedTaskDir := filepath.Join(d.cfg.WorkspacesRoot, "ws1", "other-task")
-		if err := os.MkdirAll(unrelatedTaskDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		defer d.markActiveEnvRoot(unrelatedTaskDir)()
-		d.activeTasks.Add(1)
-		defer d.activeTasks.Add(-1)
-
-		d.maintainRepoCache(context.Background(), barePath, &gcStats{})
-
-		if gitRefExists(t, barePath, "refs/heads/"+staleBranch) {
-			t.Fatalf("expected stale branch %q to be deleted", staleBranch)
-		}
-		if _, err := os.Stat(filepath.Join(barePath, repoMaintenanceMarker)); !os.IsNotExist(err) {
-			t.Fatalf("heavy maintenance on idle repo should complete even while another task is active, stat err=%v", err)
-		}
-		if err := exec.Command("git", "-C", barePath, "cat-file", "-e", prunableSHA).Run(); err == nil {
-			t.Fatalf("expected 10-day-old unreachable blob %s to be pruned under 7d horizon", prunableSHA)
-		}
-		if err := exec.Command("git", "-C", barePath, "cat-file", "-e", recentSHA).Run(); err != nil {
-			t.Fatalf("expected 3-day-old unreachable blob %s to be preserved under 7d horizon: %v", recentSHA, err)
-		}
-	})
+	if gitRefExists(t, barePath, "refs/heads/"+staleBranch) {
+		t.Fatalf("expected stale branch %q to be deleted while a task is active", staleBranch)
+	}
+	if _, err := os.Stat(filepath.Join(barePath, repoMaintenanceMarker)); err != nil {
+		t.Fatalf("heavy maintenance should remain pending while a task is active: %v", err)
+	}
 }
 
 // TestPruneWorktree_IgnoresLiteralAgentBranch ensures the GC pattern is scoped
@@ -2294,7 +1731,7 @@ func TestCleanupNewRepoMaintenanceLocksPreservesPreexistingFiles(t *testing.T) {
 	if err := os.WriteFile(preexisting, []byte("existing"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	before := snapshotRepoMaintenanceArtifacts(barePath)
+	before := snapshotRepoMaintenanceLocks(barePath)
 
 	created := []string{
 		filepath.Join(barePath, "refs", "remotes", "origin", "main.lock"),
@@ -2318,7 +1755,7 @@ func TestCleanupNewRepoMaintenanceLocksPreservesPreexistingFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d.cleanupNewRepoMaintenanceArtifacts(barePath, before)
+	d.cleanupNewRepoMaintenanceLocks(barePath, before)
 	for _, path := range created {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("new maintenance lock %s survived, stat error = %v", path, err)
@@ -2331,7 +1768,7 @@ func TestCleanupNewRepoMaintenanceLocksPreservesPreexistingFiles(t *testing.T) {
 	}
 }
 
-func TestPruneWorktreePreemptionCleansGitArtifactsBeforeTaskStarts(t *testing.T) {
+func TestPruneWorktreePreemptionCleansLocksBeforeTaskStarts(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skipf("requires a POSIX shell: %v", err)
 	}
@@ -2354,21 +1791,14 @@ func TestPruneWorktreePreemptionCleansGitArtifactsBeforeTaskStarts(t *testing.T)
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	packDir := filepath.Join(barePath, "objects", "pack")
-	newPack := filepath.Join(packDir, "tmp_pack_new")
-	existingPack := filepath.Join(packDir, "tmp_pack_existing")
-	if err := os.WriteFile(existingPack, []byte("existing"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	startedPath := filepath.Join(t.TempDir(), "maintenance-started")
 	binDir := t.TempDir()
 	fakeGit := filepath.Join(binDir, "git")
 	script := `#!/bin/sh
-if [ "$3" = "gc" ]; then
+if [ "$3" = "reflog" ] && [ "$4" = "expire" ]; then
   : > "$2/refs/remotes/origin/main.lock"
-  : > "$2/objects/pack/tmp_pack_new"
-  trap 'exit 143' TERM INT
   : > "$MULTICA_TEST_MAINTENANCE_STARTED"
+  trap 'exit 143' TERM INT
   while :; do sleep 1; done
 fi
 exec "$MULTICA_TEST_REAL_GIT" "$@"
@@ -2408,12 +1838,6 @@ exec "$MULTICA_TEST_REAL_GIT" "$@"
 	}
 	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
 		t.Fatalf("maintenance lock survived real task preemption, stat error = %v", err)
-	}
-	if _, err := os.Stat(newPack); !os.IsNotExist(err) {
-		t.Fatalf("new temporary pack survived task preemption, stat error = %v", err)
-	}
-	if contents, err := os.ReadFile(existingPack); err != nil || string(contents) != "existing" {
-		t.Fatalf("pre-existing temporary pack was changed: contents = %q, error = %v", contents, err)
 	}
 	if err := cache.Fetch(barePath); err != nil {
 		t.Fatalf("fetch did not recover after preempted maintenance cleanup: %v", err)
@@ -2802,8 +2226,17 @@ func TestShouldCleanTaskDir_ChatHardDeletedFreshMtime(t *testing.T) {
 	}
 }
 
-// An unarchived chat keeps its workdir even after the orphan TTL.
-// Artifact cleanup can reclaim regenerable caches while preserving its data.
+// TestShouldCleanTaskDir_ChatActiveResistsOldMtime is the explicit acceptance
+// criterion #2: an active chat session whose workdir is older than
+// GCOrphanTTL must NOT be reclaimed. The only path to clean an active
+// session's workdir is for the user to archive or hard-delete the session.
+//
+// #6782 narrowed this from "the GC does nothing" to "the GC never removes the
+// directory": a session idle past GCArtifactTTL now gives back the regenerable
+// codex-home/.sandbox-bin cache, which the next message re-provisions. The
+// acceptance criterion is unchanged — the session's own data survives — so
+// this asserts the surviving contents rather than the bare action value.
+// TestManagedArtifact_IdleActiveChatReclaimsSandboxBin covers the carve-out.
 func TestShouldCleanTaskDir_ChatActiveResistsOldMtime(t *testing.T) {
 	t.Parallel()
 	chatID := "ffffffff-ffff-ffff-ffff-ffffffffff01"
@@ -2836,7 +2269,7 @@ func TestShouldCleanTaskDir_ChatActiveResistsOldMtime(t *testing.T) {
 	if action == gcActionClean || action == gcActionOrphan {
 		t.Fatalf("active chat session's directory must never be removed, got action %d", action)
 	}
-	d.applyGCAction(context.Background(), taskDir, action, &gcStats{byPattern: map[string]int{}})
+	d.applyGCAction(taskDir, action, &gcStats{byPattern: map[string]int{}})
 
 	for _, rel := range []string{".", "logs/run.log", "output/result.md", ".gc_meta.json"} {
 		if _, err := os.Stat(filepath.Join(taskDir, rel)); err != nil {
@@ -2878,12 +2311,6 @@ func TestGCMetaForTask(t *testing.T) {
 			task: Task{ID: "t4", WorkspaceID: "ws", QuickCreatePrompt: "do the thing"},
 			want: execenv.GCKindQuickCreate,
 			idOK: func(m execenv.GCMeta) bool { return m.TaskID == "t4" },
-		},
-		{
-			name: "doc discussion task",
-			task: Task{ID: "t6", WorkspaceID: "ws", DocID: "d1"},
-			want: execenv.GCKindDoc,
-			idOK: func(m execenv.GCMeta) bool { return m.DocID == "d1" },
 		},
 		{
 			name: "chat wins over issue when both set (defensive ordering)",

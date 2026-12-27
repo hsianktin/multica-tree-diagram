@@ -1,6 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { useModalStore } from "@multica/core/modals";
+import { describe, expect, it, vi } from "vitest";
 import type { Issue, IssueAssigneeType } from "@multica/core/types";
 import { AppLink, NavigationProvider, type NavigationAdapter } from "../../navigation";
 import {
@@ -9,13 +8,9 @@ import {
 } from "../surface/actions-context";
 import { BoardCardContent } from "./board-card";
 
-const queryData = vi.hoisted(() => new Map<string, unknown[]>());
-
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) => ({
-    data: queryData.get(queryKey.join("/")) ?? [],
-  }),
+  useQuery: () => ({ data: [] }),
 }));
 
 vi.mock("@multica/core/hooks", () => ({
@@ -32,7 +27,6 @@ vi.mock("@multica/core/auth", () => ({
 }));
 
 vi.mock("@multica/core/agents", () => ({
-  agentTaskSnapshotOptions: () => ({ queryKey: ["agent-tasks"] }),
   isAgentRuntimeBound: () => true,
   useAgentPresenceDetail: () => ({ availability: "offline", workload: null }),
 }));
@@ -47,9 +41,6 @@ vi.mock("@multica/core/paths", () => ({
 }));
 
 const viewState = vi.hoisted(() => ({
-  viewMode: "board",
-  grouping: "status",
-  swimlaneGrouping: "assignee",
   cardProperties: {
     priority: false,
     description: false,
@@ -76,7 +67,6 @@ vi.mock("@multica/core/workspace/hooks", () => ({
 }));
 
 vi.mock("../../i18n", () => ({
-  useLocale: () => "en",
   useT: () => ({ t: () => "Translated" }),
   useTimeAgo: () => () => "now",
 }));
@@ -116,7 +106,7 @@ const actions: IssueSurfaceActions = {
   createIssue: vi.fn(),
   updateIssue: vi.fn(),
   moveIssue: vi.fn(),
-  batchUpdate: vi.fn().mockResolvedValue({ updated: 1 }),
+  batchUpdate: vi.fn().mockResolvedValue(undefined),
   batchDelete: vi.fn().mockResolvedValue(undefined),
 };
 
@@ -172,140 +162,23 @@ describe("BoardCardContent assignee picker", () => {
     },
   );
 
-  it("does not repeat the assignee inside an assignee-grouped board", () => {
-    viewState.grouping = "assignee";
-    const issue = makeIssue("member");
-    const { container } = render(
-      <NavigationProvider value={navigation}>
-        <IssueSurfaceActionsProvider actions={actions}>
-          <BoardCardContent issue={issue} editable />
-        </IssueSurfaceActionsProvider>
-      </NavigationProvider>,
-    );
-
-    expect(container.querySelector('[data-slot="avatar"]')).toBeNull();
-    viewState.grouping = "status";
-  });
-
-  it("does not repeat the assignee inside an assignee-grouped swimlane", () => {
-    viewState.viewMode = "swimlane";
-    const issue = makeIssue("member");
-    const { container } = render(
-      <NavigationProvider value={navigation}>
-        <IssueSurfaceActionsProvider actions={actions}>
-          <BoardCardContent issue={issue} editable />
-        </IssueSurfaceActionsProvider>
-      </NavigationProvider>,
-    );
-
-    expect(container.querySelector('[data-slot="avatar"]')).toBeNull();
-    viewState.viewMode = "board";
-  });
-
-  it("does not add a row when child progress arrives on an otherwise unassigned card", () => {
+  it.each([
+    [String.raw`We have to use $\Delta S_{*}(\tau)$`, 1],
+    [String.raw`Terminal time $t_1$ vs. $t$`, 2],
+    [String.raw`Free energy change $\Delta F$ vs. force $F$`, 2],
+  ])("renders dollar-delimited math in board card title: %s", (title, count) => {
     const issue = {
       ...makeIssue("member"),
-      assignee_type: null,
-      assignee_id: null,
-      start_date: null,
-      due_date: null,
-    };
-    const card = (progress?: { done: number; total: number }) => (
-      <NavigationProvider value={navigation}>
-        <IssueSurfaceActionsProvider actions={actions}>
-          <BoardCardContent issue={issue} editable childProgress={progress} />
-        </IssueSurfaceActionsProvider>
-      </NavigationProvider>
-    );
-    viewState.cardProperties.childProgress = true;
-    try {
-      const { container, rerender } = render(card());
-      const rows = container.querySelector('[data-mc="board-card"]')!.children;
-      const initialCount = rows.length;
-      rerender(card({ done: 1, total: 2 }));
-      expect(screen.getByText("1/2")).toBeInTheDocument();
-      expect(rows.length).toBe(initialCount);
-    } finally {
-      viewState.cardProperties.childProgress = false;
-    }
-  });
-
-  it("keeps empty priority and assignee fields visually silent", () => {
-    viewState.cardProperties.priority = true;
-    const issue = {
-      ...makeIssue("member"),
-      assignee_type: null,
-      assignee_id: null,
-      start_date: null,
-      due_date: null,
+      title,
     };
     const { container } = render(
       <NavigationProvider value={navigation}>
         <IssueSurfaceActionsProvider actions={actions}>
-          <BoardCardContent issue={issue} editable />
+          <BoardCardContent issue={issue} />
         </IssueSurfaceActionsProvider>
       </NavigationProvider>,
     );
 
-    expect(container.querySelector("svg")).toBeNull();
-    expect(screen.queryByText("Translated")).not.toBeInTheDocument();
-    viewState.cardProperties.priority = false;
-  });
-});
-
-// The card picker is a single-issue write like the right-click menu on the
-// same card, so handing the issue to an agent routes on the run-confirm gate
-// (MUL-6463). The gate's matrix lives in ../actions/run-confirm-gate.test.ts.
-describe("BoardCardContent assignee picker run confirmation", () => {
-  afterEach(() => {
-    queryData.clear();
-    vi.mocked(actions.updateIssue).mockClear();
-    useModalStore.getState().close();
-  });
-
-  function renderAndPick(name: string) {
-    queryData.set("workspaces/ws-1/members", [
-      { user_id: "viewer-1", name: "Viewer", role: "member" },
-      { user_id: "member-2", name: "Teammate", role: "member" },
-    ]);
-    queryData.set("workspaces/ws-1/agents", [
-      { id: "agent-2", name: "Builder", owner_id: "viewer-1", archived_at: null },
-    ]);
-    const issue = makeIssue("member");
-    const { container } = render(
-      <NavigationProvider value={navigation}>
-        <IssueSurfaceActionsProvider actions={actions}>
-          <BoardCardContent issue={issue} editable />
-        </IssueSurfaceActionsProvider>
-      </NavigationProvider>,
-    );
-    fireEvent.click(container.querySelector('[data-slot="avatar"]')!);
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(name) }));
-    return issue;
-  }
-
-  it("confirms before handing the issue to an agent", () => {
-    const issue = renderAndPick("Builder");
-
-    const { modal, data } = useModalStore.getState();
-    expect(modal).toBe("issue-run-confirm");
-    expect(data).toMatchObject({
-      issueIds: [issue.id],
-      mode: "assign",
-      assigneeType: "agent",
-      assigneeId: "agent-2",
-    });
-    expect(actions.updateIssue).not.toHaveBeenCalled();
-  });
-
-  it("applies a member reassignment directly", () => {
-    const issue = renderAndPick("Teammate");
-
-    expect(useModalStore.getState().modal).toBeNull();
-    expect(actions.updateIssue).toHaveBeenCalledWith(
-      issue.id,
-      { assignee_type: "member", assignee_id: "member-2" },
-      expect.anything(),
-    );
+    expect(container.querySelectorAll(".katex")).toHaveLength(count);
   });
 });

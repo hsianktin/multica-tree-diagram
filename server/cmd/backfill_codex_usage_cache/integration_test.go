@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -13,13 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/multica-ai/multica/server/internal/migrations"
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 func TestExecuteBackfillUpdatesOnlyEligibleCodexRowsAndRebuildsRollup(t *testing.T) {
-	adminURL := os.Getenv("DATABASE_URL")
-	if adminURL == "" {
-		adminURL = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
-	}
+	adminURL := testdb.URL()
 
 	ctx := context.Background()
 	if !testDatabaseReachable(ctx, adminURL) {
@@ -230,12 +230,12 @@ func seedBackfillTaskUsageFixture(t *testing.T, ctx context.Context, pool *pgxpo
 }
 
 func testResolveMigrationsDir() (string, error) {
-	// Relative to the package directory go test runs in; runtime.Caller
-	// would return a module path under -trimpath.
-	dir, err := filepath.Abs(filepath.Join("..", "..", "migrations"))
-	if err != nil {
-		return "", err
+	_, here, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("runtime.Caller(0) failed")
 	}
+	dir := filepath.Join(filepath.Dir(here), "..", "..", "migrations")
+	dir = filepath.Clean(dir)
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", fmt.Errorf("migrations dir not at %s", dir)
 	}
@@ -297,8 +297,7 @@ func testApplyMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, lastVersio
 	if err != nil {
 		return err
 	}
-	// Numeric, not lexical: 1000_x must apply after 999_x.
-	migrations.SortFiles(files, "up")
+	sort.Strings(files)
 
 	if _, err := pool.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (

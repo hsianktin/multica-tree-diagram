@@ -19,8 +19,6 @@ import { Text } from "@/components/ui/text";
 import { ActorAvatar } from "@/components/ui/actor-avatar";
 import { cn } from "@/lib/utils";
 import { isAgentRuntimeBound } from "@/lib/is-agent-runtime-bound";
-import { continuousCorners } from "@/lib/radius";
-import { useT } from "@/lib/i18n";
 
 interface Props {
   visible: boolean;
@@ -28,9 +26,6 @@ interface Props {
   currentAgentId: string | null;
   onPick: (agent: Agent) => void;
   onClose: () => void;
-  title?: string;
-  subtitle?: string;
-  allowUnbound?: boolean;
 }
 
 export function AgentPickerSheet({
@@ -39,12 +34,7 @@ export function AgentPickerSheet({
   currentAgentId,
   onPick,
   onClose,
-  title,
-  subtitle,
-  allowUnbound = false,
 }: Props) {
-  const { t } = useT("chat");
-
   return (
     <Modal
       visible={visible}
@@ -55,37 +45,28 @@ export function AgentPickerSheet({
       <Pressable className="flex-1 bg-black/40" onPress={onClose}>
         <View className="flex-1 items-center justify-center px-6">
           <Pressable onPress={() => {}} className="w-full max-w-sm">
-            <View
-              className="bg-popover rounded-xl overflow-hidden"
-              style={continuousCorners}
-            >
-              <View className="px-4 py-3 border-b border-border gap-0.5">
+            <View className="bg-popover rounded-2xl overflow-hidden">
+              <View className="px-4 py-3 border-b border-border">
                 <Text className="text-base font-semibold text-foreground">
-                  {title ?? t("picker.title")}
+                  Choose an agent
                 </Text>
-                {subtitle ? (
-                  <Text className="text-xs text-muted-foreground">
-                    {subtitle}
-                  </Text>
-                ) : null}
               </View>
 
               <ScrollView className="max-h-96">
                 {agents.length === 0 ? (
                   <View className="px-4 py-8">
                     <Text className="text-sm text-muted-foreground text-center">
-                      {t("picker.empty")}
+                      No agents available.
                     </Text>
                   </View>
                 ) : (
                   agents.map((agent) => {
                     const selected = agent.id === currentAgentId;
                     const runtimeBound = isAgentRuntimeBound(agent);
-                    const disabled = !allowUnbound && !runtimeBound;
                     return (
                       <Pressable
                         key={agent.id}
-                        disabled={disabled}
+                        disabled={!runtimeBound}
                         onPress={() => {
                           onPick(agent);
                           onClose();
@@ -93,7 +74,7 @@ export function AgentPickerSheet({
                         className={cn(
                           "flex-row items-center gap-3 px-4 py-3 active:bg-secondary",
                           selected && "bg-secondary/60",
-                          disabled && "opacity-50",
+                          !runtimeBound && "opacity-50",
                         )}
                       >
                         <ActorAvatar type="agent" id={agent.id} size={32} showPresence />
@@ -115,7 +96,7 @@ export function AgentPickerSheet({
                         </View>
                         {!runtimeBound ? (
                           <Text className="text-xs font-medium text-warning">
-                            {t("picker.needs_runtime")}
+                            Needs runtime
                           </Text>
                         ) : null}
                         {selected ? (

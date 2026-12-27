@@ -43,10 +43,8 @@ func New(pool *pgxpool.Pool, workspaceID, userID string) *Fixture {
 // returns the new row's id.
 //
 // Cleanup runs in reverse creation order, so a row inserted after the row it
-// references is deleted before it without the test spelling out a teardown
-// order. That still matters with no foreign keys: the cleanups of agents and
-// runtimes leave a row in place while a squad or agent names it, as the
-// RESTRICT keys did.
+// references is deleted before it and foreign keys hold without the test
+// spelling out a teardown order.
 func (f *Fixture) Insert(t TB, table string, cols Cols) string {
 	t.Helper()
 
@@ -147,8 +145,7 @@ func (f *Fixture) User(t TB, name, email string, over ...Cols) string {
 	}, over))
 }
 
-// Workspace inserts a workspace row. Its cleanup is DeleteWorkspaceByID, so it
-// also clears the rows the workspace's dropped foreign keys used to cascade to.
+// Workspace inserts a workspace row.
 func (f *Fixture) Workspace(t TB, name, slug string, over ...Cols) string {
 	t.Helper()
 	return f.Insert(t, "workspace", merge(Cols{
@@ -171,7 +168,7 @@ func (f *Fixture) Member(t TB, workspaceID, userID, role string, over ...Cols) s
 
 // Issue inserts an issue owned by the fixture's workspace and user.
 //
-// number is derived from the workspace's existing issues rather than fixed, so
+// number comes from the workspace counter rather than being fixed, so
 // two issues built by the same test do not collide on the workspace's issue
 // numbering.
 func (f *Fixture) Issue(t TB, title string, over ...Cols) string {
@@ -187,9 +184,14 @@ func (f *Fixture) Issue(t TB, title string, over ...Cols) string {
 	}, over)
 	if _, ok := cols["number"]; !ok {
 		workspaceID, _ := cols["workspace_id"].(string)
-		cols["number"] = Raw(fmt.Sprintf(
-			"(SELECT COALESCE(MAX(number), 0) + 1 FROM issue WHERE workspace_id = %s)",
-			quoteLiteral(workspaceID)))
+		// Take it from the workspace counter, as the API does. A bare MAX+1
+		// leaves the counter behind, and the next issue the API creates in the
+		// same test collides with this one.
+		var number int32
+		f.QueryRow(t, `UPDATE workspace
+			SET issue_counter = GREATEST(issue_counter, (SELECT COALESCE(MAX(number), 0) FROM issue WHERE workspace_id = $1)) + 1
+			WHERE id = $1 RETURNING issue_counter`, workspaceID).Scan(&number)
+		cols["number"] = number
 	}
 	return f.Insert(t, "issue", cols)
 }
@@ -304,46 +306,9 @@ func (f *Fixture) ChatSession(t TB, agentID string, over ...Cols) string {
 // ---- internals ------------------------------------------------------------
 
 func (f *Fixture) deleteOnCleanup(t TB, table, id string) {
-	sql := fmt.Sprintf("DELETE FROM %s WHERE id = $1", quoteIdent(table))
-	switch table {
-	case "workspace":
-		sql = DeleteWorkspaceByID
-	case "user":
-		// A user's rows no longer go with it (migrations 936-946).
-		sql = DeleteUserByID
-	case "chat_session":
-		// Nor do a session's messages (migrations 966-971).
-		sql = DeleteChatSessionByID
-	case "agent":
-		// Nor an agent's sessions, tasks and the rest (migrations 1000, 1019-1024).
-		sql = DeleteAgentByID
-	case "skill":
-		// Nor a skill's files (migrations 979-980).
-		sql = DeleteSkillByID
-	case "agent_task_queue":
-		// Nor a task's messages and usage (migrations 999, 1003-1007).
-		sql = DeleteTaskByID
-	case "issue":
-		// Nor an issue's tasks, comments and the rest (migrations 1001, 1008-1018).
-		sql = DeleteIssueByID
-	case "agent_runtime":
-		// Nor a runtime's tasks (migrations 1002, 1026).
-		sql = DeleteRuntimeByID
-	case "autopilot":
-		// Nor an autopilot's runs and triggers (migrations 994-996).
-		sql = DeleteAutopilotByID
-	case "squad":
-		// Nor a squad's members (migration 997).
-		sql = DeleteSquadByID
-	case "issue_label":
-		// Nor a label's issue assignments (migration 998).
-		sql = DeleteLabelByID
-	case "lark_installation":
-		// Nor an installation's bindings and dedup rows (migration 993).
-		sql = DeleteLarkInstallationByID
-	}
 	t.Cleanup(func() {
-		_, _ = f.Pool.Exec(context.Background(), sql, id)
+		_, _ = f.Pool.Exec(context.Background(),
+			fmt.Sprintf("DELETE FROM %s WHERE id = $1", quoteIdent(table)), id)
 	})
 }
 

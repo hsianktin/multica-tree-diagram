@@ -23,7 +23,6 @@ import { StatusIcon } from "@/components/ui/status-icon";
 import { statusOptions } from "@/lib/issue-status";
 import { useIssueStatuses } from "@/lib/use-issue-statuses";
 import { THEME } from "@/lib/theme";
-import { useT } from "@/lib/i18n";
 
 interface Props {
   value: IssueStatus;
@@ -35,15 +34,12 @@ export function StatusPickerBody({ value, onChange }: Props) {
   const checkColor =
     colorScheme === "dark" ? THEME.dark.primary : THEME.light.primary;
   const catalog = useIssueStatuses();
-  const { t } = useT("issues");
   const options = statusOptions(catalog);
 
   return (
     <ScrollView showsVerticalScrollIndicator={false}>
       <View className="px-4 pt-3 pb-2">
-        <Text className="text-lg font-semibold text-foreground">
-          {t("filters.status")}
-        </Text>
+        <Text className="text-lg font-semibold text-foreground">Status</Text>
       </View>
       <View className="px-2">
         {options.map((option) => {
@@ -57,11 +53,11 @@ export function StatusPickerBody({ value, onChange }: Props) {
               <StatusIcon
                 status={option.key}
                 category={option.category}
-                icon={option.icon} color={option.color}
+                color={option.color}
                 size={18}
               />
               <Text className="flex-1 text-base text-foreground">
-                {catalog.labelOf(option.key)}
+                {option.label}
               </Text>
               {selected ? (
                 <Ionicons name="checkmark" size={20} color={checkColor} />

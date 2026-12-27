@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { createTestApi, loginAsDefault, openAccountMenu, waitForPageText } from "./helpers";
+import { createTestApi, loginAsDefault, openWorkspaceMenu, waitForPageText } from "./helpers";
 
 test.describe("Authentication", () => {
   test("login page renders correctly", async ({ page }) => {
@@ -16,7 +16,7 @@ test.describe("Authentication", () => {
     const workspaceSlug = await loginAsDefault(page);
 
     await expect(page).toHaveURL(new RegExp(`/${workspaceSlug}/issues$`));
-    await expect(page.getByRole("button", { name: "New Issue" }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "New Issue" })).toBeVisible();
   });
 
   test("unauthenticated user is redirected to /login", async ({ page }) => {
@@ -27,10 +27,7 @@ test.describe("Authentication", () => {
     }
 
     await page.goto(`/${workspace.slug}/issues`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/\/login\?/, { timeout: 10000, waitUntil: "domcontentloaded" });
-    const redirected = new URL(page.url());
-    expect(redirected.pathname).toBe("/login");
-    expect(redirected.searchParams.get("next")).toBe(`/${workspace.slug}/issues`);
+    await page.waitForURL("**/login", { timeout: 10000, waitUntil: "domcontentloaded" });
     await waitForPageText(page, "Sign in to Multica");
   });
 
@@ -38,14 +35,12 @@ test.describe("Authentication", () => {
     await loginAsDefault(page);
 
     // Open the workspace dropdown menu
-    await openAccountMenu(page);
+    await openWorkspaceMenu(page);
 
-    await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await page.getByRole("menuitem", { name: "Log out" }).click();
 
     await page.waitForURL("**/login", { timeout: 10000, waitUntil: "domcontentloaded" });
     await waitForPageText(page, "Sign in to Multica");
-    const afterLogout = new URL(page.url());
-    expect(afterLogout.pathname).toBe("/login");
-    expect(afterLogout.searchParams.get("next")).toBeNull();
+    await expect(page).toHaveURL(/\/login/);
   });
 });

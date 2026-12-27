@@ -7,38 +7,22 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 type terminalWakeupRecorder struct {
-	calls    []struct{ runtimeID, taskID string }
-	terminal []struct{ runtimeID, taskID string }
+	calls []struct{ runtimeID, taskID string }
 }
 
 func (r *terminalWakeupRecorder) NotifyTaskAvailable(runtimeID, taskID string) {
 	r.calls = append(r.calls, struct{ runtimeID, taskID string }{runtimeID, taskID})
 }
 
-func (r *terminalWakeupRecorder) NotifyTaskTerminal(runtimeID, taskID string) {
-	r.terminal = append(r.terminal, struct{ runtimeID, taskID string }{runtimeID, taskID})
-}
-
-// expectTerminalHint asserts exactly one daemon:task_terminal hint naming the
-// task, so the daemon running it stops without waiting for its status poll.
-func (r *terminalWakeupRecorder) expectTerminalHint(t *testing.T, runtimeID, taskID string) {
-	t.Helper()
-	if len(r.terminal) != 1 || r.terminal[0].runtimeID != runtimeID || r.terminal[0].taskID != taskID {
-		t.Fatalf("terminal hints = %#v, want one for runtime %s task %s", r.terminal, runtimeID, taskID)
-	}
-}
-
 func failTaskViaHandler(t *testing.T, taskID string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/fail",
+	req := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/fail",
 		map[string]any{"error": "agent failed", "failure_reason": "agent_error"},
-	)
+		testWorkspaceID, "legit-daemon")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("taskId", taskID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -71,7 +55,7 @@ func TestTerminalTransitionsNotifyRuntime(t *testing.T) {
 	`, testWorkspaceID, testUserID, agentID).Scan(&issueID); err != nil {
 		t.Fatalf("setup: create issue: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, issueID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID) })
 
 	var taskID string
 	if err := testPool.QueryRow(ctx, `
@@ -84,13 +68,8 @@ func TestTerminalTransitionsNotifyRuntime(t *testing.T) {
 
 	recorder := &terminalWakeupRecorder{}
 	previous := testHandler.TaskService.Wakeup
-	previousTerminal := testHandler.TaskService.TerminalWakeup
 	testHandler.TaskService.Wakeup = recorder
-	testHandler.TaskService.TerminalWakeup = recorder
-	t.Cleanup(func() {
-		testHandler.TaskService.Wakeup = previous
-		testHandler.TaskService.TerminalWakeup = previousTerminal
-	})
+	t.Cleanup(func() { testHandler.TaskService.Wakeup = previous })
 
 	if w := completeTaskViaHandler(t, taskID, "done"); w.Code != http.StatusOK {
 		t.Fatalf("CompleteTask: expected 200, got %d: %s", w.Code, w.Body.String())
@@ -104,11 +83,10 @@ func TestTerminalTransitionsNotifyRuntime(t *testing.T) {
 	if recorder.calls[0].taskID != "" {
 		t.Fatalf("terminal wakeup must omit completed task id, got %q", recorder.calls[0].taskID)
 	}
-	recorder.expectTerminalHint(t, runtimeID, taskID)
 
 	// Failure uses the daemon callback handler, matching production. It must
 	// send the same runtime-only hint after FailTask commits.
-	recorder.calls, recorder.terminal = nil, nil
+	recorder.calls = nil
 	var failedTaskID string
 	if err := testPool.QueryRow(ctx, `
 		INSERT INTO agent_task_queue (agent_id, runtime_id, issue_id, status, priority, created_at, started_at)
@@ -123,11 +101,10 @@ func TestTerminalTransitionsNotifyRuntime(t *testing.T) {
 	if got := len(recorder.calls); got != 1 || recorder.calls[0].runtimeID != runtimeID || recorder.calls[0].taskID != "" {
 		t.Fatalf("unexpected failure wakeups: %#v", recorder.calls)
 	}
-	recorder.expectTerminalHint(t, runtimeID, failedTaskID)
 
 	// Cancellation is finalized in TaskService because both issue and chat
 	// handlers share that path.
-	recorder.calls, recorder.terminal = nil, nil
+	recorder.calls = nil
 	var cancelledTaskID string
 	if err := testPool.QueryRow(ctx, `
 		INSERT INTO agent_task_queue (agent_id, runtime_id, issue_id, status, priority, created_at, started_at)
@@ -146,5 +123,4 @@ func TestTerminalTransitionsNotifyRuntime(t *testing.T) {
 	if got := len(recorder.calls); got != 1 || recorder.calls[0].runtimeID != runtimeID || recorder.calls[0].taskID != "" {
 		t.Fatalf("unexpected cancellation wakeups: %#v", recorder.calls)
 	}
-	recorder.expectTerminalHint(t, runtimeID, cancelledTaskID)
 }

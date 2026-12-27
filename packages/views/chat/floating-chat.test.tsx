@@ -1,105 +1,53 @@
+// @vitest-environment jsdom
+
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { NavigationProvider, type NavigationAdapter } from "../navigation";
 import { FloatingChat } from "./floating-chat";
 
-const h = vi.hoisted(() => ({
-  chat: {
-    floatingChatEnabled: true,
-    isOpen: false,
-    setOpen: vi.fn(),
-  },
-  isMobile: false as boolean | undefined,
-  isTouchWeb: false,
-  guest: false,
+const state = vi.hoisted(() => ({
+  floatingChatEnabled: true,
+  hydratedWorkspaceSlug: "acme",
+  pathname: "/acme/issues",
 }));
 
 vi.mock("@multica/core/chat", () => ({
-  useChatStore: Object.assign(
-    (selector: (state: typeof h.chat) => unknown) => selector(h.chat),
-    { getState: () => h.chat },
-  ),
+  useChatStore: (selector: (value: typeof state) => unknown) => selector(state),
 }));
 vi.mock("@multica/core/paths", () => ({
-  useCurrentWorkspace: () => ({ id: "ws-test" }),
-  useWorkspacePaths: () => ({ chat: () => "/acme/chat" }),
+  useWorkspaceSlug: () => "acme",
+  useWorkspacePaths: () => ({
+    chat: () => "/acme/chat",
+  }),
 }));
-vi.mock("@multica/core/permissions", () => ({
-  useIsGuest: () => h.guest,
-}));
-vi.mock("@multica/ui/hooks/use-mobile", () => ({
-  useMobileBreakpoint: () => h.isMobile,
-  useIsTouchWeb: () => h.isTouchWeb,
+vi.mock("../navigation", () => ({
+  useNavigation: () => ({ pathname: state.pathname }),
 }));
 vi.mock("./components/chat-window", () => ({
-  ChatWindow: () => <div data-testid="chat-window" />,
+  ChatWindow: () => <div data-testid="multica-chat-window" />,
 }));
 vi.mock("./components/chat-fab", () => ({
-  ChatFab: () => <div data-testid="chat-fab" />,
+  ChatFab: () => <button>Ask Multica</button>,
 }));
 
-function renderOverlay(pathname = "/acme/issues") {
-  const adapter: NavigationAdapter = {
-    push: vi.fn(),
-    replace: vi.fn(),
-    back: vi.fn(),
-    pathname,
-    searchParams: new URLSearchParams(),
-    hash: "",
-    getShareableUrl: (path) => path,
-  };
-  return render(
-    <NavigationProvider value={adapter}>
-      <FloatingChat />
-    </NavigationProvider>,
-  );
-}
-
-beforeEach(() => {
-  h.chat.floatingChatEnabled = true;
-  h.chat.isOpen = false;
-  h.chat.setOpen.mockClear();
-  h.isMobile = false;
-  h.isTouchWeb = false;
-  h.guest = false;
-});
-
 describe("FloatingChat", () => {
-  it("mounts ChatWindow and ChatFab on desktop wide viewports (including touch Desktop app)", () => {
-    renderOverlay();
-
-    expect(screen.getByTestId("chat-window")).toBeInTheDocument();
-    expect(screen.getByTestId("chat-fab")).toBeInTheDocument();
+  beforeEach(() => {
+    state.floatingChatEnabled = true;
+    state.pathname = "/acme/issues";
   });
 
-  it("keeps ChatWindow and ChatFab mounted on portrait phones and preserves persisted isOpen", () => {
-    h.isMobile = true;
-    h.isTouchWeb = true;
-    h.chat.isOpen = true;
-    renderOverlay();
-
-    expect(screen.getByTestId("chat-window")).toBeInTheDocument();
-    expect(screen.getByTestId("chat-fab")).toBeInTheDocument();
-    expect(h.chat.setOpen).not.toHaveBeenCalled();
+  it("keeps a single launcher and window outside the Chat tab", () => {
+    render(<FloatingChat />);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByTestId("multica-chat-window")).toBeInTheDocument();
   });
 
-  it("does not clear persisted isOpen during hydration before viewport width resolves", () => {
-    h.isMobile = undefined;
-    h.isTouchWeb = true;
-    h.chat.isOpen = true;
-    renderOverlay();
-
-    expect(h.chat.setOpen).not.toHaveBeenCalled();
-  });
-
-  it("suppresses the overlay and clears stale isOpen on wide touch web viewports (>= md, touch web)", () => {
-    h.isMobile = false;
-    h.isTouchWeb = true;
-    h.chat.isOpen = true;
-
-    const { container } = renderOverlay();
-
-    expect(container).toBeEmptyDOMElement();
-    expect(h.chat.setOpen).toHaveBeenCalledWith(false);
+  it("hides the overlay on the Chat tab or when disabled", () => {
+    state.pathname = "/acme/chat";
+    const view = render(<FloatingChat />);
+    expect(view.container).toBeEmptyDOMElement();
+    state.pathname = "/acme/issues";
+    state.floatingChatEnabled = false;
+    view.rerender(<FloatingChat />);
+    expect(view.container).toBeEmptyDOMElement();
   });
 });

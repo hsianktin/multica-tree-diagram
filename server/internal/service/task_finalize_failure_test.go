@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -44,7 +43,7 @@ func TestFinalizeTaskClaimFailureRollsBackTokenThenRequeue(t *testing.T) {
 		WorkspaceID: util.MustParseUUID(workspaceID),
 		UserID:      util.MustParseUUID(userID),
 		ExpiresAt:   pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
-	}, CommentDeliveryReceipt{IDs: []pgtype.UUID{bogus}}, true, nil, nil)
+	}, []pgtype.UUID{bogus}, true)
 	if ferr == nil {
 		t.Fatal("expected FinalizeTaskClaim to fail for an out-of-plan delivery receipt")
 	}
@@ -129,14 +128,14 @@ func dispatchedCommentTaskFixture(t *testing.T, ctx context.Context, pool *pgxpo
 	t.Cleanup(func() {
 		c := context.Background()
 		pool.Exec(c, `DELETE FROM task_token WHERE task_id = $1`, taskID)
-		pool.Exec(c, testutil.DeleteTaskByID, taskID)
+		pool.Exec(c, `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 		pool.Exec(c, `DELETE FROM comment WHERE id = $1`, commentID)
-		pool.Exec(c, testutil.DeleteIssueByID, issueID)
-		pool.Exec(c, testutil.DeleteAgentByID, agentID)
-		pool.Exec(c, testutil.DeleteRuntimeByID, runtimeID)
+		pool.Exec(c, `DELETE FROM issue WHERE id = $1`, issueID)
+		pool.Exec(c, `DELETE FROM agent WHERE id = $1`, agentID)
+		pool.Exec(c, `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 		pool.Exec(c, `DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, workspaceID, userID)
-		pool.Exec(c, testutil.DeleteWorkspaceByID, workspaceID)
-		pool.Exec(c, testutil.DeleteUserByID, userID)
+		pool.Exec(c, `DELETE FROM workspace WHERE id = $1`, workspaceID)
+		pool.Exec(c, `DELETE FROM "user" WHERE id = $1`, userID)
 	})
 	return taskID, userID, workspaceID
 }

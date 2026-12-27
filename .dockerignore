@@ -1,9 +1,18 @@
+# Only the web workspace is used by Dockerfile.web. Default-exclude future
+# app workspaces so they do not silently enter the build context.
+# Keep this exception above the exclusions so it cannot re-include local dependencies.
+/apps/*
+!/apps/web/
+
 # Dependencies
-node_modules
+**/node_modules
 .pnpm-store
 
 # Build outputs
-.next
+**/.next
+**/.source
+**/.turbo
+**/*.tsbuildinfo
 dist
 server/bin
 server/tmp
@@ -34,17 +43,6 @@ coverage
 # Docs
 /docs/
 *.md
-
-# Dockerfile.web and Dockerfile.collab need their workspaces and root
-# dependency patch inputs. Default-exclude other app files so they do not
-# enter the build context.
-/apps/*
-!/apps/web/
-!/apps/collab/
-!/apps/mobile
-/apps/mobile/*
-!/apps/mobile/patches
-!/apps/mobile/patches/**
 
 # Repository-only tooling
 /.github/

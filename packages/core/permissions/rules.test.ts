@@ -24,6 +24,7 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
     runtime_id: "rt_1",
     name: "agent",
     description: "",
+    instructions: "",
     avatar_url: null,
     runtime_mode: "local",
     runtime_config: {},
@@ -319,13 +320,11 @@ describe("canEditComment / canDeleteComment", () => {
       true,
     );
   });
-  it("denies workspace admin editing someone else's comment", () => {
+  it("allows workspace admin to edit someone else's comment", () => {
     const c = makeComment({ author_id: ALICE });
-    for (const role of ["admin", "owner"] as const) {
-      const d = canEditComment(c, { userId: BOB, role });
-      expect(d.allowed).toBe(false);
-      expect(d.reason).toBe("not_resource_owner");
-    }
+    expect(canEditComment(c, { userId: BOB, role: "admin" }).allowed).toBe(
+      true,
+    );
   });
   it("denies non-author non-admin", () => {
     const c = makeComment({ author_id: ALICE });

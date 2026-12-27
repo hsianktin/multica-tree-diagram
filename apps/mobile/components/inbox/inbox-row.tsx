@@ -5,7 +5,8 @@
  * — the swipe and the press behaviour live in the wrapper.
  *
  * Visual structure mirrors web's InboxListItem
- * (packages/views/inbox/components/inbox-list-item.tsx):
+ * (packages/views/inbox/components/inbox-list-item.tsx). Per
+ * apps/mobile/CLAUDE.md "Visual alignment is baseline":
  *   - Right column stacks vertically: status icon on top row, time on bottom.
  *   - Secondary line uses the type-aware `InboxDetailLabel`, not raw body.
  */
@@ -27,7 +28,7 @@ interface Props {
 
 export function InboxRow({ item, onPress }: Props) {
   const isUnread = !item.read;
-  const { categoryOf, colorOf, iconOf } = useIssueStatuses();
+  const { categoryOf, colorOf } = useIssueStatuses();
   const displayTitle = getInboxDisplayTitle(item);
   const actorType = item.actor_type ?? item.recipient_type;
   const actorId = item.actor_id ?? item.recipient_id;
@@ -65,7 +66,7 @@ export function InboxRow({ item, onPress }: Props) {
               <StatusIcon
                 status={item.issue_status}
                 category={categoryOf(item.issue_status)}
-                icon={iconOf(item.issue_status)} color={colorOf(item.issue_status)}
+                color={colorOf(item.issue_status)}
                 size={14}
               />
             ) : null}

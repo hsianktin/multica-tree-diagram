@@ -1,11 +1,11 @@
-import { parseFrontmatter, skillImportReconciliationName } from "./frontmatter";
+import { parseFrontmatter } from "./frontmatter";
 
 /** Mirrors server/internal/handler maxImportFileSize. */
 export const MAX_SKILL_FILE_BYTES = 1 << 20; // 1 MiB
 /** Mirrors server/internal/handler maxImportTotalSize (supporting files). */
 export const MAX_SKILL_BUNDLE_BYTES = 8 << 20; // 8 MiB
 /** Mirrors server/internal/handler maxImportFileCount. */
-export const MAX_SKILL_FILE_COUNT = 512;
+export const MAX_SKILL_FILE_COUNT = 256;
 /** Mirrors server/internal/handler maxImportArchiveUploadSize. */
 export const MAX_SKILL_ARCHIVE_BYTES = 16 << 20; // 16 MiB
 
@@ -20,15 +20,12 @@ export type PreparedSkillArchiveError =
   | "missing_skill_md"
   | "empty"
   | "too_large"
-  | "too_many_files"
-  | "unreadable";
+  | "too_many_files";
 
 export type PreparedSkillArchive =
   | {
       ok: true;
       file: File;
-      /** Null when the server import identity cannot be established safely. */
-      reconciliationName: string | null;
       preview: {
         displayName: string;
         skillName: string;
@@ -53,7 +50,6 @@ export function wrapExistingSkillArchive(file: File): PreparedSkillArchive {
   return {
     ok: true,
     file,
-    reconciliationName: null,
     preview: {
       displayName: base,
       skillName,
@@ -114,11 +110,6 @@ function buildPreparedArchive(
   return {
     ok: true,
     file,
-    reconciliationName: skillImportReconciliationName(
-      // Go keeps a leading BOM and therefore does not parse that frontmatter.
-      new TextDecoder("utf-8", { ignoreBOM: true }).decode(dataFor(selection.skillMdPath)),
-      wrapperName || stripArchiveExtension(filename).trim(),
-    ),
     preview: {
       displayName: wrapperName || skillName,
       skillName,
@@ -245,90 +236,6 @@ export async function prepareSkillArchiveFromPickerFiles(
     );
   }
   return buildPreparedArchive(picked, (path) => data.get(path) ?? EMPTY_BYTES);
-}
-
-export type DiscoveredSkillArchive = {
-  id: string;
-  preview: Extract<PreparedSkillArchive, { ok: true }>["preview"];
-  error?: PreparedSkillArchiveError;
-  prepare: () => Promise<PreparedSkillArchive>;
-};
-
-export type SkillArchiveDiscovery =
-  | { ok: true; items: DiscoveredSkillArchive[] }
-  | { ok: false; error: PreparedSkillArchiveError };
-
-/** Discover roots using metadata, reading only bounded entrypoints for preview. */
-export async function discoverSkillArchivesFromPickerFiles(
-  files: File[],
-): Promise<SkillArchiveDiscovery> {
-  const members = files.map((file) => ({
-    path: pickerRelativePath(file),
-    size: file.size,
-  }));
-  const prefixes = [
-    ...new Set(
-      members
-        .filter(
-          (member) =>
-            !isIgnoredArchiveEntry(member.path) && isSkillMdPath(member.path),
-        )
-        .map((member) => archiveEntryPrefix(member.path)),
-    ),
-  ].sort();
-  const roots: string[] = [];
-  for (const prefix of prefixes) {
-    if (!roots.some((root) => prefix.startsWith(root))) roots.push(prefix);
-  }
-  if (!roots.length)
-    return { ok: false, error: files.length ? "missing_skill_md" : "empty" };
-
-  const items: DiscoveredSkillArchive[] = [];
-  for (const prefix of roots) {
-    const group = files.filter((file) =>
-      pickerRelativePath(file).startsWith(prefix),
-    );
-    const selection = selectSkillArchiveMembers(
-      group.map((file) => ({
-        path: pickerRelativePath(file),
-        size: file.size,
-      })),
-    );
-    const fallback = wrapperNameFromPrefix(prefix) || "skill";
-    let error = selection.ok ? undefined : selection.error;
-    let skillName = fallback;
-    let description = "";
-    if (selection.ok) {
-      try {
-        const source = group.find(
-          (file) => pickerRelativePath(file) === selection.skillMdPath,
-        )!;
-        const { frontmatter } = parseFrontmatter(
-          new TextDecoder().decode(await source.arrayBuffer()),
-        );
-        skillName = frontmatter?.name?.trim() || fallback;
-        description = frontmatter?.description?.trim() ?? "";
-      } catch {
-        error = "unreadable";
-      }
-    }
-    items.push({
-      id: prefix || ".",
-      preview: {
-        displayName: fallback,
-        skillName,
-        description,
-        fileCount: selection.ok ? selection.selected.length : null,
-        source: "folder",
-      },
-      error,
-      prepare: () =>
-        error
-          ? Promise.resolve({ ok: false, error })
-          : prepareSkillArchiveFromPickerFiles(group),
-    });
-  }
-  return { ok: true, items };
 }
 
 // --- zip (STORE / uncompressed) -------------------------------------------

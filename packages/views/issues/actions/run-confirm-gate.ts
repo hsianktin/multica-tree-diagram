@@ -1,11 +1,6 @@
 import type { Issue, IssueStatusCategory, UpdateIssueRequest } from "@multica/core/types";
 import { issueStatusCategory } from "@multica/core/issues";
-import {
-  isBuiltInIssueStatus,
-  isIssueStatusEntryParked,
-  normalizeIssueStatusCategory,
-  type IssueStatusCatalog,
-} from "@multica/core/issue-statuses";
+import { isIssueStatusCategory, type IssueStatusCatalog } from "@multica/core/issue-statuses";
 
 /** The issue fields the gate reads. */
 export type GateIssue = Pick<
@@ -23,13 +18,6 @@ export type RunConfirmIntent =
     }
   | {
       issueIds: [string];
-      mode: "assign-parked";
-      status: string;
-      assigneeType: "agent" | "squad";
-      assigneeId: string;
-    }
-  | {
-      issueIds: [string];
       mode: "promote";
       status: string;
       assigneeType: "agent" | "squad";
@@ -40,13 +28,13 @@ export type RunConfirmIntent =
  * The category a status KEY belongs to — or `null` when nothing can answer.
  *
  * Three states, not two. `catalog.categoryOf` collapses "unknown custom key"
- * into `unstarted`, which is indistinguishable from a real lifecycle category and is exactly
+ * into `todo`, which is indistinguishable from a real `todo` and is exactly
  * the guess this gate must not make: it decides whether a write may start an
  * agent, so an unresolvable key has to stay unresolved and let the caller fail
  * safe. (MUL-6463)
  *
- * Resolves lifecycle classification, not special built-in behavior: a category the
- * payload already carries wins, a BUILT-IN key maps to its lifecycle category, and only a
+ * Resolution order mirrors the server (`issuestatus.Effective`): a category the
+ * payload already carries wins, a BUILT-IN key is its own category, and only a
  * custom key needs the workspace catalog.
  */
 export function resolveStatusCategory(
@@ -57,11 +45,11 @@ export function resolveStatusCategory(
   const carried = issueStatusCategory({ status: statusKey, status_category: carriedCategory });
   if (carried) return carried;
   const category = catalog.entryOf(statusKey)?.category;
-  return category ? normalizeIssueStatusCategory(category) : null;
+  return category && isIssueStatusCategory(category) ? category : null;
 }
 
 /** Categories a promotion can land in without starting a run. */
-const NEVER_STARTS: IssueStatusCategory[] = ["done", "closed"];
+const NEVER_STARTS = ["backlog", "done", "cancelled"];
 
 /**
  * Which confirmation, if any, an issue write needs before it is applied.
@@ -70,14 +58,14 @@ const NEVER_STARTS: IssueStatusCategory[] = ["done", "closed"];
  * directly. Pure so every entry point — issue detail, context menu, table row —
  * routes on one answer instead of re-deriving it (MUL-6463).
  *
- * - **assign**: giving an active issue an agent/squad owner.
- * - **assign-parked**: giving a parked issue an agent/squad owner. Instead of
- *   silently leaving the agent paused in the parked status, the dialog offers a
- *   one-click "Move to Todo & start" primary action alongside "Assign in
- *   <status>".
- * - **promote**: moving an already-owned issue out of a parked status. That
- *   status change alone starts the run (`RunSourceStatus`), so it earns the
- *   same dialog when the target is not parked or terminal.
+ * - **assign**: giving the issue an agent/squad owner. Skipped only when the
+ *   issue is KNOWN to be parked, because assigning into the backlog category
+ *   never starts a run (`server/internal/service/issue_trigger.go`) and the
+ *   dialog would promise something that cannot happen.
+ * - **promote**: moving an already-owned issue out of the backlog category.
+ *   That status change alone starts the run (`RunSourceStatus`), so it earns
+ *   the same dialog — for built-in `todo` and every custom Todo-category
+ *   status alike.
  *
  * Unresolvable categories fail toward confirming: a dialog the user dismisses
  * costs a click, a silent start costs an unwanted agent run.
@@ -88,36 +76,13 @@ export function runConfirmIntent(
   catalog: Pick<IssueStatusCatalog, "entryOf">,
 ): RunConfirmIntent | null {
   const issueCategory = resolveStatusCategory(issue.status, issue.status_category, catalog);
-  const originEntry = catalog.entryOf(issue.status);
-  const parked = isIssueStatusEntryParked(issue.status, originEntry);
+  const parked = issueCategory === "backlog";
 
   if (
     (updates.assignee_type === "agent" || updates.assignee_type === "squad") &&
-    updates.assignee_id
+    updates.assignee_id &&
+    !parked
   ) {
-    const effectiveStatus = updates.status ?? issue.status;
-    const effectiveCategory = resolveStatusCategory(
-      effectiveStatus,
-      updates.status ? undefined : issue.status_category,
-      catalog,
-    );
-    // Terminal statuses (done/closed) never auto-start agent or squad runs.
-    if (effectiveCategory && NEVER_STARTS.includes(effectiveCategory)) {
-      return null;
-    }
-    const effectiveParked = isIssueStatusEntryParked(
-      effectiveStatus,
-      catalog.entryOf(effectiveStatus),
-    );
-    if (effectiveParked) {
-      return {
-        issueIds: [issue.id],
-        mode: "assign-parked",
-        status: effectiveStatus,
-        assigneeType: updates.assignee_type,
-        assigneeId: updates.assignee_id,
-      };
-    }
     return {
       issueIds: [issue.id],
       mode: "assign",
@@ -127,32 +92,17 @@ export function runConfirmIntent(
   }
 
   const owner = issue.assignee_type;
-  // When the catalog has not loaded this custom status (or backlog) yet, its
-  // parks_agent flag is unknown even if status_category was carried on the
-  // issue payload. Fail toward confirming a move to an active status so we
-  // never silently start an agent run.
-  const originParkedUnknown =
-    !originEntry &&
-    (!issueCategory || !NEVER_STARTS.includes(issueCategory)) &&
-    (issue.status === "backlog" || !isBuiltInIssueStatus(issue.status));
   if (
     updates.status &&
     updates.status !== issue.status &&
     // Unknown counts as possibly-parked: the write may promote, so confirm.
-    (parked || originParkedUnknown || issueCategory === null) &&
+    (parked || issueCategory === null) &&
     (owner === "agent" || owner === "squad") &&
     issue.assignee_id
   ) {
     const target = resolveStatusCategory(updates.status, undefined, catalog);
-    const targetEntry = catalog.entryOf(updates.status);
-    // Only treat the target as parked when the catalog actually loaded it and
-    // confirmed parks_agent=true. Under an unloaded catalog, even built-in
-    // `backlog` may auto-start (new workspaces default parks_agent=false), so
-    // fail toward confirming instead of silently starting a run.
-    const targetKnownParked =
-      targetEntry !== undefined && isIssueStatusEntryParked(updates.status, targetEntry);
     // An unresolvable TARGET is possibly-active for the same reason.
-    if (!targetKnownParked && (target === null || !NEVER_STARTS.includes(target))) {
+    if (target === null || !NEVER_STARTS.includes(target)) {
       return {
         issueIds: [issue.id],
         mode: "promote",

@@ -1,75 +1,58 @@
 "use client";
 
+import { SelectionHighlight } from "@multica/ui/components/common/selection-highlight";
 import { useEffect, useMemo, useState } from "react";
+import { useSlidingHighlight } from "@multica/ui/hooks/use-sliding-highlight";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlarmClock,
   Archive,
   ArchiveRestore,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Link2,
-  Monitor,
-  Pencil,
+  Loader2,
+  Pin,
+  PinOff,
   Square,
   Trash2,
-} from "@multica/ui/icons";
-import { PinToggleIcon } from "@multica/ui/components/common/toggle-icons";
+} from "lucide-react";
 import { cn } from "@multica/ui/lib/utils";
-import { Spinner } from "@multica/ui/components/ui/spinner";
-import { copyText } from "@multica/ui/lib/clipboard";
-import { toast } from "sonner";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import { useWorkspacePresenceMap } from "@multica/core/agents";
 import { api } from "@multica/core/api";
-import {
-  pendingChatTasksOptions,
-  chatKeys,
-  myChatWakeupsOptions,
-  sortChatSessions,
-} from "@multica/core/chat/queries";
+import { pendingChatTasksOptions, chatKeys, sortChatSessions } from "@multica/core/chat/queries";
 import {
   useDeleteChatSession,
   useSetChatSessionArchived,
   useSetChatSessionPinned,
-  useUpdateChatSession,
 } from "@multica/core/chat/mutations";
 import { useChatStore } from "@multica/core/chat";
 import type { Agent, ChatSession, PendingChatTasksResponse } from "@multica/core/types";
 import { ActorAvatar } from "../../common/actor-avatar";
-import { DeferredTooltip } from "../../common/deferred-tooltip";
 import {
   RowActionsMenu,
-  RowActionsPointMenu,
   handleRowActivationKey,
   type RowActionItem,
 } from "../../common/row-actions-menu";
-import { CLOSED_ROW_MENU, shouldOpenRowMenu, type RowMenuState } from "../../common/point-menu";
 import { resolveClickIntent, useOptionalNavigation } from "../../navigation";
 import { createLogger } from "@multica/core/logger";
 import { removeChatMessageFromCaches } from "@multica/core/realtime";
-import { useLocale, useT } from "../../i18n";
-import { useAppShell } from "../../layout/app-shell-context";
-import { V1_UNREAD_BADGE_CLASS } from "../../layout/rail-styles";
-import { resolveChatFailureMeta } from "../lib/chat-failure";
-import { SessionHistoryList } from "./session-history-list";
-import { SessionRenameInput } from "./session-rename-input";
+import { useT } from "../../i18n";
 
 const apiLogger = createLogger("chat.api");
 
 // IM-style timestamp: today → clock, this year → M/D, else full date.
-function formatChatTime(dateStr: string, locale: string): string {
+function formatChatTime(dateStr: string): string {
   const d = new Date(dateStr);
   const now = new Date();
   if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   }
   if (d.getFullYear() === now.getFullYear()) {
-    return d.toLocaleDateString(locale, { month: "numeric", day: "numeric" });
+    return d.toLocaleDateString([], { month: "numeric", day: "numeric" });
   }
-  return d.toLocaleDateString(locale);
+  return d.toLocaleDateString();
 }
 
 // Collapse a (possibly markdown / multi-line) message into a one-line preview.
@@ -83,11 +66,11 @@ function toPreview(content: string): string {
 
 /**
  * IM-style conversation list: each row is agent avatar + session title + agent
- * name + last-message preview + time, with an unread *count* badge. An
+ * name + last-message preview + time, with a red unread *count* badge. An
  * in-flight agent shows a "typing…" indicator; a failed last reply shows a
  * destructive hint. Rows are rendered in the server's order (most-recent
- * activity first). A row can be renamed from its ⋯/right-click menu or by
- * double-clicking its title.
+ * activity first). Renaming lives in the conversation header's ⋯ menu, not
+ * here.
  *
  * Two views, toggled locally: the default "history" view lists active chats and
  * hovering a row reveals pin + archive (or stop, while running) — archiving is
@@ -100,30 +83,22 @@ function toPreview(content: string): string {
 export function ChatThreadList({
   sessions,
   agents,
-  agentsLoading,
   activeSessionId,
   onSelectSession,
   onArchive,
-  onPrefetchSession,
 }: {
   sessions: ChatSession[];
   agents: Agent[];
-  agentsLoading?: boolean;
   activeSessionId: string | null;
   onSelectSession: (session: ChatSession) => void;
   // Archiving is owned by the parent so the selection advance stays layout-
   // aware (desktop advances to the next chat; mobile drops back to the list)
   // and routes through the shared controller — see ChatPage.handleArchive.
   onArchive: (session: ChatSession) => void;
-  /** Warm a session's messages and context on pointer hover or keyboard focus. */
-  onPrefetchSession?: (sessionId: string) => void;
 }) {
   const { t } = useT("chat");
-  const { t: tCommon } = useT("common");
-  const { t: tLayout } = useT("layout");
-  const v1Enabled = useAppShell()?.v1Enabled ?? false;
-  const locale = useLocale();
   const wsId = useWorkspaceId();
+  const highlightRef = useSlidingHighlight();
   // Null-safe slug (not useWorkspacePaths, which throws): the list renders in
   // tests outside a workspace route; without a slug the web modifier-click
   // affordance simply stays off.
@@ -134,7 +109,6 @@ export function ChatThreadList({
   // modifier-click affordance stays off (desktop keeps selection anyway).
   const navigation = useOptionalNavigation();
   const openInNewTab = navigation?.openInNewTab;
-  const openInDesktop = navigation?.openInDesktop;
   const getShareableUrl = navigation?.getShareableUrl;
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
@@ -162,14 +136,6 @@ export function ChatThreadList({
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   const [confirmingStopId, setConfirmingStopId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const updateSession = useUpdateChatSession();
-  // One right-click menu for every row; it keeps the session it opened on
-  // through its close animation.
-  const [contextMenu, setContextMenu] = useState<RowMenuState & { sessionId: string | null }>({
-    ...CLOSED_ROW_MENU,
-    sessionId: null,
-  });
   const deleteSession = useDeleteChatSession();
   const setPinned = useSetChatSessionPinned();
   const setArchived = useSetChatSessionArchived();
@@ -177,11 +143,6 @@ export function ChatThreadList({
   const queryClient = useQueryClient();
 
   const { data: pending } = useQuery(pendingChatTasksOptions(wsId));
-  const { data: myWakeups } = useQuery(myChatWakeupsOptions(wsId));
-  const waitingSessionIds = useMemo(
-    () => new Set((myWakeups ?? []).filter((w) => w.status === "active").map((w) => w.chat_session_id)),
-    [myWakeups],
-  );
   const pendingTaskBySessionId = useMemo(
     () => new Map((pending?.tasks ?? []).map((task) => [task.chat_session_id, task])),
     [pending],
@@ -244,100 +205,6 @@ export function ChatThreadList({
     });
   };
 
-  // One list drives every action surface — the compact menu without hover,
-  // the hover strip with it, and the right-click menu — so they cannot drift.
-  // The archived view is the only place hard-delete lives; the history view
-  // offers the reversible archive instead.
-  const rowActionsFor = (session: ChatSession): RowActionItem[] =>
-    view === "archived"
-      ? [
-          {
-            key: "unarchive",
-            icon: <ArchiveRestore className="size-3.5" />,
-            label: t(($) => $.list.unarchive),
-            onSelect: () =>
-              setArchived.mutate({ sessionId: session.id, archived: false }),
-          },
-          {
-            key: "delete",
-            icon: <Trash2 className="size-3.5" />,
-            label: t(($) => $.session_history.row_delete_aria),
-            danger: true,
-            onSelect: () => setConfirmingDeleteId(session.id),
-          },
-        ]
-      : [
-          {
-            key: "pin",
-            icon: <PinToggleIcon pinned={Boolean(session.pinned)} className="size-3.5" />,
-            label: session.pinned
-              ? t(($) => $.list.unpin)
-              : t(($) => $.list.pin),
-            onSelect: () =>
-              setPinned.mutate({ sessionId: session.id, pinned: !session.pinned }),
-          },
-          pendingTaskBySessionId.has(session.id)
-            ? {
-                key: "stop",
-                icon: <Square className="size-3 fill-current" />,
-                label: t(($) => $.session_history.row_stop_aria),
-                danger: true,
-                onSelect: () => setConfirmingStopId(session.id),
-              }
-            : {
-                key: "archive",
-                icon: <Archive className="size-3.5" />,
-                label: t(($) => $.list.archive),
-                onSelect: () => onArchive(session),
-              },
-        ];
-
-  // Menu-only entries: the touch and right-click menus have room for them,
-  // the hover strip keeps its two quick actions.
-  const menuActionsFor = (session: ChatSession): RowActionItem[] => {
-    if (view === "archived") return [];
-    const href = sessionHref(session.id);
-    return [
-      {
-        key: "rename",
-        icon: <Pencil className="size-3.5" />,
-        label: t(($) => $.header.rename),
-        onSelect: () => setRenamingId(session.id),
-      },
-      ...(href && getShareableUrl
-        ? [
-            {
-              key: "copy-link",
-              icon: <Link2 className="size-3.5" />,
-              label: tLayout(($) => $.rail.copy_link),
-              onSelect: () => {
-                void copyText(getShareableUrl(href)).then((ok) => {
-                  if (ok) toast.success(tLayout(($) => $.rail.link_copied));
-                });
-              },
-            },
-          ]
-        : []),
-      ...(href && openInDesktop
-        ? [
-            {
-              key: "open-in-desktop",
-              icon: <Monitor className="size-3.5" />,
-              label: tCommon(($) => $.navigation.open_in_desktop),
-              onSelect: () => openInDesktop(href),
-            },
-          ]
-        : []),
-    ];
-  };
-
-  const commitRename = (session: ChatSession, value: string) => {
-    setRenamingId(null);
-    const title = value.trim();
-    if (!title || title === (session.title ?? "")) return;
-    updateSession.mutate({ sessionId: session.id, title });
-  };
-
   const renderRow = (session: ChatSession) => {
     const isCurrent = session.id === activeSessionId;
     const agent = agentById.get(session.agent_id) ?? null;
@@ -354,12 +221,9 @@ export function ChatThreadList({
     const isConfirmingDelete = confirmingDeleteId === session.id;
     const isConfirmingStop = confirmingStopId === session.id && !!pendingTask;
     const isConfirmingAction = isConfirmingDelete || isConfirmingStop;
-    const isRenaming = renamingId === session.id;
     const titleText = session.title?.trim() || t(($) => $.window.untitled);
     const last = session.last_message ?? null;
-    const timeText = last
-      ? formatChatTime(last.created_at, locale)
-      : formatChatTime(session.updated_at, locale);
+    const timeText = last ? formatChatTime(last.created_at) : formatChatTime(session.updated_at);
 
     // The second line: typing/waiting → failed → preview.
     let previewNode: React.ReactNode;
@@ -374,44 +238,13 @@ export function ChatThreadList({
       );
     } else if (isRunning) {
       previewNode = (
-        <span className="flex min-w-0 items-center gap-1.5 text-success">
-          <Spinner aria-hidden className="size-3" />
+        <span className="flex min-w-0 items-center gap-1.5 text-emerald-500">
+          <Loader2 className="size-3 shrink-0 animate-spin" />
           <span className="truncate">{t(($) => $.list.typing)}</span>
         </span>
       );
     } else if (last?.failure_reason) {
-      const failureMeta = resolveChatFailureMeta(last.failure_reason);
-      if (failureMeta.category === "stopped") {
-        previewNode = (
-          <span className="block truncate italic text-muted-foreground">
-            {t(($) => $.list.stopped)}
-          </span>
-        );
-      } else {
-        const isGeneric =
-          failureMeta.copyKey === "fallback" || failureMeta.copyKey === "agent_error";
-        const previewText = isGeneric
-          ? t(($) => $.list.failed)
-          : t(($) => $.list.failed_reason, {
-              reason: t(($) => $.message_list.failure_title[failureMeta.copyKey]),
-            });
-        previewNode = (
-          <span
-            className={cn(
-              "block truncate",
-              failureMeta.category === "action" ? "text-warning" : "text-destructive",
-            )}
-          >
-            {previewText}
-          </span>
-        );
-      }
-    } else if (last?.message_kind === "wakeup" || last?.message_kind === "project_checkin") {
-      previewNode = (
-        <span className="block truncate italic text-muted-foreground">
-          {t(($) => $.list.wakeup_preview)}
-        </span>
-      );
+      previewNode = <span className="block truncate text-destructive">{t(($) => $.list.failed)}</span>;
     } else if (last?.message_kind === "no_response") {
       // A no_response turn stores a non-empty English fallback as its content,
       // so the preview is never blank even on older clients; new clients show a
@@ -432,23 +265,65 @@ export function ChatThreadList({
       previewNode = <span className="block truncate text-muted-foreground">{t(($) => $.list.no_messages)}</span>;
     }
 
-    const rowActions = rowActionsFor(session);
-    const menuActions = menuActionsFor(session);
+    // One list drives both action surfaces — the compact menu without hover
+    // and the hover strip with it — so they cannot drift. The archived view
+    // is the only place hard-delete lives; the history view offers the
+    // reversible archive instead.
+    const rowActions: RowActionItem[] =
+      view === "archived"
+        ? [
+            {
+              key: "unarchive",
+              icon: <ArchiveRestore className="size-3.5" />,
+              label: t(($) => $.list.unarchive),
+              onSelect: () =>
+                setArchived.mutate({ sessionId: session.id, archived: false }),
+            },
+            {
+              key: "delete",
+              icon: <Trash2 className="size-3.5" />,
+              label: t(($) => $.session_history.row_delete_aria),
+              danger: true,
+              onSelect: () => setConfirmingDeleteId(session.id),
+            },
+          ]
+        : [
+            {
+              key: "pin",
+              icon: session.pinned ? (
+                <PinOff className="size-3.5" />
+              ) : (
+                <Pin className="size-3.5 -rotate-45" />
+              ),
+              label: session.pinned
+                ? t(($) => $.list.unpin)
+                : t(($) => $.list.pin),
+              onSelect: () =>
+                setPinned.mutate({ sessionId: session.id, pinned: !session.pinned }),
+            },
+            isRunning
+              ? {
+                  key: "stop",
+                  icon: <Square className="size-3 fill-current" />,
+                  label: t(($) => $.session_history.row_stop_aria),
+                  danger: true,
+                  onSelect: () => setConfirmingStopId(session.id),
+                }
+              : {
+                  key: "archive",
+                  icon: <Archive className="size-3.5" />,
+                  label: t(($) => $.list.archive),
+                  onSelect: () => onArchive(session),
+                },
+          ];
 
     return (
       <div
         key={session.id}
-        data-chat-thread-row={session.id}
         aria-current={isCurrent ? "true" : undefined}
         tabIndex={0}
-        onPointerEnter={() => {
-          if (!isConfirmingAction) onPrefetchSession?.(session.id);
-        }}
-        onFocus={() => {
-          if (!isConfirmingAction) onPrefetchSession?.(session.id);
-        }}
         onClick={(e) => {
-          if (isConfirmingAction || isRenaming || e.defaultPrevented) return;
+          if (isConfirmingAction || e.defaultPrevented) return;
           // Plain click keeps the master-detail selection. On web, a modifier
           // click opens the session as its own browser tab. Desktop tabs
           // dedupe chat by pathname (a session is view state, not a subject —
@@ -464,7 +339,7 @@ export function ChatThreadList({
             window.open(
               getShareableUrl(href),
               "_blank",
-              "noopener",
+              "noopener,noreferrer",
             );
             return;
           }
@@ -476,25 +351,23 @@ export function ChatThreadList({
           const href = sessionHref(session.id);
           if (!href || !getShareableUrl) return;
           e.preventDefault();
-          window.open(getShareableUrl(href), "_blank", "noopener");
+          window.open(getShareableUrl(href), "_blank", "noopener,noreferrer");
         }}
         onKeyDown={(e) => {
-          if (isConfirmingAction || isRenaming) return;
+          if (isConfirmingAction) return;
           handleRowActivationKey(e, () => onSelectSession(session));
-        }}
-        onContextMenu={(e) => {
-          if (isConfirmingAction || isRenaming || !shouldOpenRowMenu(e)) return;
-          e.preventDefault();
-          setContextMenu({ open: true, point: { x: e.clientX, y: e.clientY }, sessionId: session.id });
         }}
         className={cn(
           // Fixed height so nothing (hover actions, confirm prompts) can change
           // the row size and make the list jump. Content is vertically centered.
           "group/row relative flex h-14 min-w-0 cursor-default items-center gap-3 rounded-md px-2 outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
-          isCurrent ? "bg-accent" : "hover:bg-accent/50",
+          !isCurrent && "hover:bg-accent/50",
           isConfirmingAction && "bg-destructive/5 hover:bg-destructive/5",
         )}
       >
+        {isCurrent && !isConfirmingAction && (
+          <SelectionHighlight ref={highlightRef} />
+        )}
         {/* Thin ring keeps photo + fallback avatars reading as the same circle
             (the fallback's faint bg otherwise looks smaller). */}
         {agent ? (
@@ -507,51 +380,19 @@ export function ChatThreadList({
           {/* Line 1: name + time (time stays put; hover actions overlay below) */}
           <div className="flex items-center gap-1.5">
             {session.pinned && (
-              <PinToggleIcon
-                pinned
+              <Pin
                 aria-label={t(($) => $.list.pinned)}
-                className="size-3 shrink-0 text-muted-foreground"
+                className="size-3 shrink-0 -rotate-45 fill-current text-muted-foreground"
               />
             )}
-            {waitingSessionIds.has(session.id) && (
-              <AlarmClock
-                aria-label={t(($) => $.list.wakeup_active)}
-                className="size-3 shrink-0 text-brand"
-              />
-            )}
-            {isRenaming ? (
-              <div className="min-w-0 flex-1">
-                <SessionRenameInput
-                  initialValue={session.title ?? ""}
-                  onSubmit={(value) => commitRename(session, value)}
-                  onCancel={() => setRenamingId(null)}
-                />
-              </div>
-            ) : (
-              <span
-                // Archived chats keep the menu's "rename" entry hidden (see
-                // menuActionsFor), so the double-click shortcut stays off too.
-                // The two clicks that precede dblclick still select the row;
-                // stopPropagation here only keeps the dblclick itself local.
-                onDoubleClick={
-                  view === "archived" || isConfirmingAction
-                    ? undefined
-                    : (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setRenamingId(session.id);
-                      }
-                }
-                className={cn("min-w-0 flex-1 truncate text-body", unread > 0 ? "font-semibold text-foreground" : "font-medium")}
-              >
-                {titleText}
-              </span>
-            )}
+            <span className={cn("min-w-0 flex-1 truncate text-body", unread > 0 ? "font-semibold text-foreground" : "font-medium")}>
+              {titleText}
+            </span>
             <span className="ml-auto shrink-0 text-micro text-muted-foreground">{timeText}</span>
           </div>
 
           {/* Line 2: preview + unread badge, or an inline confirm prompt */}
-          <div className="mt-0.5 flex min-h-4 items-center gap-2">
+          <div className="mt-0.5 flex items-center gap-2">
             {isConfirmingDelete ? (
                 <ConfirmRow
                   label={t(($) => $.session_history.delete_dialog.title)}
@@ -591,18 +432,14 @@ export function ChatThreadList({
                         </span>
                       </>
                     )}
-                    <div className="min-w-0 flex-1 overflow-hidden">{agentsLoading && !agent ? null : previewNode}</div>
+                    <div className="min-w-0 flex-1 overflow-hidden">{previewNode}</div>
                   </div>
                   {unread > 0 && (
                     <span
                       aria-label={t(($) => $.session_history.row_subtitle.new_reply)}
-                      className={
-                        v1Enabled
-                          ? V1_UNREAD_BADGE_CLASS
-                          : // Softer, warmer red than the vivid `destructive` token —
-                            // an IM unread badge, not an error.
-                            "inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[oklch(0.62_0.14_18)] px-1 text-micro font-semibold text-white"
-                      }
+                      // Softer, warmer red than the vivid `destructive` token —
+                      // an IM unread badge, not an error.
+                      className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[oklch(0.62_0.14_18)] px-1 text-micro font-semibold text-white"
                     >
                       {unread > 99 ? "99+" : unread}
                     </span>
@@ -616,17 +453,17 @@ export function ChatThreadList({
             below, which a pointer without hover can never reach. It takes real
             layout space (rather than overlaying the preview) and gives way to
             the hover strip on a hover-capable pointer. */}
-        {!isConfirmingAction && !isRenaming && (
+        {!isConfirmingAction && (
           <RowActionsMenu
             label={t(($) => $.list.row_actions_aria)}
-            groups={[rowActions, menuActions]}
+            groups={[rowActions]}
           />
         )}
 
         {/* Hover actions — absolutely positioned so showing/hiding them never
             changes the row height (which was making the list jump). Keyboard
             focus reveals them too, so they are reachable without a mouse. */}
-        {!isConfirmingAction && !isRenaming && (
+        {!isConfirmingAction && (
           <div className="absolute inset-y-0 right-1 hidden items-center gap-0.5 rounded-md bg-gradient-to-l from-accent from-40% to-transparent pl-10 pr-1 [@media(hover:hover)]:group-hover/row:flex [@media(hover:hover)]:group-focus-within/row:flex">
             {rowActions.map((action) => (
               <RowAction
@@ -643,32 +480,15 @@ export function ChatThreadList({
     );
   };
 
-  const contextMenuSession = contextMenu.sessionId
-    ? sessions.find((s) => s.id === contextMenu.sessionId)
-    : undefined;
-  const rowContextMenu = (
-    <RowActionsPointMenu
-      menu={contextMenuSession ? contextMenu : CLOSED_ROW_MENU}
-      onOpenChange={(open) => {
-        if (!open) setContextMenu((current) => ({ ...current, open: false }));
-      }}
-      groups={
-        contextMenuSession
-          ? [rowActionsFor(contextMenuSession), menuActionsFor(contextMenuSession)]
-          : []
-      }
-    />
-  );
-
   // Archived view: a back header, then the archived rows. Delete lives only
   // here (via each row's hover actions).
   if (view === "archived") {
     return (
-      <div className="flex h-full min-h-0 flex-col">
+      <>
         <button
           type="button"
           onClick={() => setView("history")}
-          className="flex w-full shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-left text-caption font-medium text-muted-foreground outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex w-full items-center gap-1.5 rounded-md px-2 py-2 text-left text-caption font-medium text-muted-foreground outline-none transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <ChevronLeft className="size-4 shrink-0" />
           <span className="truncate">{t(($) => $.list.archived_title)}</span>
@@ -676,16 +496,8 @@ export function ChatThreadList({
             {archivedSessions.length}
           </span>
         </button>
-        <div className="min-h-0 flex-1">
-          <SessionHistoryList
-            key="archived"
-            sessions={archivedSessions}
-            renderRow={renderRow}
-            animateExit
-          />
-        </div>
-        {rowContextMenu}
-      </div>
+        {archivedSessions.map(renderRow)}
+      </>
     );
   }
 
@@ -708,7 +520,7 @@ export function ChatThreadList({
   if (historySessions.length === 0) {
     return (
       <>
-        <div className="px-3 py-1.5 text-caption text-muted-foreground">
+        <div className="px-2 py-1.5 text-caption text-muted-foreground">
           {t(($) => $.window.no_previous)}
         </div>
         {archivedEntry}
@@ -718,14 +530,8 @@ export function ChatThreadList({
 
   return (
     <>
-      <SessionHistoryList
-        key="history"
-        sessions={historySessions}
-        renderRow={renderRow}
-        footer={archivedEntry}
-        animateExit
-      />
-      {rowContextMenu}
+      {historySessions.map(renderRow)}
+      {archivedEntry}
     </>
   );
 }
@@ -742,32 +548,28 @@ function RowAction({
   danger?: boolean;
 }) {
   return (
-    <DeferredTooltip
-      content={label}
-      trigger={
-        <button
-          type="button"
-          aria-label={label}
-          onPointerDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            e.preventDefault();
-            onClick();
-          }}
-          className={cn(
-            "inline-flex size-7 items-center justify-center rounded-xs text-muted-foreground transition-colors focus-visible:outline-none",
-            danger
-              ? "hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10 focus-visible:text-destructive"
-              : "hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground",
-          )}
-        >
-          {icon}
-        </button>
-      }
-    />
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        onClick();
+      }}
+      className={cn(
+        "inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors focus-visible:outline-none",
+        danger
+          ? "hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10 focus-visible:text-destructive"
+          : "hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground",
+      )}
+    >
+      {icon}
+    </button>
   );
 }
 
@@ -802,7 +604,7 @@ function ConfirmRow({
             onCancel();
           }}
           disabled={pending}
-          className="inline-flex h-6 items-center rounded-xs px-2 text-micro font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          className="inline-flex h-6 items-center rounded px-2 text-micro font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
         >
           {cancelText}
         </button>
@@ -818,7 +620,7 @@ function ConfirmRow({
             onConfirm();
           }}
           disabled={pending}
-          className="inline-flex h-6 items-center rounded-xs px-2 text-micro font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
+          className="inline-flex h-6 items-center rounded px-2 text-micro font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
         >
           {confirmText}
         </button>

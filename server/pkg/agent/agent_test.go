@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +12,28 @@ import (
 	"time"
 )
 
+func TestNewReturnsClaudeBackend(t *testing.T) {
+	t.Parallel()
+	b, err := New("claude", Config{ExecutablePath: "/nonexistent/claude"})
+	if err != nil {
+		t.Fatalf("New(claude) error: %v", err)
+	}
+	if _, ok := b.(*claudeBackend); !ok {
+		t.Fatalf("expected *claudeBackend, got %T", b)
+	}
+}
+
+func TestNewReturnsCodexBackend(t *testing.T) {
+	t.Parallel()
+	b, err := New("codex", Config{ExecutablePath: "/nonexistent/codex"})
+	if err != nil {
+		t.Fatalf("New(codex) error: %v", err)
+	}
+	if _, ok := b.(*codexBackend); !ok {
+		t.Fatalf("expected *codexBackend, got %T", b)
+	}
+}
+
 func TestNewReturnsCodebuddyBackend(t *testing.T) {
 	t.Parallel()
 	b, err := New("codebuddy", Config{ExecutablePath: "/nonexistent/codebuddy"})
@@ -21,6 +42,17 @@ func TestNewReturnsCodebuddyBackend(t *testing.T) {
 	}
 	if _, ok := b.(*codebuddyBackend); !ok {
 		t.Fatalf("expected *codebuddyBackend, got %T", b)
+	}
+}
+
+func TestNewReturnsCopilotBackend(t *testing.T) {
+	t.Parallel()
+	b, err := New("copilot", Config{ExecutablePath: "/nonexistent/copilot"})
+	if err != nil {
+		t.Fatalf("New(copilot) error: %v", err)
+	}
+	if _, ok := b.(*copilotBackend); !ok {
+		t.Fatalf("expected *copilotBackend, got %T", b)
 	}
 }
 
@@ -51,6 +83,17 @@ func TestNewReturnsQoderCNBackend(t *testing.T) {
 	}
 	if qoder.defaultExecutable != "qoderclicn" {
 		t.Fatalf("default executable = %q, want qoderclicn", qoder.defaultExecutable)
+	}
+}
+
+func TestNewReturnsAntigravityBackend(t *testing.T) {
+	t.Parallel()
+	b, err := New("antigravity", Config{ExecutablePath: "/nonexistent/agy"})
+	if err != nil {
+		t.Fatalf("New(antigravity) error: %v", err)
+	}
+	if _, ok := b.(*antigravityBackend); !ok {
+		t.Fatalf("expected *antigravityBackend, got %T", b)
 	}
 }
 
@@ -101,7 +144,9 @@ func TestDetectVersionTimesOutOnHang(t *testing.T) {
 	// the exact case RunCollect must cover. The child records its PID so we
 	// can reap it in Cleanup instead of leaking a 60s `sleep` into CI.
 	body := fmt.Sprintf("#!/bin/sh\nsleep 60 &\necho $! > %q\nwait\n", pidFile)
-	writeTestExecutable(t, script, []byte(body))
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatalf("write hang script: %v", err)
+	}
 	t.Cleanup(func() {
 		data, err := os.ReadFile(pidFile)
 		if err != nil {
@@ -129,8 +174,8 @@ func TestDetectVersionTimesOutOnHang(t *testing.T) {
 
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "version probe timed out") {
-			t.Fatalf("hanging --version probe error = %v, want an explicit timeout", err)
+		if err == nil {
+			t.Fatal("expected an error from a hanging --version probe, got nil")
 		}
 		if elapsed := time.Since(start); elapsed > 5*time.Second {
 			t.Fatalf("detection took %v; expected it to be bounded by the timeout", elapsed)
@@ -150,6 +195,18 @@ func TestLaunchHeaderCoversAllSupportedBackends(t *testing.T) {
 		if header := LaunchHeader(t_); header == "" {
 			t.Errorf("LaunchHeader(%q) returned empty string — add it to launchHeaders", t_)
 		}
+	}
+}
+
+func TestLaunchHeaderAntigravityAvoidsTextOnlyPrintModeLabel(t *testing.T) {
+	t.Parallel()
+
+	header := LaunchHeader("antigravity")
+	if header != "agy -p (non-interactive)" {
+		t.Fatalf("unexpected Antigravity launch header: %q", header)
+	}
+	if strings.Contains(header, "print mode") {
+		t.Fatalf("Antigravity launch header must not imply a text-only mode: %q", header)
 	}
 }
 

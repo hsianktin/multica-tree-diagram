@@ -18,6 +18,7 @@ type scopeAuthQuerier interface {
 	GetAgentTask(ctx context.Context, id pgtype.UUID) (db.AgentTaskQueue, error)
 	GetIssue(ctx context.Context, id pgtype.UUID) (db.Issue, error)
 	GetChatSession(ctx context.Context, id pgtype.UUID) (db.ChatSession, error)
+	GetProjectInWorkspace(ctx context.Context, arg db.GetProjectInWorkspaceParams) (db.Project, error)
 }
 
 // dbScopeAuthorizer implements realtime.ScopeAuthorizer for the per-task and
@@ -77,7 +78,7 @@ func (a *dbScopeAuthorizer) AuthorizeScope(ctx context.Context, userID, workspac
 			if err != nil {
 				return scopeLookupErr(err)
 			}
-			if sess.IsProjectChannel || sess.WorkspaceID != wsUUID {
+			if sess.WorkspaceID != wsUUID {
 				return false, nil
 			}
 			uidUUID, err := util.ParseUUID(userID)
@@ -87,12 +88,19 @@ func (a *dbScopeAuthorizer) AuthorizeScope(ctx context.Context, userID, workspac
 			return true, nil
 		}
 		return false, nil
+	case realtime.ScopeProject:
+		// The project scope carries the Research tree's live updates.
+		project, err := a.q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: idUUID, WorkspaceID: wsUUID})
+		if err != nil {
+			return scopeLookupErr(err)
+		}
+		return project.Mode == "research", nil
 	case realtime.ScopeChat:
 		sess, err := a.q.GetChatSession(ctx, idUUID)
 		if err != nil {
 			return scopeLookupErr(err)
 		}
-		if sess.IsProjectChannel || sess.WorkspaceID != wsUUID {
+		if sess.WorkspaceID != wsUUID {
 			return false, nil
 		}
 		// Chat sessions are private to their creator (see handler/chat.go:

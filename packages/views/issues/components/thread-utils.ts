@@ -1,12 +1,10 @@
 import type { TimelineEntry } from "@multica/core/types";
-import { isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { sortTimelineEntriesAsc } from "@multica/core/issues/timeline-sort";
 
 /**
  * Walks the parent_id graph rooted at `rootId` and returns every descendant in
  * CHRONOLOGICAL order (created_at ASC, id tie-break). Shared between
- * CommentCard (which renders the expanded thread) and ResolvedThreadBar
- * (which displays the collapsed count + author list) so the two views stay in
+ * the conversation builder and the resolved-thread queries so both stay in
  * sync — direct-children-only counts diverge once nested replies exist (see
  * Emacs review on PR #2300).
  *
@@ -30,25 +28,6 @@ export function collectThreadReplies(
   };
   walk(rootId);
   return sortTimelineEntriesAsc(out);
-}
-
-/**
- * Unique member and agent authors, root first, followed by all nested replies.
- * A deleted comment's author no longer takes part in the thread.
- */
-export function collectThreadParticipants(
-  root: TimelineEntry,
-  replies: readonly TimelineEntry[],
-): TimelineEntry[] {
-  const seen = new Set<string>();
-  return [root, ...replies].filter((entry) => {
-    if (entry.actor_type !== "member" && entry.actor_type !== "agent") return false;
-    if (isDeletedComment(entry)) return false;
-    const key = `${entry.actor_type}:${entry.actor_id}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }
 
 /**
@@ -81,15 +60,9 @@ export function deriveThreadResolution(
   return chosen ? { kind: "reply", resolutionId: chosen.id } : { kind: "none" };
 }
 
-/**
- * IDs of every thread root (top-level comment) in a timeline — the units the
- * per-comment collapse store folds. Same root/reply split as issue-detail's
- * `timelineView` grouping: a comment is a root iff it has no `parent_id`.
- */
-export function rootCommentIds(entries: readonly TimelineEntry[]): string[] {
-  return entries
-    .filter((e) => e.type === "comment" && !e.parent_id)
-    .map((e) => e.id);
+/** IDs of every comment in a timeline: what "fold all comments" folds. */
+export function commentIds(entries: readonly TimelineEntry[]): string[] {
+  return entries.filter((e) => e.type === "comment").map((e) => e.id);
 }
 
 /**

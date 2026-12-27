@@ -1,25 +1,203 @@
-import { onlineManager, useMutation, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
-import { issueViewPrefKeys } from "../issue-views/preferences";
-import { projectKeys } from "./queries";
-import { chatKeys } from "../chat/queries";
-import { issueKeys } from "../issues/queries";
-import { autopilotKeys } from "../autopilots/queries";
+import { conversationFilePinsKey, issueProgressOptions, projectKeys, restartProjectTreeRead } from "./queries";
+import { researchHistoryKeys, restartResearchHistory } from "./research-history-model";
+import { projectTelemetryBillingKeys } from "./telemetry-billing";
 import { useWorkspaceId } from "../hooks";
-import { refreshFeaturesOnLockedError } from "../billing/paid-features";
+import { issueKeys } from "../issues/queries";
 import { useRecentContextStore } from "../chat/recent-context-store";
 import { clearIssueSurfaceViewState } from "../issues/stores/surface-view-store";
 import { issueScopeKey } from "../issues/surface/scope";
-import type { ChatMessage, ChatMessagesPage, Project, ProjectCheckinStatus, CreateProjectRequest, UpdateProjectRequest, ListProjectsResponse } from "../types";
+import type { PinConversation, ProjectFilePinChange, IssueProgressTarget, NodeMessage, PropositionProofInput, PropositionTree } from "../api/schemas";
+import type { Project, CreateProjectRequest, UpdateProjectRequest, ListProjectsResponse } from "../types";
+
+export function useSetIssueProgressFollow(wsId: string, target: IssueProgressTarget) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sourceId, follow }: { sourceId: string; follow: boolean }) =>
+      api.setIssueProgressFollow(target, sourceId, follow),
+    onSuccess: () => qc.invalidateQueries({ queryKey: issueProgressOptions(wsId, target).queryKey }),
+  });
+}
+
+export function usePublishIssueProgressMilestone(wsId: string, target: IssueProgressTarget) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (commentId: string) => api.publishIssueProgressMilestone(target, commentId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: projectKeys.issueProgress(wsId, target.projectId) }),
+  });
+}
+
+export function useEditPropositionReference(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sourceId, targetId, remove }: { sourceId: string; targetId: string; remove: boolean }) =>
+      api.editPropositionReference(projectId, sourceId, targetId, remove),
+    onSettled: () => restartProjectTreeRead(qc, wsId, projectId),
+  });
+}
+
+export function useChangeConversationFilePin(wsId: string, conversation: PinConversation) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (change: ProjectFilePinChange) => api.changeConversationFilePin(conversation, change),
+    onSuccess: () => qc.invalidateQueries({ queryKey: conversationFilePinsKey(wsId, conversation) }),
+  });
+}
+
+export function useSaveProjectFile(wsId: string, id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ path, base, text }: { path: string; base: string; text: string }) =>
+      api.saveProjectFile(id, path, base, text),
+    gcTime: 0,
+    onSettled: async (_, __, { path }) => {
+      const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+      await Promise.all([folder, path].map((name) =>
+        qc.invalidateQueries({ queryKey: projectKeys.files(wsId, id, name) }),
+      ));
+    },
+  });
+}
+
+export function useAttachProjectFile(wsId: string, id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ path, issue }: { path: string; issue: string }) => api.attachProjectFile(id, path, issue),
+    onSuccess: () => qc.invalidateQueries({ queryKey: projectKeys.files(wsId, id, "") }),
+  });
+}
+
+export function useDownloadProjectFile(projectId: string) {
+  return useMutation({
+    mutationFn: (path: string) => api.getProjectFile(projectId, path),
+    gcTime: 0,
+  });
+}
+
+export function useProjectReportChange(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  const queryKey = projectKeys.reports(wsId, projectId);
+  return useMutation({
+    mutationFn: (change: { hours: number } | { kind: "status" | "final"; base_version: number }) =>
+      api.projectReports(projectId, change),
+    onSuccess: async (timeline) => {
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData(queryKey, timeline);
+    },
+    onError: () => qc.invalidateQueries({ queryKey, exact: true }),
+  });
+}
+
+export function useSteerProject(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ nodeId, messageId, content, attachmentIds }: { nodeId: string | null; messageId: string; content: string; attachmentIds?: string[] }) =>
+      api.steerProject(wsId, projectId, nodeId, messageId, content, attachmentIds),
+    onSuccess: async (message, { nodeId }) => {
+      const queryKey = projectKeys.messages(wsId, projectId, nodeId);
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData<NodeMessage[]>(queryKey, (history) =>
+        history && !history.some((row) => row.id === message.id) ? [...history, message] : history,
+      );
+      void qc.invalidateQueries({ queryKey, exact: true });
+      await restartResearchHistory(qc, researchHistoryKeys.research(wsId, projectId, nodeId));
+    },
+  });
+}
+
+export function useSavePropositionProof(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ nodeId, baseRevision, input }: { nodeId: string; baseRevision: number; input: PropositionProofInput }) =>
+      api.savePropositionProof(projectId, nodeId, baseRevision, input),
+    onSettled: () => qc.invalidateQueries({ queryKey: projectKeys.tree(wsId, projectId), exact: true }),
+  });
+}
+
+export function useUpdatePropositionSummary(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  const queryKey = projectKeys.tree(wsId, projectId);
+  return useMutation({
+    mutationFn: ({ nodeId, summary, base }: { nodeId: string; summary: string; base: string }) =>
+      api.updatePropositionSummary(wsId, projectId, nodeId, summary, base),
+    onSuccess: async (saved, { base }) => {
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData<PropositionTree>(queryKey, (tree) => tree && ({
+        ...tree,
+        nodes: tree.nodes.map((node) => node.id === saved.id && node.summary === base ? { ...node, ...saved } : node),
+      }));
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey, exact: true }),
+  });
+}
+
+export function useCreatePropositionNode(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Parameters<typeof api.createPropositionBranch>[3] & { parentId: string } |
+      (Parameters<typeof api.createPropositionRoot>[2] & { parentId?: undefined })) =>
+      input.parentId !== undefined
+        ? api.createPropositionBranch(wsId, projectId, input.parentId, input)
+        : api.createPropositionRoot(wsId, projectId, input),
+    onSuccess: async ({ node, gate }) => {
+      const queryKey = projectKeys.tree(wsId, projectId);
+      if (!gate) {
+        // Creating the first named root can update the existing placeholder.
+        await Promise.all([
+          qc.invalidateQueries({ queryKey, exact: true }),
+          qc.invalidateQueries({ queryKey: projectKeys.reports(wsId, projectId) }),
+        ]);
+        return;
+      }
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData<PropositionTree>(queryKey, (tree) => {
+        if (!tree || tree.nodes.some((record) => record.id === node.id)) return tree;
+        return {
+          ...tree,
+          nodes: [...tree.nodes, node],
+          gates: tree.gates.some((record) => record.id === gate.id) ? tree.gates : [...tree.gates, gate],
+          stats: { ...tree.stats, total: tree.stats.total + 1, total_steps: tree.stats.total_steps + node.progress_total },
+        };
+      });
+      void qc.invalidateQueries({ queryKey, exact: true });
+    },
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: projectKeys.tree(wsId, projectId), exact: true });
+    },
+  });
+}
+
+/**
+ * Move, merge or demote a Tree node. Not optimistic: the server owns the
+ * history rewrite, and the caller focuses the survivor only once the
+ * refreshed tree contains it.
+ */
+export function useReorganizeProjectTree(wsId: string, projectId: string) {
+  const qc = useQueryClient();
+  const tree = projectKeys.tree(wsId, projectId);
+  return useMutation({
+    mutationFn: (input: Parameters<typeof api.reorganizeProjectTree>[1]) => api.reorganizeProjectTree(projectId, input),
+    onSuccess: async (result) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: tree, exact: true }),
+        qc.invalidateQueries({ queryKey: [...projectKeys.all(wsId), "messages", projectId] }),
+        qc.invalidateQueries({ queryKey: projectKeys.consensus(wsId, projectId) }),
+        // A demote, or a merge of a linked node, reparents or creates an issue.
+        ...(result.issue_id !== null ? [qc.invalidateQueries({ queryKey: issueKeys.all(wsId) })] : []),
+      ]);
+    },
+    // A rejection usually means this client's tree is stale.
+    onError: () => qc.invalidateQueries({ queryKey: tree, exact: true }),
+  });
+}
 
 export function useCreateProject() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
   return useMutation({
     mutationFn: (data: CreateProjectRequest) => api.createProject(data),
-    onError: (err) => refreshFeaturesOnLockedError(qc, wsId, err),
     onSuccess: (newProject) => {
-      void qc.invalidateQueries({ queryKey: issueViewPrefKeys.scope(wsId, { scope_type: "v1_projects" }) });
       qc.setQueryData<ListProjectsResponse>(projectKeys.list(wsId), (old) =>
         old && !old.projects.some((p) => p.id === newProject.id)
           ? { ...old, projects: [...old.projects, newProject], total: old.total + 1 }
@@ -32,75 +210,6 @@ export function useCreateProject() {
   });
 }
 
-export function useRunProjectCheckin(id: string, sessionId: string) {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceId();
-  const queryKey = projectKeys.checkin(wsId, id, sessionId);
-  return useMutation({
-    mutationFn: () => api.runProjectCheckin(id),
-    // An error belongs to the run visible when this request started.
-    onMutate: () => ({ previousRunAt: qc.getQueryData<ProjectCheckinStatus>(queryKey)?.at }),
-    // A run is an explicit request for now. Never replay it on reconnect.
-    networkMode: "always",
-    retry: false,
-    onSuccess: async (run) => {
-      await qc.cancelQueries({ queryKey });
-      qc.setQueryData(queryKey, run);
-    },
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey });
-    },
-  });
-}
-
-/** Saves the check-in instructions; null restores the default. */
-export function useUpdateProjectCheckinInstructions(id: string, sessionId: string) {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceId();
-  const queryKey = projectKeys.checkin(wsId, id, sessionId);
-  return useMutation({
-    mutationFn: (instructions: string | null) =>
-      api.updateProject(id, { checkin_instructions: instructions }),
-    // Only the owner-only check-in status carries the text, not the project.
-    onSuccess: async (_project, instructions) => {
-      await qc.cancelQueries({ queryKey });
-      qc.setQueryData<ProjectCheckinStatus>(queryKey, (old) =>
-        old && { ...old, instructions: instructions ?? "" },
-      );
-    },
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey });
-    },
-  });
-}
-
-export function useCompactProjectChat(id: string, sessionId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.compactProjectChat(id),
-    // Explicit user action — never replay automatically on reconnect.
-    networkMode: "always",
-    retry: false,
-    onSuccess: (res) => {
-      const notice = res.notice_message;
-      if (!notice || !sessionId) return;
-      qc.setQueryData<ChatMessage[]>(chatKeys.messages(sessionId), (old) => {
-        if (!old) return old;
-        if (old.some((m) => m.id === notice.id)) return old;
-        return [...old, notice];
-      });
-      qc.setQueryData<InfiniteData<ChatMessagesPage>>(chatKeys.messagesPage(sessionId), (old) => {
-        if (!old || old.pages.length === 0) return old;
-        if (old.pages.some((p) => p.messages.some((m) => m.id === notice.id))) return old;
-        const nextPages = old.pages.slice();
-        const latest = nextPages[0]!;
-        nextPages[0] = { ...latest, messages: [...latest.messages, notice] };
-        return { ...old, pages: nextPages };
-      });
-    },
-  });
-}
-
 export function useUpdateProject() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
@@ -108,6 +217,7 @@ export function useUpdateProject() {
     mutationFn: ({ id, ...data }: { id: string } & UpdateProjectRequest) =>
       api.updateProject(id, data),
     onMutate: ({ id, ...data }) => {
+      if (data.mode !== undefined) return;
       qc.cancelQueries({ queryKey: projectKeys.list(wsId) });
       const prevList = qc.getQueryData<ListProjectsResponse>(projectKeys.list(wsId));
       const prevDetail = qc.getQueryData<Project>(projectKeys.detail(wsId, id));
@@ -119,144 +229,86 @@ export function useUpdateProject() {
       );
       return { prevList, prevDetail, id };
     },
-    onError: (err, _vars, ctx) => {
-      // Undo this project's fields only, and only where it is still cached: a
-      // refused read may have dropped it while the update was in flight.
-      const prevRow = ctx?.prevList?.projects.find((p) => p.id === ctx.id);
-      if (prevRow) {
-        qc.setQueryData<ListProjectsResponse>(projectKeys.list(wsId), (old) =>
-          old && { ...old, projects: old.projects.map((p) => (p.id === prevRow.id ? prevRow : p)) },
-        );
-      }
-      if (ctx?.prevDetail) {
-        qc.setQueryData<Project>(projectKeys.detail(wsId, ctx.id), (old) => old && ctx.prevDetail);
-      }
-      refreshFeaturesOnLockedError(qc, wsId, err);
+    onSuccess: async (project, vars) => {
+      if (vars.mode === undefined) return;
+      const detail = projectKeys.detail(wsId, vars.id);
+      const list = projectKeys.list(wsId);
+      await Promise.all([detail, list].map((queryKey) => qc.cancelQueries({ queryKey, exact: true })));
+      qc.setQueryData<Project>(detail, (old) => old ? { ...old, mode: project.mode } : project);
+      qc.setQueryData<ListProjectsResponse>(list, (old) => old && {
+        ...old,
+        projects: old.projects.map((item) => item.id === project.id ? { ...item, mode: project.mode } : item),
+      });
+      void qc.invalidateQueries({ queryKey: projectTelemetryBillingKeys.detail(wsId, vars.id) });
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prevList) qc.setQueryData(projectKeys.list(wsId), ctx.prevList);
+      if (ctx?.prevDetail) qc.setQueryData(projectKeys.detail(wsId, ctx.id), ctx.prevDetail);
     },
     onSettled: (_data, _err, vars) => {
       qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, vars.id) });
       qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
-      // A project's status is a filter dimension of the issue table, so
-      // changing it moves issues in and out of a filtered window. Nothing
-      // in the issue payload changes, so only this invalidation can
-      // refresh it — the global staleTime is Infinity.
-      if ("status" in vars) {
-        qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
-      }
     },
   });
-}
-
-export class ProjectDeletionOfflineError extends Error {
-  constructor() {
-    super("You're offline. Reconnect and try deleting again.");
-    this.name = "ProjectDeletionOfflineError";
-  }
 }
 
 export function useDeleteProject() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
   return useMutation({
-    // Fail offline deletions instead of queuing a destructive action behind a modal.
-    networkMode: "always",
-    retry: false,
-    mutationFn: (id: string) => {
-      if (!onlineManager.isOnline()) throw new ProjectDeletionOfflineError();
-      return api.deleteProject(id);
-    },
-    onSuccess: async (_data, id) => {
-      // Reads started during DELETE may still contain the removed project.
+    mutationFn: (id: string) => api.deleteProject(id),
+    onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: projectKeys.list(wsId) });
+      const prevList = qc.getQueryData<ListProjectsResponse>(projectKeys.list(wsId));
       qc.setQueryData<ListProjectsResponse>(projectKeys.list(wsId), (old) =>
-        old && old.projects.some((p) => p.id === id)
-          ? { ...old, projects: old.projects.filter((p) => p.id !== id), total: old.total - 1 }
-          : old,
+        old ? { ...old, projects: old.projects.filter((p) => p.id !== id), total: old.total - 1 } : old,
       );
       qc.removeQueries({ queryKey: projectKeys.detail(wsId, id) });
+      return { prevList };
+    },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.prevList) qc.setQueryData(projectKeys.list(wsId), ctx.prevList);
+    },
+    onSuccess: (_data, id) => {
       useRecentContextStore.getState().forgetContext(wsId, { type: "project", id });
       clearIssueSurfaceViewState(issueScopeKey({ type: "project", projectId: id }));
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
-      // Deleting a project removes its status from the workspace, so a table
-      // window filtered on that status still holds its issues. The realtime
-      // event invalidates too, but a delivery gap must not leave the window
-      // wrong forever — the global staleTime is Infinity.
-      qc.invalidateQueries({ queryKey: issueKeys.tableAll(wsId) });
     },
   });
 }
 
-function useWriteProjectToCache() {
+/** Assign, replace or clear (null) the project's manager agent. Awaits the server. */
+export function useSetProjectManager() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
-  return (project: Project) => {
-    qc.setQueryData<ListProjectsResponse>(projectKeys.list(wsId), (old) =>
-      old ? { ...old, projects: old.projects.map((p) => (p.id === project.id ? { ...p, ...project } : p)) } : old,
-    );
-    qc.setQueryData<Project>(projectKeys.detail(wsId, project.id), (old) =>
-      old ? { ...old, ...project } : project,
-    );
-  };
-}
-
-export function useArchiveProject() {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceId();
-  const writeProject = useWriteProjectToCache();
   return useMutation({
-    mutationFn: (id: string) => api.archiveProject(id),
-    onSuccess: ({ paused_autopilot_ids: _paused, ...project }) => writeProject(project),
-    onSettled: (_data, _err, id) => {
-      qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, id) });
-      qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
-      // Archiving pauses the autopilots that file into the project.
-      qc.invalidateQueries({ queryKey: autopilotKeys.all(wsId) });
+    mutationFn: ({ projectId, managerAgentId }: { projectId: string; managerAgentId: string | null }) =>
+      api.setProjectManager(projectId, managerAgentId),
+    onSuccess: (project) => {
+      qc.setQueryData<Project>(projectKeys.detail(wsId, project.id), (old) => (old ? { ...old, ...project } : project));
     },
-  });
-}
-
-export function useRestoreProject() {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceId();
-  const writeProject = useWriteProjectToCache();
-  return useMutation({
-    mutationFn: (id: string) => api.restoreProject(id),
-    onSuccess: (project) => writeProject(project),
-    onSettled: (_data, _err, id) => {
-      qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, id) });
+    onSettled: (_data, _err, vars) => {
+      qc.invalidateQueries({ queryKey: projectKeys.detail(wsId, vars.projectId) });
       qc.invalidateQueries({ queryKey: projectKeys.list(wsId) });
     },
   });
 }
 
-// A workspace owner adding themselves to a private project they could not see.
-// Everything keyed on project visibility may have changed for them, the same
-// as when someone else adds them.
-export function useJoinPrivateProject() {
+/** Append a memory revision. A stale expectedRevision rejects with ApiError 409. */
+export function useSaveProjectManagerMemory() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
   return useMutation({
-    mutationFn: (id: string) => api.joinPrivateProject(id),
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
-      qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+    mutationFn: ({ projectId, ...data }: { projectId: string; expected_revision: number; body: string; note?: string }) =>
+      api.putProjectManagerMemory(projectId, data),
+    onSuccess: (memory, vars) => {
+      qc.setQueryData(projectKeys.managerMemory(wsId, vars.projectId), memory);
     },
-  });
-}
-
-export function useSetProjectSubscription() {
-  const qc = useQueryClient();
-  const wsId = useWorkspaceId();
-  return useMutation({
-    mutationFn: ({ id, subscribed }: { id: string; subscribed: boolean }) =>
-      api.setProjectSubscription(id, subscribed),
-    onSuccess: (subscribed, { id }) => {
-      qc.setQueryData(projectKeys.subscription(wsId, id), subscribed);
-      // Issue subscriber lists include project subscribers, so any open issue
-      // of this project may have just gained or lost the caller.
-      qc.invalidateQueries({ queryKey: issueKeys.subscribersAll() });
+    onSettled: (_data, _err, vars) => {
+      qc.invalidateQueries({ queryKey: projectKeys.managerMemory(wsId, vars.projectId) });
+      qc.invalidateQueries({ queryKey: projectKeys.managerRevisions(wsId, vars.projectId) });
     },
   });
 }

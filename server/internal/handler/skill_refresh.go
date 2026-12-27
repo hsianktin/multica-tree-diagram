@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -137,7 +136,7 @@ func (h *Handler) RefreshSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isAdmin := roleAllowed(member.Role, "owner", "admin")
-	isCreator := h.requestIsUser(r, skill.CreatedBy)
+	isCreator := skill.CreatedBy.Valid && uuidToString(skill.CreatedBy) == userID
 	if !isAdmin && !isCreator {
 		writeError(w, http.StatusForbidden, "only the skill creator or a workspace admin can update this skill from its source")
 		return
@@ -171,13 +170,12 @@ func (h *Handler) RefreshSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, err := h.overwriteSkillWithFiles(r.Context(), skillOverwriteInput{
-		VersionSource: skillVersionSourceRefresh,
 		WorkspaceID:   skill.WorkspaceID,
 		TargetSkillID: skill.ID,
 		UserID:        userID,
 		NewName:       newName,
 		AllowOverwrite: func(uid string, s db.Skill) bool {
-			return isAdmin || (s.CreatedBy.Valid && uuidToString(s.CreatedBy) == uid && isCreator)
+			return isAdmin || (s.CreatedBy.Valid && uuidToString(s.CreatedBy) == uid)
 		},
 		Description: imported.description,
 		Content:     imported.content,
@@ -193,13 +191,12 @@ func (h *Handler) RefreshSkill(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, errSkillOverwriteNameConflict):
 			writeError(w, http.StatusConflict, "a skill named \""+newName+"\" already exists in this workspace")
 		default:
-			slog.Warn("update skill from source failed", append(logger.RequestAttrs(r), "error", err)...)
-			writeError(w, http.StatusInternalServerError, "failed to update skill from source")
+			writeError(w, http.StatusInternalServerError, "failed to update skill from source: "+err.Error())
 		}
 		return
 	}
 
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	h.publishSkillChanged(protocol.EventSkillUpdated, workspaceID, actorType, actorID, resp.SkillResponse)
+	h.publish(protocol.EventSkillUpdated, workspaceID, actorType, actorID, map[string]any{"skill": resp})
 	writeJSON(w, http.StatusOK, resp)
 }

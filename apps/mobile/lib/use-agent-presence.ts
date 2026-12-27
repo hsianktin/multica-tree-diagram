@@ -7,16 +7,17 @@
  * QueryClient + query keys.
  *
  * Pure derivation is shared though — `deriveAgentPresenceDetail` /
- * `buildPresenceMap` are imported from `@multica/core/agents/derive-presence`
- * (pure functions, on the whitelist). Don't re-implement the three-state logic locally; the
- * web/desktop/mobile semantics MUST agree.
+ * `buildPresenceMap` are imported from `@multica/core/agents` (pure functions,
+ * on the whitelist). Don't re-implement the three-state logic locally; the
+ * web/desktop/mobile semantics MUST agree (apps/mobile/CLAUDE.md
+ * "State enums and transitions must agree").
  *
  * Two differences from the web hook:
  *   1. AppState gate on the 30s tick — iOS freezes JS timers in the
  *      background, and a stale `Date.now()` baseline would leave the
  *      `unstable → offline` transition stuck until the next unrelated
  *      refetch. We clearInterval on background and force a recompute
- *      (`setNow(Date.now())`) the instant the app comes back active.
+ *      (`setTick(t => t + 1)`) the instant the app comes back active.
  *   2. No `useWorkspaceId` Context — accept `wsId` as a param so the hook
  *      works outside `WorkspaceIdProvider` (e.g. avatars rendered before
  *      workspace is resolved on cold start).
@@ -24,11 +25,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 import { useQuery } from "@tanstack/react-query";
-import type { AgentPresenceDetail } from "@multica/core/agents";
 import {
   buildPresenceMap,
   deriveAgentPresenceDetail,
-} from "@multica/core/agents/derive-presence";
+  type AgentPresenceDetail,
+} from "@multica/core/agents";
 import { agentListOptions } from "@/data/queries/agents";
 import { runtimeListOptions } from "@/data/queries/runtimes";
 import { agentTaskSnapshotOptions } from "@/data/queries/agent-task-snapshot";
@@ -40,14 +41,14 @@ const PRESENCE_TICK_MS = 30_000;
 // recompute (not waiting on the next tick) so the user never sees a stale
 // dot the moment they reopen the app.
 function usePresenceTick(): number {
-  const [now, setNow] = useState(Date.now);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | null = null;
 
     const start = () => {
       if (interval) return;
-      interval = setInterval(() => setNow(Date.now()), PRESENCE_TICK_MS);
+      interval = setInterval(() => setTick((t) => t + 1), PRESENCE_TICK_MS);
     };
     const stop = () => {
       if (!interval) return;
@@ -66,7 +67,7 @@ function usePresenceTick(): number {
         // wall clock has moved while we were backgrounded, so e.g. a
         // runtime that was "unstable" 4 min ago is now "offline" and we
         // want that visible on the very first frame after resume.
-        setNow(Date.now());
+        setTick((t) => t + 1);
         start();
       } else {
         stop();
@@ -79,7 +80,7 @@ function usePresenceTick(): number {
     };
   }, []);
 
-  return now;
+  return tick;
 }
 
 /**
@@ -104,7 +105,7 @@ export function useWorkspacePresenceMap(wsId: string | null | undefined): {
     ...agentTaskSnapshotOptions(wsId ?? null),
     enabled: !!wsId,
   });
-  const now = usePresenceTick();
+  const tick = usePresenceTick();
 
   const byAgent = useMemo(() => {
     // Treat errored queries as empty — a 404 / 5xx on the snapshot endpoint
@@ -121,9 +122,10 @@ export function useWorkspacePresenceMap(wsId: string | null | undefined): {
       agents: safeAgents,
       runtimes: safeRuntimes,
       snapshot: safeSnapshot,
-      now,
+      now: Date.now(),
     });
-  }, [agents, runtimes, snapshot, agentsErr, runtimesErr, snapshotErr, now]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is intentional
+  }, [agents, runtimes, snapshot, agentsErr, runtimesErr, snapshotErr, tick]);
 
   return {
     byAgent,
@@ -167,7 +169,7 @@ export function useAgentPresence(
     ...agentTaskSnapshotOptions(wsId ?? null),
     enabled: !!wsId,
   });
-  const now = usePresenceTick();
+  const tick = usePresenceTick();
 
   return useMemo<AgentPresenceDetail | "loading">(() => {
     if (!wsId || !agentId) return "loading";
@@ -187,7 +189,8 @@ export function useAgentPresence(
       agent,
       runtime,
       tasks,
-      now,
+      now: Date.now(),
     });
-  }, [wsId, agentId, agents, runtimes, snapshot, agentsErr, runtimesErr, snapshotErr, now]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is intentional
+  }, [wsId, agentId, agents, runtimes, snapshot, agentsErr, runtimesErr, snapshotErr, tick]);
 }

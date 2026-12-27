@@ -17,6 +17,7 @@ type fakeScopeQuerier struct {
 	tasks    map[[16]byte]db.AgentTaskQueue
 	issues   map[[16]byte]db.Issue
 	sessions map[[16]byte]db.ChatSession
+	projects map[[16]byte]db.Project
 }
 
 func (f *fakeScopeQuerier) GetAgentTask(_ context.Context, id pgtype.UUID) (db.AgentTaskQueue, error) {
@@ -36,6 +37,43 @@ func (f *fakeScopeQuerier) GetChatSession(_ context.Context, id pgtype.UUID) (db
 		return s, nil
 	}
 	return db.ChatSession{}, pgx.ErrNoRows
+}
+
+func (f *fakeScopeQuerier) GetProjectInWorkspace(_ context.Context, arg db.GetProjectInWorkspaceParams) (db.Project, error) {
+	if p, ok := f.projects[arg.ID.Bytes]; ok && p.WorkspaceID == arg.WorkspaceID {
+		return p, nil
+	}
+	return db.Project{}, pgx.ErrNoRows
+}
+
+// TestScopeAuthorizer_ProjectRequiresWorkspace: a project scope is open to the
+// members of the project's workspace and to nobody else.
+func TestScopeAuthorizer_ProjectRequiresWorkspace(t *testing.T) {
+	wsStr, wsUUID := mustUUID(t)
+	otherWsStr, _ := mustUUID(t)
+	userStr, _ := mustUUID(t)
+	projectStr, projectUUID := mustUUID(t)
+	developmentStr, developmentUUID := mustUUID(t)
+	missingStr, _ := mustUUID(t)
+	a := newScopeAuthorizer(&fakeScopeQuerier{projects: map[[16]byte]db.Project{
+		projectUUID.Bytes:     {ID: projectUUID, WorkspaceID: wsUUID, Mode: "research"},
+		developmentUUID.Bytes: {ID: developmentUUID, WorkspaceID: wsUUID, Mode: "development"},
+	}})
+	for _, tc := range []struct {
+		name, ws, project string
+		want              bool
+	}{
+		{"same workspace", wsStr, projectStr, true},
+		{"development project", wsStr, developmentStr, false},
+		{"other workspace", otherWsStr, projectStr, false},
+		{"missing project", wsStr, missingStr, false},
+		{"malformed id", wsStr, "not-a-uuid", false},
+	} {
+		ok, err := a.AuthorizeScope(context.Background(), userStr, tc.ws, realtime.ScopeProject, tc.project)
+		if err != nil || ok != tc.want {
+			t.Errorf("%s: got (%v, %v), want %v", tc.name, ok, err, tc.want)
+		}
+	}
 }
 
 func mustUUID(t *testing.T) (string, pgtype.UUID) {
@@ -118,6 +156,7 @@ func TestScopeAuthorizer_ChatTaskRequiresCreator(t *testing.T) {
 	otherStr, _ := mustUUID(t)
 	sessStr, sessUUID := mustUUID(t)
 	taskStr, taskUUID := mustUUID(t)
+	_ = sessStr
 
 	q := &fakeScopeQuerier{
 		tasks: map[[16]byte]db.AgentTaskQueue{
@@ -145,15 +184,6 @@ func TestScopeAuthorizer_ChatTaskRequiresCreator(t *testing.T) {
 	ok, err = a.AuthorizeScope(ctx, otherStr, wsStr, realtime.ScopeTask, taskStr)
 	if err != nil || ok {
 		t.Fatalf("peer must be denied for chat task: ok=%v err=%v", ok, err)
-	}
-
-	sess := q.sessions[sessUUID.Bytes]
-	sess.IsProjectChannel = true
-	q.sessions[sessUUID.Bytes] = sess
-	for scope, id := range map[string]string{realtime.ScopeTask: taskStr, realtime.ScopeChat: sessStr} {
-		if ok, err := a.AuthorizeScope(ctx, creatorStr, wsStr, scope, id); err != nil || ok {
-			t.Fatalf("project channel creator subscribed to %s: ok=%v err=%v", scope, ok, err)
-		}
 	}
 }
 
@@ -209,6 +239,9 @@ func (failingScopeQuerier) GetIssue(context.Context, pgtype.UUID) (db.Issue, err
 func (failingScopeQuerier) GetChatSession(context.Context, pgtype.UUID) (db.ChatSession, error) {
 	return db.ChatSession{}, errors.New("connection reset by peer")
 }
+func (failingScopeQuerier) GetProjectInWorkspace(context.Context, db.GetProjectInWorkspaceParams) (db.Project, error) {
+	return db.Project{}, errors.New("connection reset by peer")
+}
 
 // errOnInnerQuerier succeeds for GetAgentTask (so the task path reaches its
 // inner lookups) but fails GetIssue / GetChatSession with a non-ErrNoRows
@@ -225,6 +258,9 @@ func (*errOnInnerQuerier) GetIssue(context.Context, pgtype.UUID) (db.Issue, erro
 }
 func (*errOnInnerQuerier) GetChatSession(context.Context, pgtype.UUID) (db.ChatSession, error) {
 	return db.ChatSession{}, errors.New("connection reset by peer")
+}
+func (*errOnInnerQuerier) GetProjectInWorkspace(context.Context, db.GetProjectInWorkspaceParams) (db.Project, error) {
+	return db.Project{}, errors.New("connection reset by peer")
 }
 
 // TestScopeAuthorizer_DoesNotSwallowQueryErrors pins #6037: a real database
@@ -245,6 +281,10 @@ func TestScopeAuthorizer_DoesNotSwallowQueryErrors(t *testing.T) {
 	// Point 1: GetAgentTask fails on the task path.
 	if _, err := a.AuthorizeScope(ctx, userStr, wsStr, realtime.ScopeTask, taskStr); err == nil {
 		t.Fatalf("task-path GetAgentTask error must propagate, got err=nil")
+	}
+	// GetProjectInWorkspace fails on the project path.
+	if _, err := a.AuthorizeScope(ctx, userStr, wsStr, realtime.ScopeProject, chatScopeStr); err == nil {
+		t.Fatalf("project-path GetProjectInWorkspace error must propagate, got err=nil")
 	}
 	// Point 4: GetChatSession fails on the chat path.
 	if _, err := a.AuthorizeScope(ctx, userStr, wsStr, realtime.ScopeChat, chatScopeStr); err == nil {

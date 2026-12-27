@@ -1,66 +1,74 @@
 "use client";
 
-import { lazy, Suspense, useMemo, useState, useCallback, useRef, useEffect } from "react";
-import { createScopedIssueViewStore } from "@multica/core/issues/stores/view-store";
-import { useRegisterCommandBarContext } from "../../search/register-context";
-import { useDefaultLayout } from "react-resizable-panels";
-import { Activity, Archive, ArchiveRestore, FileQuestion, Link2, MessageSquare, Monitor, Pencil, Trash2, Type } from "@multica/ui/icons";
-import { BellToggleIcon, PinToggleIcon } from "@multica/ui/components/common/toggle-icons";
-import { SidebarToggleIcon } from "@multica/ui/components/ui/sidebar";
-import { onlineManager, useQuery } from "@tanstack/react-query";
+import { useMemo, useState, useCallback, useRef, useEffect } from "react";
+import { useDefaultLayout, usePanelRef } from "react-resizable-panels";
+import { Bot, Check, ChevronRight, ListChecks, Link2, MoreHorizontal, PanelRight, Pin, PinOff, Trash2, UserMinus } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { cn } from "@multica/ui/lib/utils";
-import { copyText, copyTextAndHtml } from "@multica/ui/lib/clipboard";
+import { copyText } from "@multica/ui/lib/clipboard";
 import { toast } from "sonner";
-import { isFeatureLockedError } from "@multica/core/billing";
-import type { ProjectStatus, UpdateProjectRequest } from "@multica/core/types";
-import { api } from "@multica/core/api";
+import type { ProjectMode, ProjectStatus, ProjectPriority } from "@multica/core/types";
 import { useAuthStore } from "@multica/core/auth";
-import { canDeleteProject } from "@multica/core/projects/deletion-permissions";
-import { projectDetailOptions, projectSubscriptionOptions } from "@multica/core/projects/queries";
-import { Spinner } from "@multica/ui/components/ui/spinner";
-import { useUpdateProject, useDeleteProject, useSetProjectSubscription, ProjectDeletionOfflineError } from "@multica/core/projects/mutations";
+import { projectDetailOptions } from "@multica/core/projects/queries";
+import { useUpdateProject, useDeleteProject } from "@multica/core/projects/mutations";
 import { pinListOptions } from "@multica/core/pins";
 import { useCreatePin, useDeletePin } from "@multica/core/pins";
-import { useModalStore } from "@multica/core/modals";
-import { memberListOptions, agentListOptions, workspaceListOptions } from "@multica/core/workspace/queries";
+import { memberListOptions, agentListOptions } from "@multica/core/workspace/queries";
 import { useWorkspaceId } from "@multica/core/hooks";
+import { useIssuesScope } from "@multica/core/issues/stores";
 import { useRecentContextStore } from "@multica/core/chat";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { MULTICA_V1_FLAG } from "@multica/core/feature-flags";
-import { ProjectInsights } from "./project-insights";
-import { ProjectPropertiesPanel } from "./project-properties";
-import { ProjectActivityPage } from "./project-activity";
-import { ProjectOverviewBody, ProjectOverviewHeader, ProjectTabs } from "./project-overview";
-import { saveWorkbenchTab } from "./workbench-storage";
-
-const ProjectWorkbench = lazy(() =>
-  import("./project-workbench").then((m) => ({ default: m.ProjectWorkbench })),
-);
-import {
-  defaultProjectTab,
-  isProjectTab,
-  useProjectTabStore,
-  type ProjectTab,
-} from "@multica/core/projects/tab-store";
-import { AppLink, currentPath, useNavigation } from "../../navigation";
-import { usePaidFeatureErrorMessage } from "../../billing";
-import { ProjectWorkflowMenuItem, ProjectWorkflowSheet } from "../../workflows/project-workflow-sheet";
+import { useActorName } from "@multica/core/workspace/hooks";
+import { PROJECT_STATUS_ORDER, PROJECT_STATUS_CONFIG, PROJECT_PRIORITY_ORDER } from "@multica/core/projects/config";
+import { getProjectIssueMetrics } from "./project-issue-metrics";
+import { ActorAvatar } from "../../common/actor-avatar";
+import { currentPath, useNavigation } from "../../navigation";
+import { TitleEditor, ContentEditor, type ContentEditorRef } from "../../editor";
+import { PriorityIcon } from "../../issues/components/priority-icon";
+import { ProjectResourcesSection } from "./project-resources-section";
+import { ProjectManagerMemoryButton, ProjectManagerProperty } from "./project-manager-section";
+import { ProjectStartDatePicker } from "./project-start-date-picker";
+import { ProjectDueDatePicker } from "./project-due-date-picker";
 import { IssueSurface } from "../../issues/surface/issue-surface";
+import { IssueDetail } from "../../issues/components";
+import { ProjectFiles } from "./project-files";
+import { ProjectReports } from "./project-reports";
+import { ResearchProjectRenderContextProvider } from "../research-project-render-context";
+import { parseReportParam } from "./research-reference-link";
+import { ProjectTree } from "./project-tree";
+import { ProjectConsensusGraph } from "./project-consensus-graph";
+import { ProjectSwimlanes, ProjectTelemetryDrawer } from "./project-swimlanes";
+import { ProjectTelemetryBilling, ProjectTelemetryBillingDialog, ProjectTelemetryHealth } from "./project-telemetry-billing";
+import type { SwimlaneFilters } from "./project-swimlane-model";
+import { ProjectHome } from "./project-home";
+import { ProjectHomeCustomize } from "./project-home-customize";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
-import { Button, buttonVariants } from "@multica/ui/components/ui/button";
+import { Button } from "@multica/ui/components/ui/button";
+import { ProjectHeaderTabs, type ProjectDetailTab } from "./project-header-tabs";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@multica/ui/components/ui/resizable";
-import { Sheet, SheetContent } from "@multica/ui/components/ui/sheet";
-import { useMobileBreakpoint } from "@multica/ui/hooks/use-mobile";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@multica/ui/components/ui/sheet";
+import { useIsMobile } from "@multica/ui/hooks/use-mobile";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+} from "@multica/ui/components/ui/popover";
 import {
   Tooltip,
   TooltipTrigger,
   TooltipContent,
 } from "@multica/ui/components/ui/tooltip";
-import { IssueViewHeader } from "../../issue-views/view-header";
+import { EmojiPicker } from "@multica/ui/components/common/emoji-picker";
+import { BreadcrumbHeader } from "../../layout/breadcrumb-header";
+import { CoordinationView, type CoordinationState } from "./coordination/view";
+import { ComputePopover } from "../../compute/compute-popover";
 import {
   AnimatedRightSidebar,
   getAnimatedRightSidebarInitialOpen,
@@ -68,7 +76,6 @@ import {
   useAnimatedRightSidebarState,
   useRightSidebarShortcut,
 } from "../../layout/animated-right-sidebar";
-import { CollectionPageState } from "../../layout/collection-page";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -80,184 +87,109 @@ import {
   AlertDialogTitle,
 } from "@multica/ui/components/ui/alert-dialog";
 import { useT } from "../../i18n";
-import { titleLinkPayload } from "../../common/title-link";
-import {
-  ArchivedProjectNotice,
-  ArchivedProjectTag,
-  useArchiveProjects,
-  useOfferArchiveOnComplete,
-  useRestoreProjects,
-} from "./project-archive";
-import { PageHeader, PAGE_GUTTER } from "../../layout/page-header";
-import { OBJECT_PAGE_BODY } from "../../layout/object-page";
+import { useProjectStatusLabels, useProjectPriorityLabels } from "./labels";
+import { matchesPinyin } from "../../editor/extensions/pinyin-match";
 
-export const PROJECT_DETAIL_LAYOUT_ID = "multica_project_detail_layout";
+// ---------------------------------------------------------------------------
+// Property row — sidebar property display
+// ---------------------------------------------------------------------------
 
-const PROJECT_SIDEBAR_PROPERTY_ROWS = 7;
-const PROJECT_SIDEBAR_ACTIVITY_ROWS = 3;
-
-/**
- * Loading frame for ProjectDetail: mirrors the 48px header, tab slots, reading
- * column, and saved desktop right-sidebar state so data landing causes no
- * horizontal or vertical layout jump.
- */
-export function ProjectDetailSkeleton({
-  sidebar = true,
-  layoutId = PROJECT_DETAIL_LAYOUT_ID,
+function PropRow({
+  label,
+  children,
 }: {
-  sidebar?: boolean;
-  layoutId?: string;
-} = {}) {
-  const isMobileViewport = useMobileBreakpoint();
-  const { defaultLayout } = useDefaultLayout({ id: layoutId });
-  const sidebarOpen =
-    sidebar && isMobileViewport !== true && getAnimatedRightSidebarInitialOpen(true, defaultLayout);
-  const restoredSidebarPercent =
-    typeof defaultLayout?.sidebar === "number" && defaultLayout.sidebar > 0
-      ? defaultLayout.sidebar
-      : undefined;
-
+  label: string;
+  children: React.ReactNode;
+}) {
   return (
-    <div
-      data-mc="object-page"
-      data-type="project"
-      data-testid="project-detail-skeleton"
-      aria-busy="true"
-      className="flex min-h-0 flex-1"
-    >
-      <div className="flex min-w-0 flex-1 flex-col">
-        <PageHeader>
-          <div className="flex min-w-0 flex-1 items-center gap-1 self-stretch">
-            <div className="flex h-7 items-center gap-2 px-2">
-              <Skeleton className="size-4 shrink-0 rounded-sm" />
-              <Skeleton className="h-4 w-28" />
-            </div>
-            <div
-              data-testid="project-detail-skeleton-tabs"
-              className="flex shrink-0 items-center self-stretch"
-            >
-              <div className="flex h-full items-center px-2.5">
-                <Skeleton className="h-3.5 w-14" />
-              </div>
-              <div className="flex h-full items-center px-2.5">
-                <Skeleton className="h-3.5 w-14" />
-              </div>
-              <div className="flex h-full items-center px-2.5">
-                <Skeleton className="h-3.5 w-12" />
-              </div>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Skeleton className="size-7 rounded-md" />
-          </div>
-        </PageHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable_both-edges]">
-          <div className={OBJECT_PAGE_BODY}>
-            <div className="flex items-center gap-3">
-              <Skeleton className="size-12 shrink-0 rounded-xl" />
-              <Skeleton className="h-7 w-56" />
-            </div>
-            <div className="space-y-2">
-              <div className="flex h-7 items-center">
-                <Skeleton className="h-4 w-24" />
-              </div>
-              <div className="space-y-2">
-                <Skeleton className="h-4 w-full" />
-                <Skeleton className="h-4 w-5/6" />
-                <Skeleton className="h-4 w-2/3" />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <div className="flex h-7 items-center">
-                <Skeleton className="h-4 w-24" />
-              </div>
-              <Skeleton className="h-14 w-full rounded-lg" />
-            </div>
-          </div>
-        </div>
+    <div className="flex min-h-8 items-center gap-2 rounded-md px-2 -mx-2 hover:bg-accent/50 transition-colors">
+      <span className="w-16 shrink-0 text-caption text-muted-foreground">{label}</span>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 text-caption truncate">
+        {children}
       </div>
-      {sidebarOpen && (
-        <div
-          data-testid="project-detail-skeleton-sidebar"
-          className={cn(
-            "hidden shrink-0 overflow-hidden border-l p-4 [scrollbar-gutter:stable] md:block",
-            restoredSidebarPercent === undefined
-              ? "w-80"
-              : "min-w-[260px] max-w-[420px]",
-          )}
-          style={
-            restoredSidebarPercent !== undefined
-              ? { width: `${restoredSidebarPercent}%` }
-              : undefined
-          }
-        >
-          <div className="space-y-5">
-            <div>
-              <div className="mb-2 flex items-center px-2 py-1">
-                <Skeleton className="h-3.5 w-20" />
-              </div>
-              <div className="space-y-0.5 pl-2">
-                {Array.from({ length: PROJECT_SIDEBAR_PROPERTY_ROWS }, (_, i) => (
-                  <div key={i} className="flex min-h-8 items-center gap-2">
-                    <Skeleton className="h-3 w-16 shrink-0" />
-                    <Skeleton className="h-4 w-24" />
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div>
-              <div className="mb-2 flex items-center px-2 py-1">
-                <Skeleton className="h-3.5 w-16" />
-              </div>
-              <div className="space-y-2.5 pl-2">
-                {Array.from({ length: PROJECT_SIDEBAR_ACTIVITY_ROWS }, (_, i) => (
-                  <Skeleton key={i} className="h-8 w-full" />
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
 // ProjectDetail
+// ---------------------------------------------------------------------------
 
 export function ProjectDetail({ projectId }: { projectId: string }) {
+  return (
+    <ResearchProjectRenderContextProvider projectId={projectId}>
+      <ProjectDetailContent key={projectId} projectId={projectId} />
+    </ResearchProjectRenderContextProvider>
+  );
+}
+
+function ProjectDetailContent({ projectId }: { projectId: string }) {
   const { t } = useT("projects");
-  const { t: tCommon } = useT("common");
+  const statusLabels = useProjectStatusLabels();
+  const priorityLabels = useProjectPriorityLabels();
   const wsId = useWorkspaceId();
-  const { data: workspaceList = [] } = useQuery(workspaceListOptions());
-  const workbenchEnabled =
-    workspaceList.find((w) => w.id === wsId)?.feature_flags?.[MULTICA_V1_FLAG] === true;
   const wsPaths = useWorkspacePaths();
   const router = useNavigation();
+  const { data: project, isLoading } = useQuery(projectDetailOptions(wsId, projectId));
+  const mode = project?.mode === "research" ? "research" : "development";
+  const isResearch = mode === "research";
+  const requestedView = router.searchParams.get("view");
+  const requestedNode = router.searchParams.get("node");
+  const requestedEntity = router.searchParams.get("entity");
+  const requestedReport = parseReportParam(router.searchParams.get("report"));
+  const hasReportParam = router.searchParams.has("report");
+  const requestedCoordination = router.searchParams.get("coordination");
+  const detailTab: ProjectDetailTab = requestedView === "home" && requestedCoordination
+    ? "coordination"
+    : requestedView === "home" || requestedView === "issues" || requestedView === "files"
+      ? requestedView
+      : isResearch && (requestedView === "chat" || requestedView === "swimlanes" || requestedView === "consensus" || requestedView === "reports")
+        ? requestedView
+        : isResearch ? "tree" : "home";
+  const inTree = detailTab === "tree" || detailTab === "chat";
+  const frontOnly = router.searchParams.get("front") === "1";
+  const hideFinished = router.searchParams.get("unfinished") === "1";
+  const filters = useMemo(() => ({ frontOnly, hideFinished }), [frontOnly, hideFinished]);
+  const [focusRequest, setFocusRequest] = useState(0);
+  const projectViewHref = useCallback((view: ProjectDetailTab, selection?: { node?: string | null; entity?: string }) => {
+    const params = new URLSearchParams(router.searchParams);
+    params.set("view", view === "coordination" ? "home" : view);
+    params.delete("chat");
+    for (const name of ["report", "coordination", "event", "with"]) params.delete(name);
+    if (view === "coordination") params.set("coordination", "topology");
+    if (selection?.node) params.set("node", selection.node);
+    else params.delete("node");
+    if (selection?.entity) params.set("entity", selection.entity);
+    else params.delete("entity");
+    return `${wsPaths.projectDetail(projectId)}?${params}`;
+  }, [projectId, router, wsPaths]);
+  const navigateView = (view: ProjectDetailTab, selection?: { node?: string | null; entity?: string }) => {
+    router.replace(projectViewHref(view, selection));
+  };
+  const coordinationHref = ({ view, selection }: CoordinationState) => {
+    const params = new URLSearchParams(projectViewHref("home").split("?")[1]);
+    params.set("coordination", view);
+    if (selection.exchange) params.set("event", selection.exchange);
+    if (selection.conversation) params.set("with", selection.conversation);
+    return `${wsPaths.projectDetail(projectId)}?${params}`;
+  };
+  const openTreeNode = (node: string | null) => {
+    if (detailTab === "tree" && requestedNode === node) setFocusRequest((request) => request + 1);
+    else navigateView("tree", { node });
+  };
+  const openNodeSwimlanes = (node: string) => navigateView("swimlanes", { node });
+  const openConsensus = (entity: string) => navigateView("consensus", { entity });
+  const updateSwimlaneFilters = ({ frontOnly, hideFinished }: SwimlaneFilters) => {
+    const params = new URLSearchParams(router.searchParams);
+    if (frontOnly) params.set("front", "1");
+    else params.delete("front");
+    if (hideFinished) params.set("unfinished", "1");
+    else params.delete("unfinished");
+    if (detailTab === "swimlanes") params.delete("node");
+    const query = params.toString();
+    router.replace(`${wsPaths.projectDetail(projectId)}${query ? `?${query}` : ""}`);
+  };
   const userId = useAuthStore((s) => s.user?.id);
-  // A delayed click must never fall back to a different member's session,
-  // initiate a new conversation, or render a stale transcript during revalidation.
-  const target = router.searchParams.get("chat");
-  const alert = router.searchParams.get("alert");
-  const destination = useQuery({
-    queryKey: ["project-chat-target", wsId, userId, projectId, target, alert],
-    queryFn: () => api.projectChatActivity({ workspaceId: wsId }, target!),
-    enabled: !!target && !!userId && workbenchEnabled,
-    retry: false,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-  });
-  const deleteProject = useDeleteProject();
-  const deleted = deleteProject.isSuccess && deleteProject.variables === projectId;
-  const { requestArchive, dialog: archiveDialog } = useArchiveProjects();
-  const restore = useRestoreProjects();
-  const offerArchive = useOfferArchiveOnComplete();
-  const { data: project, isLoading } = useQuery({
-    ...projectDetailOptions(wsId, projectId),
-    enabled: !deleted,
-  });
-  useRegisterCommandBarContext(
-    useMemo(() => (project ? { kind: "project", project } : null), [project]),
-  );
   const recordRecentContext = useRecentContextStore((s) => s.recordVisit);
   useEffect(() => {
     if (project) {
@@ -271,110 +203,44 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       });
     }
   }, [project?.id, project?.title, project?.description, project?.icon, project?.status, recordRecentContext, wsId]);
+  const issueTab = useIssuesScope(`project:${projectId}`);
   const issueScope = useMemo(
-    () => ({ type: "project" as const, projectId }),
-    [projectId],
+    () => ({ type: "project" as const, projectId, actorKind: issueTab }),
+    [projectId, issueTab],
   );
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
+  const { getActorName } = useActorName();
   const updateProject = useUpdateProject();
-  const paidFeatureError = usePaidFeatureErrorMessage();
-  const deleting = deleteProject.isPending;
+  const deleteProject = useDeleteProject();
   const { data: pinnedItems = [] } = useQuery({
     ...pinListOptions(wsId, userId ?? ""),
     enabled: !!userId,
   });
   const isPinned = pinnedItems.some((p) => p.item_type === "project" && p.item_id === projectId);
-  const role = members.find((m) => m.user_id === userId)?.role ?? null;
-  // A guest (MUL-9420) reads the project, follows it and pins it; it changes
-  // nothing about it.
-  const guest = role === "guest";
-  const canDelete = !!project && canDeleteProject(project, userId ?? null, role, agents);
+  const isWorkspaceAdmin = useMemo(() => {
+    if (!userId) return false;
+    const me = members.find((m) => m.user_id === userId);
+    return me?.role === "owner" || me?.role === "admin";
+  }, [members, userId]);
   const createPin = useCreatePin();
   const deletePinMut = useDeletePin();
-  const { data: isSubscribed = false } = useQuery({
-    ...projectSubscriptionOptions(wsId, projectId),
-    enabled: !!project,
-  });
-  const setSubscription = useSetProjectSubscription();
-  const handleToggleSubscription = () => {
-    setSubscription.mutate(
-      { id: projectId, subscribed: !isSubscribed },
-      {
-        onSuccess: (subscribed) => {
-          if (subscribed) toast.success(t(($) => $.detail.toast_subscribed));
-        },
-        onError: () => toast.error(t(($) => $.detail.toast_subscription_failed)),
-      },
-    );
-  };
-  const isMobileViewport = useMobileBreakpoint();
-  const breakpointReady = isMobileViewport !== undefined;
-  const isMobile = isMobileViewport === true;
+  const descEditorRef = useRef<ContentEditorRef>(null);
+  const isMobile = useIsMobile();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  // An Overview title edit that has not been saved yet, lifted here so a
-  // layout switch that remounts the page body keeps it. Once the title is
-  // saved (or changed elsewhere) the project's own title is the source again.
-  const [titleDraft, setTitleDraft] = useState<string | undefined>(undefined);
-  const projectTitle = project?.title;
-  useEffect(() => {
-    setTitleDraft(undefined);
-  }, [projectId, projectTitle]);
-
-  // Overview / Issues. An explicit ?tab= wins and is remembered; otherwise the
-  // project opens on the tab this person last left it on.
-  const tabParam = router.searchParams.get("tab");
-  const requestedLayout = router.searchParams.get("layout") ?? router.searchParams.get("mode");
-  const linkedLayout = (["board", "list", "table", "swimlane", "gantt"] as const)
-    .find((mode) => mode === requestedLayout);
-  // Layout links get an isolated store so following one cannot change the next ordinary visit.
-  const linkedStore = useMemo(
-    () => workbenchEnabled && linkedLayout ? createScopedIssueViewStore({ viewMode: linkedLayout }) : undefined,
-    // A second project with the same layout must not inherit this temporary store.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [workbenchEnabled, linkedLayout, projectId],
-  );
-  // Both platforms can write an in-memory view into a bare project URL
-  // after mount. Only an incoming view link should override the saved surface.
-  const viewParam = router.searchParams.get("view");
-  const [arrival, setArrival] = useState(() => ({ projectId, view: viewParam }));
-  if (arrival.projectId !== projectId) setArrival({ projectId, view: viewParam });
-  const linkedIssues = !!linkedLayout || (!!viewParam && viewParam === arrival.view);
-  const rememberedTab = useProjectTabStore((s) => s.lastTab[projectId]);
-  const rememberTab = useProjectTabStore((s) => s.remember);
-  const tab: ProjectTab = isProjectTab(tabParam)
-    ? tabParam
-    : workbenchEnabled ? "issues" : defaultProjectTab(rememberedTab, project?.issue_count ?? 0);
-  useEffect(() => {
-    if (!workbenchEnabled && isProjectTab(tabParam)) rememberTab(projectId, tabParam);
-  }, [projectId, tabParam, rememberTab, workbenchEnabled]);
-  const handleTabChange = useCallback(
-    (next: ProjectTab) => {
-      rememberTab(projectId, next);
-      if (next === "overview" || next === "issues") {
-        saveWorkbenchTab(projectId, next);
-      }
-      const params = new URLSearchParams(router.searchParams);
-      params.set("tab", next);
-      router.replace(`${router.pathname}?${params.toString()}`);
-    },
-    [projectId, rememberTab, router],
-  );
-  const handleOpenWorkbenchActivity = useCallback(() => {
-    const currentTab = router.searchParams.get("tab");
-    if (currentTab === "activity") return;
-    const params = new URLSearchParams(router.searchParams);
-    params.set("tab", "activity");
-    const nextPath = currentPath({ ...router, searchParams: params });
-    // Replace when already on ?tab=overview so closing the drawer still pops in one Back step.
-    if (currentTab === "overview") router.replace(nextPath);
-    else router.push(nextPath);
-  }, [router]);
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [propertiesOpen, setPropertiesOpen] = useState(true);
+  const [progressOpen, setProgressOpen] = useState(true);
+  const [descriptionOpen, setDescriptionOpen] = useState(true);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [managerRequest, setManagerRequest] = useState(0);
+  const [openManagerIssueId, setOpenManagerIssueId] = useState<string | null>(null);
 
   // Sidebar panel
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
-    id: PROJECT_DETAIL_LAYOUT_ID,
+    id: "multica_project_detail_layout",
   });
+  const sidebarRef = usePanelRef();
   const rightSidebarShortcutTargetRef = useRef<HTMLDivElement | null>(null);
   const desktopSidebarInitialOpen = getAnimatedRightSidebarInitialOpen(
     true,
@@ -386,456 +252,619 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   // with its modal backdrop and locking scroll — leaving the page unresponsive.
   const {
     open: desktopSidebarOpen,
-    defaultOpen: sidebarDefaultOpen,
-    toggle: toggleDesktopSidebar,
-    panelRef: sidebarRef,
-    contentRef: sidebarContentRef,
+    visualOpen: desktopSidebarVisualOpen,
+    motionEnabled: desktopSidebarMotionEnabled,
+    beginToggle: beginDesktopSidebarToggle,
     handleResize: handleDesktopSidebarResize,
   } = useAnimatedRightSidebarState(desktopSidebarInitialOpen);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const sidebarOpen = !breakpointReady ? false : isMobile ? mobileSidebarOpen : desktopSidebarOpen;
-  const [workflowSheetOpen, setWorkflowSheetOpen] = useState(false);
-  // The flow panel is its own modal sheet; it can't stack over the mobile sidebar sheet.
-  const openWorkflowSheet = useCallback(() => {
+  const openManagerPanel = () => {
     setMobileSidebarOpen(false);
-    setWorkflowSheetOpen(true);
-  }, []);
+    if (detailTab === "tree") setManagerRequest((count) => count + 1);
+    else if (isResearch) router.push(projectViewHref("chat"));
+    else setOpenManagerIssueId(project?.manager_issue_id ?? null);
+  };
+  // Give the tree and Home the full content width.
+  const useSheet = isMobile || detailTab !== "issues";
+  const sidebarOpen = useSheet ? mobileSidebarOpen : desktopSidebarOpen;
 
   useEffect(() => {
-    if (isMobile) {
-      setMobileSidebarOpen(false);
-    }
-  }, [isMobile]);
+    setMobileSidebarOpen(false);
+  }, [isMobile, detailTab]);
 
   const handleToggleSidebar = useCallback(() => {
-    if (!breakpointReady) return;
-    if (isMobile) {
+    if (useSheet) {
       setMobileSidebarOpen((open) => !open);
       return;
     }
 
-    toggleDesktopSidebar();
-  }, [toggleDesktopSidebar, breakpointReady, isMobile]);
+    const panel = sidebarRef.current;
+    if (!panel) return;
+    const nextOpen = panel.isCollapsed();
+    beginDesktopSidebarToggle(nextOpen);
+    window.requestAnimationFrame(() => {
+      if (nextOpen) panel.expand();
+      else panel.collapse();
+    });
+  }, [beginDesktopSidebarToggle, useSheet, sidebarRef]);
 
   useRightSidebarShortcut(rightSidebarShortcutTargetRef, handleToggleSidebar);
 
-  // Both titles share a queue: a failed optimistic rollback must settle
-  // before the next name or icon update snapshots the project.
-  const identityWrites = useRef(Promise.resolve());
-  const saveIdentity = (change: UpdateProjectRequest) => {
-    const save = async () => {
-      try {
-        if (!onlineManager.isOnline()) throw new Error(t(($) => $.detail.identity_offline));
-        await updateProject.mutateAsync({ id: projectId, ...change });
-      } catch (error) {
-        toast.error(t(($) => $.detail.identity_failed), {
-          description: error instanceof Error ? error.message : undefined,
-          action: { label: t(($) => $.workbench.overview_retry), onClick: () => saveIdentity(change) },
-        });
-      }
-    };
-    identityWrites.current = identityWrites.current.then(save);
-  };
-
   // Lead popover
+  const [leadOpen, setLeadOpen] = useState(false);
+  const [leadFilter, setLeadFilter] = useState("");
+  const leadQuery = leadFilter.toLowerCase();
+  const filteredMembers = members.filter((m) => m.name.toLowerCase().includes(leadQuery) || matchesPinyin(m.name, leadQuery));
+  const filteredAgents = agents.filter((a) => !a.archived_at && (a.name.toLowerCase().includes(leadQuery) || matchesPinyin(a.name, leadQuery)));
 
   const handleUpdateField = useCallback(
     (data: Parameters<typeof updateProject.mutate>[0] extends { id: string } & infer R ? R : never) => {
       if (!project) return;
-      // Field edits roll back silently; a plan refusal (a lead who would join
-      // a private project) needs saying why.
-      updateProject.mutateAsync({ id: project.id, ...data }).catch((err: unknown) => {
-        if (isFeatureLockedError(err)) toast.error(paidFeatureError(err, ""));
-      });
+      updateProject.mutate({ id: project.id, ...data });
     },
-    [project, updateProject, paidFeatureError],
+    [project, updateProject],
   );
-
-  const handleStatusChange = useCallback(
-    (status: ProjectStatus) => {
-      if (!project) return;
-      handleUpdateField({ status });
-      offerArchive(project, status);
-    },
-    [project, handleUpdateField, offerArchive],
-  );
+  const modeLabels: Record<ProjectMode, string> = {
+    development: t(($) => $.detail.mode_development),
+    research: t(($) => $.detail.mode_research),
+  };
+  const changeMode = (nextMode: ProjectMode) => {
+    if (nextMode === mode) return;
+    updateProject.mutate({ id: projectId, mode: nextMode }, {
+      onSuccess: () => {
+        setMobileSidebarOpen(false);
+        router.replace(wsPaths.projectDetail(projectId));
+      },
+      onError: () => toast.error(t(($) => $.detail.toast_mode_update_failed)),
+    });
+  };
 
   const handleDelete = useCallback(() => {
-    if (!project || deleteProject.isPending) return;
+    if (!project) return;
     deleteProject.mutate(project.id, {
       onSuccess: () => {
-        setDeleteDialogOpen(false);
         toast.success(t(($) => $.detail.toast_project_deleted));
         router.push(wsPaths.projects());
       },
-      onError: (err) =>
-        toast.error(
-          err instanceof ProjectDeletionOfflineError
-            ? t(($) => $.delete_dialog.offline_error)
-            : err instanceof Error ? err.message : String(err),
-        ),
     });
   }, [project, deleteProject, router, wsPaths, t]);
 
-  if (isLoading || deleted || (target && destination.isLoading)) {
-    return <ProjectDetailSkeleton sidebar={!isMobile && desktopSidebarOpen} />;
-  }
-
-  if (!project || (target && (!workbenchEnabled || !destination.isSuccess ||
-      destination.data[0]?.project_id !== projectId || destination.data[0]?.session_id !== target ||
-      project.chat_session_id !== target ||
-      project.chat_session_owner_id !== userId))) {
+  if (isLoading) {
     return (
-      <div className="flex h-full flex-col">
-        <CollectionPageState
-          icon={FileQuestion}
-          title={t(($) => $.detail.not_found)}
-          description={t(($) => $.detail.not_found_description)}
-          actions={
-            <AppLink
-              href={wsPaths.projects()}
-              className={buttonVariants({ variant: "outline", size: "sm" })}
-            >
-              {t(($) => $.detail.back_to_list)}
-            </AppLink>
-          }
-        />
+      <div className="mx-auto w-full max-w-4xl px-8 py-10 space-y-4">
+        <Skeleton className="h-5 w-32" />
+        <Skeleton className="h-8 w-64" />
+        <Skeleton className="h-4 w-96" />
+        <Skeleton className="h-40 w-full mt-8" />
       </div>
     );
   }
 
-  const archived = !!project.archived_at;
+  if (!project) {
+    return <div className="flex items-center justify-center h-full text-muted-foreground">{t(($) => $.detail.not_found)}</div>;
+  }
+
+  const issueMetrics = getProjectIssueMetrics(project);
+  const statusCfg = PROJECT_STATUS_CONFIG[project.status];
 
   const sidebarContent = (
     <div className="space-y-5">
-      <ProjectPropertiesPanel
-        project={project}
-        onUpdate={handleUpdateField}
-        onStatusChange={handleStatusChange}
-        onOpenWorkflow={openWorkflowSheet}
-        readOnly={guest}
-      />
-      <ProjectInsights
-        project={project}
-        onShowActivity={() => {
-          setMobileSidebarOpen(false);
-          handleTabChange("activity");
-        }}
-      />
-    </div>
-  );
-
-  const hasProjectChat =
-    Boolean(project.lead_agent_id) && Boolean(project.chat_session_id);
-  const isProjectChatOwner =
-    !project.chat_session_owner_id ||
-    (Boolean(userId) && project.chat_session_owner_id === userId);
-  // Without a chat of their own, a person picks a Lead Agent inside the
-  // workbench. An archived project cannot start one.
-  const canUseProjectChat = isProjectChatOwner && (hasProjectChat || !archived);
-
-  const showWorkbench =
-    workbenchEnabled &&
-    !guest &&
-    breakpointReady &&
-    canUseProjectChat;
-
-  const projectMenu = (
-    <>
-      {!guest && !showWorkbench && (
-        <DropdownMenuItem
-          onClick={() =>
-            useModalStore
-              .getState()
-              .open("project-rename", {
-                projectId: project.id,
-                title: project.title,
-              })
-          }
-        >
-          <Pencil className="h-3.5 w-3.5" />
-          {t(($) => $.detail.rename_action)}
-        </DropdownMenuItem>
-      )}
-      <DropdownMenuItem onClick={() => {
-        void copyText(router.getShareableUrl(currentPath(router))).then((ok) => {
-          if (ok) toast.success(t(($) => $.detail.toast_link_copied));
-        });
-      }}>
-        <Link2 className="h-3.5 w-3.5" />
-        {t(($) => $.detail.copy_link)}
-      </DropdownMenuItem>
-      {router.openInDesktop && (
-        <DropdownMenuItem onClick={() => router.openInDesktop?.(currentPath(router))}>
-          <Monitor className="h-3.5 w-3.5" />
-          {tCommon(($) => $.navigation.open_in_desktop)}
-        </DropdownMenuItem>
-      )}
-      <DropdownMenuItem onClick={() => {
-        const { text, html } = titleLinkPayload(
-          project.title,
-          router.getShareableUrl(currentPath(router)),
-        );
-        void copyTextAndHtml(text, html).then((ok) => {
-          if (ok) {
-            toast.success(t(($) => $.detail.toast_title_link_copied));
-          } else {
-            toast.error(t(($) => $.detail.toast_title_link_copy_failed));
-          }
-        });
-      }}>
-        <Type className="h-3.5 w-3.5" />
-        {t(($) => $.detail.copy_title_as_link)}
-      </DropdownMenuItem>
-      <DropdownMenuItem onClick={() => {
-        if (isPinned) {
-          deletePinMut.mutate({ itemType: "project", itemId: projectId });
-        } else {
-          createPin.mutate({ item_type: "project", item_id: projectId });
-        }
-      }}>
-        <PinToggleIcon pinned={isPinned} className="size-3.5" />
-        {isPinned ? t(($) => $.detail.unpin_tooltip) : t(($) => $.detail.pin_tooltip)}
-      </DropdownMenuItem>
-      <DropdownMenuItem
-        disabled={setSubscription.isPending}
-        onClick={handleToggleSubscription}
-      >
-        <BellToggleIcon active={isSubscribed} className="size-3.5" />
-        {isSubscribed ? t(($) => $.detail.unsubscribe_action) : t(($) => $.detail.subscribe_action)}
-      </DropdownMenuItem>
-      {showWorkbench && (
-        <DropdownMenuItem
-          data-testid="project-workbench-activity-menu-item"
-          onClick={handleOpenWorkbenchActivity}
-        >
-          <Activity className="h-3.5 w-3.5" />
-          {t(($) => $.detail.tab_activity)}
-        </DropdownMenuItem>
-      )}
-      {!guest && (
-        <>
-          <ProjectWorkflowMenuItem project={project} onOpen={() => setWorkflowSheetOpen(true)} />
-          <DropdownMenuSeparator />
-          {archived ? (
-            <DropdownMenuItem onClick={() => restore(project)}>
-              <ArchiveRestore className="h-3.5 w-3.5" />
-              {t(($) => $.detail.restore_action)}
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem onClick={() => requestArchive([project])}>
-              <Archive className="h-3.5 w-3.5" />
-              {t(($) => $.detail.archive_action)}
-            </DropdownMenuItem>
-          )}
-        </>
-      )}
-      {canDelete && (
-        <DropdownMenuItem
-          variant="destructive"
-          disabled={deleting}
-          aria-busy={deleting}
-          onClick={() => setDeleteDialogOpen(true)}
-        >
-          {deleting ? <Spinner className="size-3.5" aria-hidden="true" /> : <Trash2 className="h-3.5 w-3.5" />}
-          {t(($) => $.detail.delete_action)}
-        </DropdownMenuItem>
-      )}
-    </>
-  );
-
-  const sidebarToggle = (
-    <div className="flex items-center gap-1.5">
-      {workbenchEnabled && guest && (
-        <Tooltip>
-          <TooltipTrigger
+      {/* Icon + Title */}
+      <div>
+        <Popover open={iconPickerOpen} onOpenChange={setIconPickerOpen}>
+          <PopoverTrigger
             render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-disabled
-                data-testid="project-guest-chat-note"
-                aria-label={t(($) => $.workbench.guest_chat_note)}
-                className="text-faint-foreground"
+              <button
+                type="button"
+                className="text-display-sm cursor-pointer rounded-lg p-1 -ml-1 hover:bg-accent/60 transition-colors"
+                title={t(($) => $.detail.icon_tooltip)}
               >
-                <MessageSquare className="size-3.5" />
-              </Button>
+                {project.icon || "📁"}
+              </button>
             }
           />
-          <TooltipContent side="bottom">{t(($) => $.workbench.guest_chat_note)}</TooltipContent>
-        </Tooltip>
-      )}
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className={sidebarOpen ? "text-foreground" : "text-muted-foreground"}
-              aria-label={t(($) => $.detail.sidebar_tooltip)}
-              aria-expanded={sidebarOpen}
-              data-sidebar-open={sidebarOpen ? "true" : "false"}
-              onClick={handleToggleSidebar}
-            >
-              <SidebarToggleIcon side="right" open={sidebarOpen} />
-            </Button>
-          }
-        />
-        <TooltipContent side="bottom">{t(($) => $.detail.sidebar_tooltip)}</TooltipContent>
-      </Tooltip>
-    </div>
-  );
-
-  const projectTabs = (
-    <ProjectTabs tab={tab} onTabChange={handleTabChange} issueCount={project.issue_count} />
-  );
-
-  const detailContent = (
-    <div ref={rightSidebarShortcutTargetRef} className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-      {tab !== "issues" ? (
-        <>
-          <ProjectOverviewHeader
-            project={project}
-            tabs={projectTabs}
-            menu={projectMenu}
-            badge={archived ? <ArchivedProjectTag /> : undefined}
-            trailing={sidebarToggle}
-          />
-          {archived && (
-            <div className={cn("shrink-0 pt-2", PAGE_GUTTER)}>
-              <ArchivedProjectNotice project={project} readOnly={guest} />
-            </div>
-          )}
-          {tab === "overview" ? (
-            <ProjectOverviewBody
-              project={project}
-              onUpdate={handleUpdateField}
-              titleDraft={titleDraft}
-              onTitleDraftChange={setTitleDraft}
-              readOnly={guest}
+          <PopoverContent align="start" className="w-auto p-0">
+            <EmojiPicker
+              onSelect={(emoji) => {
+                handleUpdateField({ icon: emoji });
+                setIconPickerOpen(false);
+              }}
             />
-          ) : (
-            <ProjectActivityPage projectId={project.id} />
-          )}
-        </>
-      ) : (
-        <IssueSurface
-          overrideStore={linkedStore}
-          scope={issueScope}
-          modes={["board", "list", "table", "swimlane", "gantt"]}
-          allowCreate={!archived}
-          renderHeader={({ controller }) => (
-            <>
-              <IssueViewHeader
-                controller={controller}
-                base={{ kind: "project", project }}
-                baseBadge={archived ? <ArchivedProjectTag /> : undefined}
-                hideCreate={archived}
-                afterTitle={projectTabs}
-                baseMenu={projectMenu}
-                trailing={sidebarToggle}
-              />
-              {archived && (
-                <div className={cn("shrink-0 pt-2", PAGE_GUTTER)}>
-                  <ArchivedProjectNotice project={project} readOnly={guest} />
-                </div>
-              )}
-            </>
-          )}
+          </PopoverContent>
+        </Popover>
+        <TitleEditor
+          key={`title-${projectId}`}
+          defaultValue={project.title}
+          placeholder={t(($) => $.detail.title_placeholder)}
+          className="mt-2 w-full text-title-sm font-semibold leading-snug tracking-tight"
+          onBlur={(value) => {
+            const trimmed = value.trim();
+            if (trimmed && trimmed !== project.title) handleUpdateField({ title: trimmed });
+          }}
         />
-      )}
-    </div>
-  );
+      </div>
 
-  const mobileSidebar = (
-    <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
-      <SheetContent side="right" showCloseButton={false} className="w-[320px] overflow-y-auto p-4">
-        {sidebarContent}
-      </SheetContent>
-    </Sheet>
-  );
+      {/* Properties */}
+      <div>
+        <button
+          type="button"
+          className={`flex w-full items-center gap-1 rounded-md px-2 py-1 text-caption font-medium transition-colors mb-2 hover:bg-accent/70 ${propertiesOpen ? "" : "text-muted-foreground hover:text-foreground"}`}
+          onClick={() => setPropertiesOpen(!propertiesOpen)}
+        >
+          {t(($) => $.detail.section_properties)}
+          <ChevronRight className={`!size-3 shrink-0 stroke-[2.5] text-muted-foreground transition-transform ${propertiesOpen ? "rotate-90" : ""}`} />
+        </button>
+        {propertiesOpen && <div className="space-y-0.5 pl-2">
+          <PropRow label={t(($) => $.detail.prop_mode)}>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={<Button
+                  variant="ghost"
+                  size="xs"
+                  className="-ml-2"
+                  aria-label={t(($) => $.detail.prop_mode)}
+                  disabled={updateProject.isPending}
+                />}
+              >
+                {modeLabels[mode]}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {(["development", "research"] as const).map((item) => (
+                  <DropdownMenuItem key={item} onClick={() => changeMode(item)}>
+                    {modeLabels[item]}
+                    {item === mode && <Check className="ml-auto size-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </PropRow>
+          <PropRow label={t(($) => $.table.status)}>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <button type="button" className="inline-flex items-center gap-1.5 text-caption hover:text-foreground transition-colors">
+                    <span className={cn("size-2 rounded-full", statusCfg.dotColor)} />
+                    <span>{statusLabels[project.status]}</span>
+                  </button>
+                }
+              />
+              <DropdownMenuContent align="start" className="w-44">
+                {PROJECT_STATUS_ORDER.map((s) => (
+                  <DropdownMenuItem key={s} onClick={() => handleUpdateField({ status: s as ProjectStatus })}>
+                    <span className={cn("size-2 rounded-full", PROJECT_STATUS_CONFIG[s].dotColor)} />
+                    <span>{statusLabels[s]}</span>
+                    {s === project.status && <Check className="ml-auto h-3.5 w-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </PropRow>
+          <PropRow label={t(($) => $.table.priority)}>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <button type="button" className="inline-flex items-center gap-1.5 text-caption hover:text-foreground transition-colors">
+                    <PriorityIcon priority={project.priority} />
+                    <span>{priorityLabels[project.priority]}</span>
+                  </button>
+                }
+              />
+              <DropdownMenuContent align="start" className="w-44">
+                {PROJECT_PRIORITY_ORDER.map((p) => (
+                  <DropdownMenuItem key={p} onClick={() => handleUpdateField({ priority: p as ProjectPriority })}>
+                    <PriorityIcon priority={p} />
+                    <span>{priorityLabels[p]}</span>
+                    {p === project.priority && <Check className="ml-auto h-3.5 w-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </PropRow>
+          <PropRow label={t(($) => $.table.lead)}>
+            <Popover open={leadOpen} onOpenChange={(v) => { setLeadOpen(v); if (!v) setLeadFilter(""); }}>
+              <PopoverTrigger
+                render={
+                  <button type="button" className="inline-flex items-center gap-1.5 text-caption hover:text-foreground transition-colors">
+                    {project.lead_type && project.lead_id ? (
+                      <>
+                        <ActorAvatar actorType={project.lead_type} actorId={project.lead_id} size="sm" enableHoverCard showStatusDot />
+                        <span className="cursor-pointer">{getActorName(project.lead_type, project.lead_id)}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">{t(($) => $.lead.no_lead)}</span>
+                    )}
+                  </button>
+                }
+              />
+              <PopoverContent align="start" className="w-52 p-0">
+                <div className="px-2 py-1.5 border-b">
+                  <input
+                    type="text"
+                    value={leadFilter}
+                    onChange={(e) => setLeadFilter(e.target.value)}
+                    placeholder={t(($) => $.lead.assign_placeholder)}
+                    className="w-full bg-transparent text-body placeholder:text-muted-foreground outline-none"
+                  />
+                </div>
+                <div className="p-1 max-h-60 overflow-y-auto">
+                  <button
+                    type="button"
+                    onClick={() => { handleUpdateField({ lead_type: null, lead_id: null }); setLeadOpen(false); }}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-body hover:bg-accent transition-colors"
+                  >
+                    <UserMinus className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="text-muted-foreground">{t(($) => $.lead.no_lead)}</span>
+                  </button>
+                  {filteredMembers.length > 0 && (
+                    <>
+                      <div className="px-2 pt-2 pb-1 text-caption font-medium text-muted-foreground uppercase tracking-wider">{t(($) => $.lead.members_group)}</div>
+                      {filteredMembers.map((m) => (
+                        <button
+                          type="button"
+                          key={m.user_id}
+                          onClick={() => { handleUpdateField({ lead_type: "member", lead_id: m.user_id }); setLeadOpen(false); }}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-body hover:bg-accent transition-colors"
+                        >
+                          <ActorAvatar actorType="member" actorId={m.user_id} size="sm" />
+                          <span>{m.name}</span>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {filteredAgents.length > 0 && (
+                    <>
+                      <div className="px-2 pt-2 pb-1 text-caption font-medium text-muted-foreground uppercase tracking-wider">{t(($) => $.lead.agents_group)}</div>
+                      {filteredAgents.map((a) => (
+                        <button
+                          type="button"
+                          key={a.id}
+                          onClick={() => { handleUpdateField({ lead_type: "agent", lead_id: a.id }); setLeadOpen(false); }}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-body hover:bg-accent transition-colors"
+                        >
+                          <ActorAvatar actorType="agent" actorId={a.id} size="sm" showStatusDot />
+                          <span>{a.name}</span>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {filteredMembers.length === 0 && filteredAgents.length === 0 && leadFilter && (
+                    <div className="px-2 py-3 text-center text-body text-muted-foreground">{t(($) => $.lead.no_results)}</div>
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </PropRow>
+          <PropRow label={t(($) => $.detail.prop_manager)}>
+            <ProjectManagerProperty wsId={wsId} project={project} onOpenManager={openManagerPanel} />
+          </PropRow>
+          <PropRow label={t(($) => $.detail.prop_start_date)}>
+            <ProjectStartDatePicker startDate={project.start_date} onUpdate={handleUpdateField} />
+          </PropRow>
+          <PropRow label={t(($) => $.detail.prop_due_date)}>
+            <ProjectDueDatePicker dueDate={project.due_date} onUpdate={handleUpdateField} />
+          </PropRow>
+        </div>}
+      </div>
 
-  // Match IssueDetail: a narrow viewport gets a plain flex container and a
-  // Sheet sidebar. Keeping ResizablePanelGroup mounted (even with the handle
-  // hidden) still intercepts touch scrolling on mobile.
-  // Until the breakpoint is known, skip the desktop group so it cannot flash
-  // or rewrite the saved split at a narrow width. The first render must also
-  // match SSR, so we do not read window here.
-  const projectPage = showWorkbench ? (
-    <Suspense fallback={<ProjectDetailSkeleton sidebar={false} />}>
-      <ProjectWorkbench
-        key={project.id}
-        linkedStore={linkedStore}
-        openConversation={!!target || tabParam === "chat"}
-        initialTasks={!target && tabParam !== "chat" && (linkedIssues || tabParam === "issues")}
-        openTasks={!target && tabParam !== "chat" && (tabParam === "issues" || (linkedIssues && !tabParam))}
-        openPanel={!target && (tabParam === "overview" || tabParam === "activity") ? tabParam : undefined}
-        isMobile={isMobile}
-        project={project}
-        onUpdate={(change) => {
-          if (change.title !== undefined || change.icon !== undefined) saveIdentity(change);
-          else handleUpdateField(change);
-        }}
-        onStatusChange={handleStatusChange}
-        onOpenWorkflow={openWorkflowSheet}
-        menu={projectMenu}
-      />
-    </Suspense>
-  ) : !breakpointReady ? (
-    <div data-mc="object-page" data-type="project" data-testid="project-layout-pending" className="flex min-h-0 min-w-0 flex-1">
-      {detailContent}
+      {/* Progress */}
+      {issueMetrics.totalCount > 0 && (() => {
+        const pct = Math.round((issueMetrics.completedCount / issueMetrics.totalCount) * 100);
+        return (
+          <div>
+            <button
+              type="button"
+              className={`flex w-full items-center gap-1 rounded-md px-2 py-1 text-caption font-medium transition-colors mb-2 hover:bg-accent/70 ${progressOpen ? "" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={() => setProgressOpen(!progressOpen)}
+            >
+              {t(($) => $.detail.section_progress)}
+              <ChevronRight className={`!size-3 shrink-0 stroke-[2.5] text-muted-foreground transition-transform ${progressOpen ? "rotate-90" : ""}`} />
+            </button>
+            {progressOpen && <div className="pl-2 flex items-center gap-3">
+              <div className="relative h-2 flex-1 rounded-full bg-muted overflow-hidden">
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-emerald-500 transition-all"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <span className="text-caption text-muted-foreground tabular-nums shrink-0">
+                {issueMetrics.completedCount}/{issueMetrics.totalCount}
+              </span>
+            </div>}
+          </div>
+        );
+      })()}
+
+      {/* Description — Home edits the brief in place, so it only lives here
+          beside the issues. */}
+      {detailTab === "issues" && <div>
+        <button
+          type="button"
+          className={`flex w-full items-center gap-1 rounded-md px-2 py-1 text-caption font-medium transition-colors mb-2 hover:bg-accent/70 ${descriptionOpen ? "" : "text-muted-foreground hover:text-foreground"}`}
+          onClick={() => setDescriptionOpen(!descriptionOpen)}
+        >
+          {t(($) => $.detail.section_description)}
+          <ChevronRight className={`!size-3 shrink-0 stroke-[2.5] text-muted-foreground transition-transform ${descriptionOpen ? "rotate-90" : ""}`} />
+        </button>
+        {descriptionOpen && <div className="pl-2">
+          <ContentEditor
+            ref={descEditorRef}
+            key={projectId}
+            value={project.description || ""}
+            placeholder={t(($) => $.detail.description_placeholder)}
+            onUpdate={(md) => handleUpdateField({ description: md || null })}
+            debounceMs={1500}
+          />
+          <p className="mt-1 px-2 text-caption text-muted-foreground">
+            {t(($) => $.detail.description_hint)}
+          </p>
+        </div>}
+      </div>}
+
+      {/* Resources */}
+      {detailTab === "issues" && <ProjectResourcesSection projectId={projectId} />}
     </div>
-  ) : isMobile ? (
-    <div data-mc="object-page" data-type="project" data-testid="project-mobile-page" className="flex min-h-0 min-w-0 flex-1">
-      {detailContent}
-      {mobileSidebar}
-    </div>
-  ) : (
-    <ResizablePanelGroup
-      data-mc="object-page"
-      data-type="project"
-      orientation="horizontal"
-      className="flex-1 min-h-0"
-      defaultLayout={defaultLayout}
-      onLayoutChanged={onLayoutChanged}
-    >
-      <ResizablePanel id="content" minSize="50%">
-        {detailContent}
-      </ResizablePanel>
-      <ResizableHandle />
-      <ResizablePanel
-        id="sidebar"
-        {...rightSidebarPanelMotionProps}
-        defaultSize={sidebarDefaultOpen ? 320 : 0}
-        minSize={260}
-        maxSize={420}
-        collapsible
-        groupResizeBehavior="preserve-pixel-size"
-        panelRef={sidebarRef}
-        onResize={handleDesktopSidebarResize}
-      >
-        <AnimatedRightSidebar open={desktopSidebarOpen} contentRef={sidebarContentRef}>
-          {sidebarContent}
-        </AnimatedRightSidebar>
-      </ResizablePanel>
-    </ResizablePanelGroup>
   );
 
   return (
     <>
-    {projectPage}
+    <ResizablePanelGroup orientation="horizontal" className="flex-1 min-h-0" defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
+      <ResizablePanel id="content" minSize="50%">
+        <div ref={rightSidebarShortcutTargetRef} className="flex h-full flex-col">
+          <BreadcrumbHeader
+            segments={[{ href: wsPaths.projects(), label: t(($) => $.detail.breadcrumb_fallback) }]}
+            leaf={
+              <>
+                <span className="truncate font-medium text-foreground max-sm:hidden">{project.title}</span>
+                <ProjectHeaderTabs
+                  value={detailTab}
+                  isResearch={isResearch}
+                  onSelect={(view) => {
+                    const keepNode = inTree && (view === "tree" || view === "chat");
+                    navigateView(view, keepNode ? { node: requestedNode } : undefined);
+                  }}
+                />
+              </>
+            }
+            actions={
+              <>
+              {/* Durable compute jobs on this project's issues; self-hides
+                  when there are none. */}
+              <ComputePopover wsId={wsId} scope={{ projectId: project.id }} />
+              {project.manager_issue_id && !inTree && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t(($) => $.manager.button)} onClick={openManagerPanel}>
+                        <Bot />
+                      </Button>
+                    }
+                  />
+                  <TooltipContent side="bottom">{t(($) => $.manager.button)}</TooltipContent>
+                </Tooltip>
+              )}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className={cn("text-muted-foreground", isPinned && "text-foreground")}
+                title={isPinned ? t(($) => $.detail.unpin_tooltip) : t(($) => $.detail.pin_tooltip)}
+                onClick={() => {
+                  if (isPinned) {
+                    deletePinMut.mutate({ itemType: "project", itemId: projectId });
+                  } else {
+                    createPin.mutate({ item_type: "project", item_id: projectId });
+                  }
+                }}
+              >
+                {isPinned ? <PinOff /> : <Pin />}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t(($) => $.home.more_actions)}>
+                      <MoreHorizontal />
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent align="end" className="w-auto">
+                  {isResearch && (
+                    <DropdownMenuItem onClick={() => navigateView("issues")}>
+                      <ListChecks className="size-3.5" />
+                      {t(($) => $.home.tab_issues)}
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onClick={() => {
+                    void copyText(router.getShareableUrl(currentPath(router))).then((ok) => {
+                      if (ok) toast.success(t(($) => $.detail.toast_link_copied));
+                    });
+                  }}>
+                    <Link2 className="h-3.5 w-3.5" />
+                    {t(($) => $.detail.copy_link)}
+                  </DropdownMenuItem>
+                  {isWorkspaceAdmin && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onClick={() => setDeleteDialogOpen(true)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {t(($) => $.detail.delete_action)}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant={sidebarOpen ? "secondary" : "ghost"}
+                      size="icon-sm"
+                      aria-label={t(($) => $.detail.sidebar_tooltip)}
+                      className={sidebarOpen ? "" : "text-muted-foreground"}
+                      onClick={handleToggleSidebar}
+                    >
+                      <PanelRight />
+                    </Button>
+                  }
+                />
+                <TooltipContent side="bottom">{t(($) => $.detail.sidebar_tooltip)}</TooltipContent>
+              </Tooltip>
+              </>
+            }
+          />
+          {/* Tree and Chat need the height. Their run time drawer holds these figures. */}
+          {!inTree && (
+            <div className="flex min-w-0 shrink-0 flex-wrap items-start gap-x-3 gap-y-1 px-4 pb-2">
+              <ProjectTelemetryHealth wsId={wsId} projectId={project.id} />
+              {!isResearch && <ProjectTelemetryBillingDialog wsId={wsId} projectId={project.id} />}
+            </div>
+          )}
 
-      <ProjectWorkflowSheet project={project} open={workflowSheetOpen} onOpenChange={setWorkflowSheetOpen} />
-      {archiveDialog}
+          {inTree ? (
+            <>
+              <ProjectTree
+                key={`${wsId}:${project.id}`}
+                wsId={wsId}
+                projectId={project.id}
+                managerIssueId={project.manager_issue_id}
+                managerRequest={managerRequest}
+                chatOnly={detailTab === "chat"}
+                focusNodeId={requestedNode}
+                focusMainChat={router.searchParams.get("chat") === "main"}
+                focusRequest={focusRequest}
+                onOpenSwimlanes={openNodeSwimlanes}
+                onOpenConsensus={openConsensus}
+                onSelectNode={openTreeNode}
+                onClearFocus={() => {
+                  navigateView(detailTab);
+                }}
+              />
+              <ProjectTelemetryDrawer
+                wsId={wsId}
+                projectId={project.id}
+                filters={filters}
+                onFiltersChange={updateSwimlaneFilters}
+                onOpenNode={openTreeNode}
+                onOpenSwimlanes={() => navigateView("swimlanes")}
+                health={<ProjectTelemetryHealth wsId={wsId} projectId={project.id} />}
+              />
+            </>
+          ) : detailTab === "swimlanes" ? (
+            <ProjectSwimlanes
+              wsId={wsId}
+              projectId={project.id}
+              billing={<ProjectTelemetryBilling wsId={wsId} projectId={project.id} />}
+              filters={filters}
+              focusId={requestedNode}
+              onFiltersChange={updateSwimlaneFilters}
+              onOpenNode={openTreeNode}
+            />
+          ) : detailTab === "files" ? (
+            <ProjectFiles wsId={wsId} projectId={project.id} />
+          ) : detailTab === "reports" ? (
+            <ProjectReports
+              key={requestedReport ? `${requestedReport.kind}-${requestedReport.version}` : hasReportParam ? "invalid" : "latest"}
+              wsId={wsId}
+              projectId={project.id}
+              treeNodeHref={(node) => projectViewHref("tree", { node })}
+              requested={hasReportParam ? requestedReport ?? "invalid" : null}
+            />
+          ) : detailTab === "consensus" ? (
+            <ProjectConsensusGraph
+              wsId={wsId}
+              projectId={projectId}
+              treeNodeHref={(node) => projectViewHref("tree", { node })}
+              selectedId={requestedEntity}
+              onSelect={openConsensus}
+            />
+          ) : detailTab === "coordination" ? (
+            <CoordinationView
+              key={`${wsId}:${project.id}`}
+              wsId={wsId}
+              projectId={project.id}
+              state={{
+                view: requestedCoordination === "topology" ? "topology" : "timeline",
+                selection: {
+                  exchange: router.searchParams.get("event") ?? undefined,
+                  conversation: router.searchParams.get("with") ?? undefined,
+                },
+              }}
+              onState={(next) => router.replace(coordinationHref(next))}
+              onBack={() => navigateView("home")}
+            />
+          ) : detailTab === "home" ? (
+            <ProjectHome
+              project={project}
+              onOpenIssues={() => navigateView("issues")}
+              onOpenCoordination={(selection = {}) => router.push(coordinationHref({ view: "timeline", selection }))}
+              onCustomize={() => setCustomizeOpen(true)}
+            />
+          ) : (
+            <IssueSurface
+              scope={issueScope}
+              modes={["board", "list", "table", "swimlane", "gantt", "graph"]}
+            />
+          )}
+          </div>
+        </ResizablePanel>
+        {!useSheet && <ResizableHandle />}
+        {!useSheet && (
+        <ResizablePanel
+          id="sidebar"
+          {...rightSidebarPanelMotionProps}
+          data-right-sidebar-motion={desktopSidebarMotionEnabled ? "enabled" : undefined}
+          defaultSize={desktopSidebarOpen ? 320 : 0}
+          minSize={260}
+          maxSize={420}
+          collapsible
+          groupResizeBehavior="preserve-pixel-size"
+          panelRef={sidebarRef}
+          onResize={handleDesktopSidebarResize}
+        >
+          <AnimatedRightSidebar open={desktopSidebarVisualOpen} motionEnabled={desktopSidebarMotionEnabled}>
+            {sidebarContent}
+          </AnimatedRightSidebar>
+        </ResizablePanel>
+        )}
+        {useSheet && (
+          <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
+            <SheetContent side="right" showCloseButton={false} className="w-[320px] overflow-y-auto p-4">
+              {sidebarContent}
+            </SheetContent>
+          </Sheet>
+        )}
+      </ResizablePanelGroup>
+
+      {project.manager_issue_id && detailTab !== "tree" && detailTab !== "chat" && (
+        <>
+          {!isResearch && (
+            <Sheet
+              open={openManagerIssueId === project.manager_issue_id}
+              onOpenChange={(open) => { if (!open) setOpenManagerIssueId(null); }}
+            >
+              <SheetContent side="right" className="gap-0 p-0 data-[side=right]:w-[min(100vw,880px)] data-[side=right]:sm:max-w-[880px]">
+                <SheetHeader className="border-b pr-12">
+                  <SheetTitle>{t(($) => $.manager.panel_title, { project: project.title })}</SheetTitle>
+                  <SheetDescription>{t(($) => $.manager.panel_description)}</SheetDescription>
+                  <div className="mt-1">
+                    <ProjectManagerMemoryButton wsId={wsId} projectId={project.id} />
+                  </div>
+                </SheetHeader>
+                <div className="flex min-h-0 flex-1">
+                  <IssueDetail issueId={project.manager_issue_id} activityOnly />
+                </div>
+              </SheetContent>
+            </Sheet>
+          )}
+        </>
+      )}
+
+      <ProjectHomeCustomize projectId={projectId} open={customizeOpen} onOpenChange={setCustomizeOpen} />
 
       {/* Delete confirmation */}
-      {canDelete && (
-        <AlertDialog
-          open={deleteDialogOpen}
-          onOpenChange={(open) => {
-            if (!deleting) setDeleteDialogOpen(open);
-          }}
-        >
+      {isWorkspaceAdmin && (
+        <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>{t(($) => $.delete_dialog.title)}</AlertDialogTitle>
@@ -843,39 +872,9 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 {t(($) => $.delete_dialog.description)}
               </AlertDialogDescription>
             </AlertDialogHeader>
-            {!archived && (
-              <div className="flex items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-caption text-muted-foreground">
-                <Archive className="mt-0.5 size-3.5 shrink-0" />
-                <span>{t(($) => $.delete_dialog.archive_hint)}</span>
-              </div>
-            )}
             <AlertDialogFooter>
-              {!archived && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="sm:mr-auto"
-                  disabled={deleting}
-                  onClick={() => {
-                    setDeleteDialogOpen(false);
-                    requestArchive([project], { immediate: true });
-                  }}
-                >
-                  <Archive className="size-3.5" />
-                  {t(($) => $.delete_dialog.archive_instead)}
-                </Button>
-              )}
-              <AlertDialogCancel disabled={deleting}>
-                {t(($) => $.delete_dialog.cancel)}
-              </AlertDialogCancel>
-              <AlertDialogAction
-                disabled={deleting}
-                aria-busy={deleting}
-                onClick={handleDelete}
-                className="bg-destructive text-white hover:bg-destructive/90"
-              >
-                {deleting && <Spinner className="size-3.5" aria-hidden="true" />}
+              <AlertDialogCancel>{t(($) => $.delete_dialog.cancel)}</AlertDialogCancel>
+              <AlertDialogAction onClick={handleDelete} className="bg-destructive text-white hover:bg-destructive/90">
                 {t(($) => $.delete_dialog.confirm)}
               </AlertDialogAction>
             </AlertDialogFooter>

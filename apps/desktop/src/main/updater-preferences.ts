@@ -11,27 +11,16 @@ export function updaterPreferencesPath(userDataPath: string): string {
 }
 
 function parseUpdaterPreferences(value: unknown): UpdaterPreferences {
-  if (typeof value !== "object" || value === null) {
-    return { ...DEFAULT_UPDATER_PREFERENCES };
+  const candidate = value as { automaticUpdates?: unknown } | null;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    typeof candidate?.automaticUpdates === "boolean"
+  ) {
+    return { automaticUpdates: candidate.automaticUpdates };
   }
 
-  const candidate = value as {
-    automaticUpdates?: unknown;
-    dismissedVersion?: unknown;
-  };
-  const automaticUpdates =
-    typeof candidate.automaticUpdates === "boolean"
-      ? candidate.automaticUpdates
-      : DEFAULT_UPDATER_PREFERENCES.automaticUpdates;
-  const dismissedVersion =
-    typeof candidate.dismissedVersion === "string" &&
-    candidate.dismissedVersion.trim().length > 0
-      ? candidate.dismissedVersion.trim()
-      : undefined;
-
-  return dismissedVersion !== undefined
-    ? { automaticUpdates, dismissedVersion }
-    : { automaticUpdates };
+  return { ...DEFAULT_UPDATER_PREFERENCES };
 }
 
 export async function loadUpdaterPreferences(

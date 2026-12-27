@@ -2,9 +2,7 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -14,19 +12,17 @@ import (
 	"time"
 )
 
-func TestStaticModelCatalogsAreValid(t *testing.T) {
+func TestStaticModelCatalogsHaveValidEntries(t *testing.T) {
 	t.Parallel()
 	catalogs := map[string][]Model{
-		"claude":  claudeStaticModels(),
-		"codex":   codexStaticModels(),
-		"cursor":  cursorStaticModels(),
-		"copilot": copilotStaticModels(),
+		"claude": claudeStaticModels(),
+		"codex":  codexStaticModels(),
+		"cursor": cursorStaticModels(),
 	}
 	for provider, models := range catalogs {
 		if len(models) == 0 {
 			t.Errorf("%s static catalog returned no models", provider)
 		}
-		defaultCount := 0
 		for i, model := range models {
 			if model.ID == "" {
 				t.Errorf("%s static catalog[%d] has empty ID", provider, i)
@@ -34,12 +30,6 @@ func TestStaticModelCatalogsAreValid(t *testing.T) {
 			if model.Label == "" {
 				t.Errorf("%s static catalog[%d] has empty Label", provider, i)
 			}
-			if model.Default {
-				defaultCount++
-			}
-		}
-		if defaultCount > 1 {
-			t.Errorf("%s: %d models marked Default, want 0 or 1", provider, defaultCount)
 		}
 	}
 }
@@ -476,6 +466,153 @@ func thinkingValues(thinking *ModelThinking) []string {
 	return values
 }
 
+func TestClaudeStaticModelsExposesFable5(t *testing.T) {
+	models := claudeStaticModels()
+	ids := map[string]Model{}
+	defaults := 0
+	for _, m := range models {
+		ids[m.ID] = m
+		if m.Default {
+			defaults++
+		}
+	}
+
+	fable, ok := ids["claude-fable-5"]
+	if !ok {
+		t.Fatalf("missing Claude Fable 5 in: %+v", models)
+	}
+	if fable.Label != "Claude Fable 5" || fable.Provider != "anthropic" || fable.Default {
+		t.Errorf("unexpected Fable entry: %+v", fable)
+	}
+	if defaults != 1 || !ids["claude-sonnet-4-6"].Default {
+		t.Errorf("expected Sonnet 4.6 to remain the sole default, got defaults=%d models=%+v", defaults, models)
+	}
+}
+
+func TestClaudeStaticModelsExposesSonnet5(t *testing.T) {
+	models := claudeStaticModels()
+	ids := map[string]Model{}
+	defaults := 0
+	for _, m := range models {
+		ids[m.ID] = m
+		if m.Default {
+			defaults++
+		}
+	}
+
+	sonnet, ok := ids["claude-sonnet-5"]
+	if !ok {
+		t.Fatalf("missing Claude Sonnet 5 in: %+v", models)
+	}
+	if sonnet.Label != "Claude Sonnet 5" || sonnet.Provider != "anthropic" || sonnet.Default {
+		t.Errorf("unexpected Sonnet 5 entry: %+v", sonnet)
+	}
+	if defaults != 1 || !ids["claude-sonnet-4-6"].Default {
+		t.Errorf("expected Sonnet 4.6 to remain the sole default, got defaults=%d models=%+v", defaults, models)
+	}
+}
+
+func TestClaudeStaticModelsExposesOpus5(t *testing.T) {
+	models := claudeStaticModels()
+	ids := map[string]Model{}
+	defaults := 0
+	for _, m := range models {
+		ids[m.ID] = m
+		if m.Default {
+			defaults++
+		}
+	}
+
+	opus, ok := ids["claude-opus-5"]
+	if !ok {
+		t.Fatalf("missing Claude Opus 5 in: %+v", models)
+	}
+	if opus.Label != "Claude Opus 5" || opus.Provider != "anthropic" || opus.Default {
+		t.Errorf("unexpected Opus 5 entry: %+v", opus)
+	}
+	// Opus stays a deliberate opt-in: Sonnet remains the everyday workhorse
+	// the catalog badges as its default pick.
+	if defaults != 1 || !ids["claude-sonnet-4-6"].Default {
+		t.Errorf("expected Sonnet 4.6 to remain the sole default, got defaults=%d models=%+v", defaults, models)
+	}
+}
+
+// TestClaudeOpus5AcceptedByProviderCompatibilityGate pins the other half of
+// catalog membership: ModelKnownIncompatibleWithProvider erases a saved model
+// that a runtime's maintained catalog doesn't advertise, so an unlisted
+// `claude-opus-5` would be silently dropped from an agent on save.
+func TestClaudeOpus5AcceptedByProviderCompatibilityGate(t *testing.T) {
+	t.Parallel()
+	if ModelKnownIncompatibleWithProvider("claude", "claude-opus-5") {
+		t.Error("claude-opus-5 must be accepted by the claude provider gate")
+	}
+	if !ModelKnownIncompatibleWithProvider("codex", "claude-opus-5") {
+		t.Error("claude-opus-5 must still be rejected for the codex provider")
+	}
+}
+
+func TestCodexStaticModelsMatchVerifiedFallbackCatalog(t *testing.T) {
+	// This fallback is used for Codex <0.122.0 and whenever dynamic bundled
+	// discovery fails. Keep the latest verified visible models plus 5.3 Codex
+	// for older installations, but do not resurrect guessed/nonexistent IDs.
+	models := codexStaticModels()
+	ids := map[string]Model{}
+	for _, m := range models {
+		ids[m.ID] = m
+	}
+	for _, want := range []string{
+		"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+		"gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
+		"gpt-5.3-codex", "gpt-5.2",
+	} {
+		if _, ok := ids[want]; !ok {
+			t.Errorf("missing expected Codex model %q in: %+v", want, models)
+		}
+	}
+	for _, unwanted := range []string{"gpt-5.5-mini", "gpt-5", "o3", "o3-mini"} {
+		if _, ok := ids[unwanted]; ok {
+			t.Errorf("unexpected stale/invalid Codex model %q in fallback: %+v", unwanted, models)
+		}
+	}
+	latest, ok := ids["gpt-5.6-sol"]
+	if !ok || !latest.Default {
+		t.Errorf("expected `gpt-5.6-sol` to be the default Codex entry, got %+v", latest)
+	}
+	defaults := 0
+	for _, m := range models {
+		if m.Default {
+			defaults++
+		}
+		if m.Provider != "openai" {
+			t.Errorf("all Codex entries must carry Provider=openai, got %+v", m)
+		}
+	}
+	if defaults != 1 {
+		t.Errorf("expected exactly one default Codex entry, got %d", defaults)
+	}
+	if got := ids["gpt-5.6-sol"].Thinking; got == nil || got.DefaultLevel != "low" || !hasThinkingLevel(got, "max") || !hasThinkingLevel(got, "ultra") {
+		t.Errorf("unexpected gpt-5.6-sol thinking catalog: %+v", got)
+	}
+	if got := ids["gpt-5.6-luna"].Thinking; got == nil || !hasThinkingLevel(got, "max") || hasThinkingLevel(got, "ultra") {
+		t.Errorf("unexpected gpt-5.6-luna thinking catalog: %+v", got)
+	}
+	if got := ids["gpt-5.3-codex"].Thinking; got == nil || !hasThinkingLevel(got, "xhigh") || hasThinkingLevel(got, "max") || hasThinkingLevel(got, "ultra") {
+		t.Errorf("unexpected gpt-5.3-codex thinking catalog: %+v", got)
+	}
+	for id, label := range map[string]string{
+		"gpt-5.6-sol":   "GPT-5.6 Sol",
+		"gpt-5.6-terra": "GPT-5.6 Terra",
+		"gpt-5.6-luna":  "GPT-5.6 Luna",
+	} {
+		if got := ids[id].Label; got != label {
+			t.Errorf("Codex model %q label = %q, want %q", id, got, label)
+		}
+		if ModelKnownIncompatibleWithProvider("codex", id) {
+			t.Errorf("Codex model %q must be accepted by the provider compatibility gate", id)
+		}
+	}
+}
+
 func TestModelKnownIncompatibleWithProvider(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -493,12 +630,6 @@ func TestModelKnownIncompatibleWithProvider(t *testing.T) {
 			name:     "codex model is compatible with codex",
 			provider: "codex",
 			model:    "gpt-5.5",
-			want:     false,
-		},
-		{
-			name:     "codex bundled gpt-6-astra is compatible",
-			provider: "codex",
-			model:    "gpt-6-astra",
 			want:     false,
 		},
 		{
@@ -532,10 +663,10 @@ func TestModelKnownIncompatibleWithProvider(t *testing.T) {
 			want:     true,
 		},
 		{
-			name:     "future claude model stays compatible after context normalization",
+			name:     "unknown claude base stays incompatible after context normalization",
 			provider: "claude",
-			model:    "claude-opus-5-5[1m]",
-			want:     false,
+			model:    "claude-fake-9[1m]",
+			want:     true,
 		},
 		{
 			name:     "provider-prefixed openai model is incompatible with codex",
@@ -550,10 +681,10 @@ func TestModelKnownIncompatibleWithProvider(t *testing.T) {
 			want:     true,
 		},
 		{
-			name:     "future codex model is not rejected by the static fallback catalog",
+			name:     "known openai-looking model outside codex catalog is incompatible",
 			provider: "codex",
-			model:    "gpt-6-sol",
-			want:     false,
+			model:    "gpt-99",
+			want:     true,
 		},
 		{
 			name:     "unknown custom model is not classified",
@@ -606,6 +737,49 @@ func TestInferCopilotProvider(t *testing.T) {
 	for id, want := range cases {
 		if got := inferCopilotProvider(id); got != want {
 			t.Errorf("inferCopilotProvider(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestCopilotStaticModelsExposesFullCatalog(t *testing.T) {
+	// GitHub Copilot CLI has no `models list` subcommand, so the
+	// catalog is hand-maintained from the official supported-models
+	// docs. Regression guard for multica-ai/multica#1948 — the
+	// dropdown previously shipped only 2 models and used dashed IDs
+	// (`claude-sonnet-4-6`) which the CLI rejects. IDs must use the
+	// dotted form (`claude-sonnet-4.6`) that `copilot --model <id>`
+	// actually accepts, and cover both OpenAI and Anthropic families.
+	models := copilotStaticModels()
+	ids := map[string]Model{}
+	for _, m := range models {
+		ids[m.ID] = m
+	}
+	for _, want := range []string{
+		"gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
+		"gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.2",
+		"gpt-5-mini", "gpt-4.1",
+		"claude-opus-4.7", "claude-sonnet-4.6",
+		"claude-sonnet-4.5", "claude-haiku-4.5",
+	} {
+		if _, ok := ids[want]; !ok {
+			t.Errorf("missing expected Copilot model %q in: %+v", want, models)
+		}
+	}
+	// Dashed legacy IDs must not reappear — `copilot --model
+	// claude-sonnet-4-6` errors with "Model ... is not available".
+	for _, banned := range []string{"claude-sonnet-4-6", "claude-sonnet-4-5"} {
+		if _, ok := ids[banned]; ok {
+			t.Errorf("Copilot catalog must not use dashed model id %q; use dotted form", banned)
+		}
+	}
+	for _, m := range models {
+		switch m.Provider {
+		case "openai", "anthropic":
+		default:
+			t.Errorf("Copilot entry %q has unexpected Provider %q", m.ID, m.Provider)
+		}
+		if m.Default {
+			t.Errorf("Copilot entries should not set Default; account routing decides. got %+v", m)
 		}
 	}
 }
@@ -692,6 +866,29 @@ func TestListModelsUnknownProvider(t *testing.T) {
 	_, err := ListModels(ctx, "nonexistent", Command{Path: ""})
 	if err == nil {
 		t.Fatal("ListModels(unknown) expected error")
+	}
+}
+
+func TestStaticCatalogsHaveAtMostOneDefault(t *testing.T) {
+	// Each catalog should tag at most one entry as the display
+	// default so the UI badge is unambiguous. More than one
+	// usually means a copy/paste slip when adding new models.
+	catalogs := map[string][]Model{
+		"claude":  claudeStaticModels(),
+		"codex":   codexStaticModels(),
+		"cursor":  cursorStaticModels(),
+		"copilot": copilotStaticModels(),
+	}
+	for provider, models := range catalogs {
+		count := 0
+		for _, m := range models {
+			if m.Default {
+				count++
+			}
+		}
+		if count > 1 {
+			t.Errorf("%s: %d models marked Default, want 0 or 1", provider, count)
+		}
 	}
 }
 
@@ -822,67 +1019,15 @@ exit 1
 `
 	writeTestExecutable(t, fake, []byte(script))
 
-	catalog, err := ListModels(t.Context(), "opencode", Command{Path: fake})
+	models, err := discoverOpenCodeModels(context.Background(), Command{Path: fake})
 	if err != nil {
-		t.Fatalf("ListModels: %v", err)
-	}
-	models := catalog.Models
-	if !catalog.Verified() {
-		t.Fatalf("plain listing after a non-timeout verbose failure should remain verified: %+v", catalog)
+		t.Fatalf("discoverOpenCodeModels: %v", err)
 	}
 	if len(models) != 1 {
 		t.Fatalf("expected fallback non-verbose model, got %d: %+v", len(models), models)
 	}
 	if models[0].ID != "openai/gpt-4o" || models[0].Thinking != nil {
 		t.Fatalf("unexpected fallback model: %+v", models[0])
-	}
-}
-
-func TestDiscoverOpenCodeModelsFallsBackAfterMetadataTimeout(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell-script fake binary requires a POSIX shell")
-	}
-
-	for _, tc := range []struct {
-		version string
-		probe   string
-	}{
-		{version: "1.18.31", probe: "models --verbose"},
-		{version: "2.0.26", probe: "serve --stdio"},
-	} {
-		t.Run(tc.version, func(t *testing.T) {
-			dir := t.TempDir()
-			marker := filepath.Join(dir, "metadata-called")
-			t.Setenv("MULTICA_TEST_OPENCODE_METADATA_MARKER", marker)
-			fake := filepath.Join(dir, "opencode")
-			writeTestExecutable(t, fake, []byte(fmt.Sprintf(`#!/bin/sh
-case "$1 ${2:-}" in
-  '--version ') echo '%s' ;;
-  '%s') : > "$MULTICA_TEST_OPENCODE_METADATA_MARKER"; exec sleep 60 ;;
-  'models ') echo 'openai/gpt-4o' ;;
-  *) exit 2 ;;
-esac
-`, tc.version, tc.probe)))
-			catalog, err := discoverOpenCodeModelsWithin(t.Context(), Command{Path: fake}, 2*time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Stat(marker); err != nil {
-				t.Fatalf("metadata probe was not invoked: %v", err)
-			}
-			if models := catalog.Models; len(models) != 1 || models[0].ID != "openai/gpt-4o" || models[0].Thinking != nil {
-				t.Fatalf("plain fallback after a timed-out metadata probe: got %+v", models)
-			}
-			if !catalog.Fallback {
-				t.Fatalf("catalog without capability metadata must be a fallback: %+v", catalog)
-			}
-			check, err := CheckThinkingLevelWith(func() (Catalog, error) {
-				return catalog, nil
-			}, "opencode", "openai/gpt-4o", "high")
-			if !errors.Is(err, errUnverifiedCatalog) {
-				t.Fatalf("saved variant should be left for the CLI to validate: check=%+v, err=%v", check, err)
-			}
-		})
 	}
 }
 
@@ -1077,50 +1222,6 @@ bareword
 	}
 }
 
-func TestParsePiModelsQualifiedIDs(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		input    string
-		want     string
-		provider string
-	}{
-		{"openrouter:anthropic/claude-sonnet-4", "openrouter/anthropic/claude-sonnet-4", "openrouter"},
-		{"custom:org/model:version", "custom/org/model:version", "custom"},
-		{"openrouter/anthropic/claude-sonnet-4", "openrouter/anthropic/claude-sonnet-4", "openrouter"},
-		{"custom/org/model:version", "custom/org/model:version", "custom"},
-		{"custom/model:version", "custom/model:version", "custom"},
-	} {
-		t.Run(tc.input, func(t *testing.T) {
-			models := parsePiModels(tc.input + "\n")
-			if len(models) != 1 || models[0].ID != tc.want || models[0].Provider != tc.provider {
-				t.Fatalf("parsePiModels(%q) = %+v, want ID %q and provider %q", tc.input, models, tc.want, tc.provider)
-			}
-		})
-	}
-}
-
-func TestParsePiModelsRejectsProseAlongsideCatalog(t *testing.T) {
-	input := `Some random log lines printed at the starting of the sandbox
-Disallowing sandbox creation from $HOME
-provider model context max-out thinking images
-custom my/model:version 128K 8K yes no
-Some random log lines printed at the starting of the sandbox
-/private/config: permission denied
-custom/legacy-model
-custom/legacy:version
-custom:legacy-colon
-`
-	models := parsePiModels(input)
-	want := []string{"custom/my/model:version", "custom/legacy-model", "custom/legacy:version", "custom/legacy-colon"}
-	var got []string
-	for _, model := range models {
-		got = append(got, model.ID)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("models = %v, want %v", got, want)
-	}
-}
-
 func TestParsePiModelsTableFormat(t *testing.T) {
 	input := `provider             model                   context  max-out  thinking  images
 bailian-coding-plan  glm-4.7                 202.8K   16.4K    no        no
@@ -1279,11 +1380,10 @@ func TestDiscoverOpenCodeModelsFallsBackOnVerboseNoise(t *testing.T) {
 	fakePath := filepath.Join(t.TempDir(), "opencode")
 	writeTestExecutable(t, fakePath, []byte(script))
 
-	catalog, err := ListModels(t.Context(), "opencode", Command{Path: fakePath})
+	models, err := discoverOpenCodeModels(context.Background(), Command{Path: fakePath})
 	if err != nil {
-		t.Fatalf("ListModels: %v", err)
+		t.Fatalf("discoverOpenCodeModels: %v", err)
 	}
-	models := catalog.Models
 	if len(models) != 1 || models[0].ID != "openai/gpt-4o" {
 		t.Fatalf("expected fallback to plain `opencode models` to yield [openai/gpt-4o], got %+v", models)
 	}
@@ -1673,6 +1773,26 @@ func TestACPResultTopLevelKeys(t *testing.T) {
 	}
 }
 
+func TestHermesModelSelectionSupported(t *testing.T) {
+	// Regression guard: hermes now supports model selection via
+	// the ACP session/set_model RPC, so the UI dropdown should
+	// not be disabled for it.
+	if !ModelSelectionSupported("hermes") {
+		t.Error("hermes should be model-selection-supported now that set_session_model is wired")
+	}
+}
+
+// TestAntigravityModelSelectionSupported pins that the antigravity provider
+// now reports model selection as supported: agy 1.0.6 added a `--model` flag
+// (MUL-3125) and buildAntigravityArgs wires opts.Model through, so the UI
+// must render the live picker rather than a disabled "Managed by runtime"
+// label.
+func TestAntigravityModelSelectionSupported(t *testing.T) {
+	if !ModelSelectionSupported("antigravity") {
+		t.Error("antigravity should be model-selection-supported now that agy 1.0.6 has --model")
+	}
+}
+
 // TestParseAntigravityModels covers the legacy single-column `agy models`
 // format (pre-1.1.11): each non-blank tab-free line becomes a Model whose ID
 // and Label are that verbatim value, duplicates collapse, and blanks drop.
@@ -1977,37 +2097,20 @@ func TestModelSelectorMustBeProviderQualifiedIsAnExecutionContract(t *testing.T)
 	}
 }
 
-// This fixture accepts OMP's discovery surface and rejects Pi-only flags (#8379).
-func TestCustomOmpCompatibilityTargetDiscovery(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX fixture")
-	}
-	path := filepath.Join(t.TempDir(), "custom-wrapper")
-	writeTestExecutable(t, path, []byte(`#!/bin/sh
-[ "$1" = "launch" ] || exit 3
-shift
-if [ "$1 $2" = "models --json" ]; then
- echo '{"models":[{"provider":"commandcode","id":"deepseek/deepseek-v4.1-flash","selector":"commandcode/deepseek/deepseek-v4.1-flash"}]}'
- exit 0
-fi
-echo "Error: unknown flags: $*" >&2
-exit 2
-`))
-	cmd := NewCommand(path, []string{"launch"})
-	if _, err := ListModels(context.Background(), "pi", cmd); err == nil || !strings.Contains(err.Error(), "unknown flags") {
-		t.Fatalf("Pi compatibility target must report failed probes, got %v", err)
-	}
-	catalog, err := ListModels(context.Background(), "omp", cmd)
-	if err != nil || len(catalog.Models) != 1 || catalog.Models[0].ID != "commandcode/deepseek/deepseek-v4.1-flash" {
-		t.Fatalf("OMP discovery lost selector or command prefix: %+v, %v", catalog, err)
-	}
-}
+// omp is a built-in runtime identity rather than a protocol family, so the
+// predicate must resolve it through its descriptor. This is what keeps "add a
+// fork" a descriptor entry instead of a change here.
+func TestModelSelectorContractFollowsProtocolFamily(t *testing.T) {
+	t.Parallel()
 
-func TestOmpProfileLaunchPrefixUsesProtocolBlocklist(t *testing.T) {
-	prefix := []string{"launch", "--mode", "text", "--model", "commandcode/deepseek/model"}
-	got := FilterLaunchPrefix("omp", prefix, nil)
-	want := FilterLaunchPrefix("pi", prefix, nil)
-	if strings.Join(got, " ") != strings.Join(want, " ") || len(got) == len(prefix) || got[0] != "launch" {
-		t.Fatalf("OMP prefix = %v; Pi prefix = %v", got, want)
+	desc, ok := BuiltinRuntimeByID("omp")
+	if !ok {
+		t.Fatal("omp is no longer a built-in runtime identity; this test needs a new subject")
+	}
+	if desc.ProtocolFamily != "pi" {
+		t.Fatalf("omp protocol family = %q, want pi", desc.ProtocolFamily)
+	}
+	if ModelSelectorMustBeProviderQualified("omp") != ModelSelectorMustBeProviderQualified(desc.ProtocolFamily) {
+		t.Error("omp does not inherit its selector contract from the pi protocol family")
 	}
 }

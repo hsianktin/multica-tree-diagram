@@ -1,14 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { BUILT_IN_STATUS_ORDER } from "@multica/core/issues/config";
+import { ALL_STATUSES } from "@multica/core/issues/config";
 import { BoardColumn } from "./board-column";
 import { ListView } from "./list-view";
 import type { IssueStatusPagination } from "../surface/use-issue-status-branches";
-
-vi.mock("@multica/core/issue-statuses/hooks", async () => {
-  const { buildIssueStatusCatalog } = await import("@multica/core/issue-statuses/queries");
-  return { useIssueStatuses: () => buildIssueStatusCatalog([{ key: "retired", name: "Retired", category: "started", is_system: false, archived_at: "2026-01-01" } as any]) };
-});
 
 const openModal = vi.hoisted(() => vi.fn());
 const hideStatus = vi.hoisted(() => vi.fn());
@@ -18,7 +13,7 @@ const deselect = vi.hoisted(() => vi.fn());
 
 function emptyStatusPagination(): IssueStatusPagination {
   return Object.fromEntries(
-    BUILT_IN_STATUS_ORDER.map((status) => [
+    ALL_STATUSES.map((status) => [
       status,
       {
         total: 0,
@@ -119,29 +114,12 @@ beforeEach(() => {
 });
 
 describe("issue renderer create entrypoints", () => {
-  it("does not offer creation into an archived board/list status", () => {
-    const onCreateIssue = vi.fn();
-    const { container } = render(<>
-      <BoardColumn group={{ id: "status:retired", title: "Retired", status: "retired" }}
-        issueIds={[]} issueMap={new Map()} onCreateIssue={onCreateIssue} />
-      <ListView issues={[]} visibleStatuses={["retired"]} statusPagination={emptyStatusPagination()}
-        onCreateIssue={onCreateIssue} />
-    </>);
-    expect(container.querySelector(".icon-plus")).toBeNull();
-    expect(onCreateIssue).not.toHaveBeenCalled();
-  });
-
-  it.each(["todo", "in_review", "awaiting_response"])("creates in the exact board column %s", (status) => {
+  it("routes board column create through the surface callback with local defaults", () => {
     const onCreateIssue = vi.fn();
 
     render(
       <BoardColumn
-        group={{
-          id: status,
-          title: status,
-          status,
-          createData: { status },
-        }}
+        group={{ id: "todo", title: "todo", status: "todo", createData: { status: "todo" } }}
         issueIds={[]}
         issueMap={new Map()}
         projectId="project-1"
@@ -153,33 +131,19 @@ describe("issue renderer create entrypoints", () => {
     fireEvent.click(buttons[buttons.length - 1]!);
 
     expect(onCreateIssue).toHaveBeenCalledWith({
-      status,
+      status: "todo",
       project_id: "project-1",
     });
     expect(openModal).not.toHaveBeenCalled();
   });
 
-  it("keeps a board column's controls back until the viewer's role is known", () => {
-    const column = (onCreateIssue: (() => void) | null | undefined) => (
-      <BoardColumn group={{ id: "todo", title: "todo", status: "todo" }}
-        issueIds={[]} issueMap={new Map()} onCreateIssue={onCreateIssue} />
-    );
-    const { rerender } = render(column(null));
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
-    // A guest gets the column menu, a member the create button after it.
-    rerender(column(undefined));
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-    rerender(column(vi.fn()));
-    expect(screen.getAllByRole("button")).toHaveLength(2);
-  });
-
-  it.each(["todo", "in_review", "awaiting_response"])("creates in the exact list section %s", (status) => {
+  it("routes list status create through the surface callback with local defaults", () => {
     const onCreateIssue = vi.fn();
 
     render(
       <ListView
         issues={[]}
-        visibleStatuses={[status]}
+        visibleStatuses={["todo"]}
         statusPagination={emptyStatusPagination()}
         projectId="project-1"
         onCreateIssue={onCreateIssue}
@@ -190,7 +154,7 @@ describe("issue renderer create entrypoints", () => {
     fireEvent.click(buttons[buttons.length - 1]!);
 
     expect(onCreateIssue).toHaveBeenCalledWith({
-      status,
+      status: "todo",
       project_id: "project-1",
     });
     expect(openModal).not.toHaveBeenCalled();

@@ -2,7 +2,8 @@
  *
  * Wire shape mirrors `ComposioToolkitResponse` in
  * `server/internal/handler/integrations_composio.go`. New fields the backend
- * adds later MUST stay optional so older desktop builds keep parsing. */
+ * adds later MUST stay optional so older desktop builds keep parsing — see
+ * CLAUDE.md → API Response Compatibility. */
 export interface ComposioToolkit {
   slug: string;
   name: string;
@@ -14,6 +15,20 @@ export interface ComposioToolkit {
    * desktop builds that branch on it. The UI still guards the Connect button on
    * it as a client-side backstop. */
   connectable: boolean;
+}
+
+/** A user's Composio connected account, as returned by
+ * GET /api/integrations/composio/connections. Mirrors
+ * `ComposioConnectionResponse` server-side. */
+export interface ComposioConnection {
+  id: string;
+  toolkit_slug: string;
+  /** Connection lifecycle state. `expired` surfaces a Reconnect affordance in
+   * the UI; the backend only starts emitting it once Stage 4 webhook handling
+   * lands (MUL-3719), but the client renders the branch ahead of that. */
+  status: "active" | "expired" | "revoked" | string;
+  connected_at: string;
+  last_used_at?: string | null;
 }
 
 /** Response of POST /api/integrations/composio/connect/init — the hosted

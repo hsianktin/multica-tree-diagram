@@ -7,11 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { setApiInstance } from "../api";
 import type { ApiClient } from "../api/client";
 import { chatKeys } from "../chat/queries";
-import { useV1LayoutOverrideStore } from "../navigation/v1-layout-override";
 import { inboxKeys } from "../inbox/queries";
 import { issueKeys } from "../issues/queries";
 import { notificationPreferenceKeys } from "../notification-preferences/queries";
 import { workspaceKeys } from "../workspace/queries";
+import { projectKeys } from "../projects/queries";
+import { PropositionTreeSchema, type PropositionTree } from "../api/schemas";
 import type {
   ChatDonePayload,
   ChatMessage,
@@ -28,6 +29,7 @@ import {
   applyChatMessageToCache,
   applyChatQuickActionsToCache,
   applyChatSessionUpdatedToCache,
+  applyTreeFrontUpdatedToCache,
   applyWorkspaceUpdatedToCache,
   handleInboxNew,
   invalidateChatMessageQueries,
@@ -257,7 +259,6 @@ describe("applyChatSessionUpdatedToCache", () => {
     });
 
     const row = qc.getQueryData<ChatSession[]>(chatKeys.sessions(WS_ID))![0]!;
-    expect(row.updated_at).toBe("2026-07-10T01:00:00Z");
     expect(row.status).toBe("archived");
     expect(row.unread_count).toBe(0);
     expect(row.has_unread).toBe(false);
@@ -283,22 +284,6 @@ describe("applyChatSessionUpdatedToCache", () => {
     expect(row.status).toBe("active");
     expect(row.unread_count).toBe(0);
     expect(row.has_unread).toBe(false);
-  });
-
-  it("keeps the session timestamp when the first title arrives with an empty timestamp", () => {
-    const qc = createQueryClient();
-    const session = makeSession();
-    qc.setQueryData<ChatSession[]>(chatKeys.sessions(WS_ID), [session]);
-
-    applyChatSessionUpdatedToCache(qc, WS_ID, {
-      chat_session_id: session.id,
-      title: "hello",
-      updated_at: "",
-    });
-
-    const row = qc.getQueryData<ChatSession[]>(chatKeys.sessions(WS_ID))![0]!;
-    expect(row.title).toBe("hello");
-    expect(row.updated_at).toBe(session.updated_at);
   });
 
   // A plain rename carries neither status nor pinned; it must not touch unread
@@ -851,9 +836,9 @@ describe("handleInboxNew", () => {
     // The workspace prefix, which covers both the main list and the archived
     // one: a new notification on an archived issue revives it into the main
     // inbox, so the archived list has to drop it in the same pass (MUL-3736).
-    expect(invalidate).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: inboxKeys.all("ws-a") }),
-    );
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: inboxKeys.all("ws-a"),
+    });
     expect(showNotification).toHaveBeenCalledWith(
       expect.objectContaining({ slug: "workspace-a" }),
     );
@@ -870,55 +855,6 @@ describe("handleInboxNew", () => {
     await handleInboxNew(qc, inboxItem());
 
     expect(showNotification).not.toHaveBeenCalled();
-  });
-
-  it("skips the banner for a move to in_progress but still refreshes the inbox", async () => {
-    const qc = createQueryClient();
-    qc.setQueryData<Workspace[]>(workspaceKeys.list(), [workspace()]);
-    qc.setQueryData(notificationPreferenceKeys.all("ws-a"), {
-      preferences: { system_notifications: "all" },
-    });
-    const invalidate = vi.spyOn(qc, "invalidateQueries");
-    const showNotification = stubDesktopAPI();
-
-    await handleInboxNew(
-      qc,
-      inboxItem({ type: "status_changed", details: { from: "todo", to: "in_progress" } }),
-    );
-    expect(showNotification).not.toHaveBeenCalled();
-    await vi.waitFor(() =>
-      expect(invalidate).toHaveBeenCalledWith(
-        expect.objectContaining({ queryKey: inboxKeys.all("ws-a") }),
-      ),
-    );
-
-    await handleInboxNew(
-      qc,
-      inboxItem({ type: "status_changed", details: { from: "in_progress", to: "in_review" } }),
-    );
-    expect(showNotification).toHaveBeenCalledTimes(1);
-  });
-
-  it("skips the banner for a report whose request still waits, but only where the Inbox lists waits", async () => {
-    const waiting = inboxItem({ type: "new_comment", details: { squad_result: "true", request_waiting: "true" } });
-    const shown = async (v1: boolean, item: InboxItem) => {
-      const qc = createQueryClient();
-      qc.setQueryData<Workspace[]>(workspaceKeys.list(), [workspace({ feature_flags: { multica_v1: v1 } })]);
-      qc.setQueryData(notificationPreferenceKeys.all("ws-a"), {
-        preferences: { system_notifications: "all" },
-      });
-      const showNotification = stubDesktopAPI();
-      await handleInboxNew(qc, item);
-      return showNotification.mock.calls.length;
-    };
-
-    expect(await shown(true, waiting)).toBe(0);
-    expect(await shown(true, inboxItem({ type: "new_comment", details: { squad_result: "true" } }))).toBe(1);
-    expect(await shown(false, waiting)).toBe(1);
-    // Someone who went back to the classic layout has no Waiting tab either.
-    useV1LayoutOverrideStore.getState().setPreferClassic("member-1", true);
-    expect(await shown(true, waiting)).toBe(1);
-    useV1LayoutOverrideStore.getState().setPreferClassic("member-1", false);
   });
 
   // The tests below exercise the COLD-cache mute path (source preference not
@@ -1345,14 +1281,6 @@ describe("applyChatMessageToCache", () => {
     expect(rows?.[0]).toBe(alreadySent);
   });
 
-  it("keeps the quote of a message written from another client", () => {
-    const qc = createQueryClient();
-    qc.setQueryData<ChatMessage[]>(messagesKey, [userMessage()]);
-    const quoted_message = { id: "msg-user", role: "user" as const, content: "first prompt" };
-    applyChatMessageToCache(qc, messagePayload({ quoted_message }));
-    expect(qc.getQueryData<ChatMessage[]>(messagesKey)?.at(-1)?.quoted_message).toEqual(quoted_message);
-  });
-
   it("leaves assistant turns to chat:done, which carries the richer row", () => {
     const qc = createQueryClient();
     qc.setQueryData<ChatMessage[]>(messagesKey, [userMessage()]);
@@ -1370,5 +1298,109 @@ describe("applyChatMessageToCache", () => {
     applyChatMessageToCache(qc, messagePayload());
     expect(qc.getQueryData<ChatMessage[]>(messagesKey)).toBeUndefined();
     expect(qc.getQueryData(chatKeys.messagesPage(sessionId))).toBeUndefined();
+  });
+});
+
+describe("applyTreeFrontUpdatedToCache", () => {
+  const wsId = "ws-1";
+  const projectId = "project-1";
+  const treeKey = projectKeys.tree(wsId, projectId);
+  const cachedTree = (): PropositionTree => PropositionTreeSchema.parse({
+    nodes: [{
+      id: "root",
+      workspace_id: wsId,
+      project_id: projectId,
+      created_at: "2026-12-10T00:00:00Z",
+      updated_at: "2026-12-10T00:00:00Z",
+      status: "running",
+      relation_type: "ROOT",
+      title: "Root",
+    }],
+    front_node_ids: ["old"],
+    critical_node_ids: ["old"],
+  });
+
+  it("replaces the cached tree's Front and keeps its nodes", () => {
+    const qc = createQueryClient();
+    qc.setQueryData(treeKey, cachedTree());
+    const patched = applyTreeFrontUpdatedToCache(qc, wsId, {
+      project_id: projectId,
+      live_runs: [{ node_id: "root", task_id: "t", agent_id: "worker", run_status: "running" }],
+      front: [{ node_id: "root", task_id: "t", run_status: "running", last_active_at: "2026-12-10T00:01:00Z", expires_at: "2026-12-10T00:16:00Z" }],
+      front_node_ids: ["root"],
+      critical_node_ids: null,
+      total_done: 1,
+      total_steps: 3,
+      stats: { total: 1, live: 1, total_done: 1, total_steps: 3 },
+    });
+    expect(patched).toBe(true);
+    const tree = qc.getQueryData<PropositionTree>(treeKey)!;
+    expect(tree.nodes.map((node) => node.id)).toEqual(["root"]);
+    expect(tree.front_node_ids).toEqual(["root"]);
+    expect(tree.critical_node_ids).toEqual([]);
+    expect(tree.live_runs?.[0]?.agent_id).toBe("worker");
+    applyTreeFrontUpdatedToCache(qc, wsId, { project_id: projectId, live_runs: [] });
+    expect(qc.getQueryData<PropositionTree>(treeKey)?.live_runs).toEqual([]);
+    expect(tree.front[0]?.expires_at).toBe("2026-12-10T00:16:00Z");
+    expect(tree.stats).toMatchObject({ live: 1, total_done: 1, total_steps: 3 });
+  });
+
+  it("ignores malformed payloads, other projects and uncached trees", () => {
+    const qc = createQueryClient();
+    qc.setQueryData(treeKey, cachedTree());
+    expect(applyTreeFrontUpdatedToCache(qc, wsId, { front_node_ids: ["x"] })).toBe(false);
+    expect(applyTreeFrontUpdatedToCache(qc, wsId, "nope")).toBe(false);
+    expect(applyTreeFrontUpdatedToCache(qc, wsId, { project_id: "other", front_node_ids: ["x"] })).toBe(false);
+    expect(qc.getQueryData<PropositionTree>(treeKey)!.front_node_ids).toEqual(["old"]);
+    expect(qc.getQueryData(projectKeys.tree(wsId, "other"))).toBeUndefined();
+  });
+
+  it("restarts a fetch in flight so an older snapshot never overwrites the event", async () => {
+    // The reconcile fetch after the tree view joins its scope (or a first
+    // load) read the server before a Front change; the event for that change
+    // arrives while it is still in flight.
+    const qc = createQueryClient();
+    const responses: Array<(tree: PropositionTree) => void> = [];
+    const queryFn = vi.fn(() => new Promise<PropositionTree>((resolve) => responses.push(resolve)));
+    // An observer stands in for the mounted tree view.
+    const observer = new QueryObserver(qc, { queryKey: treeKey, queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+    expect(qc.isFetching({ queryKey: treeKey })).toBe(1);
+
+    const empty = { project_id: projectId, front: [], front_node_ids: [], critical_node_ids: [], total_done: 0, total_steps: 0 };
+    expect(applyTreeFrontUpdatedToCache(qc, wsId, empty)).toBe(false);
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+
+    // The stale read lands late and is discarded; the restarted read wins.
+    responses[0]!(cachedTree());
+    responses[1]!({ ...cachedTree(), front_node_ids: [], critical_node_ids: [] });
+    await vi.waitFor(() => expect(qc.isFetching({ queryKey: treeKey })).toBe(0));
+    expect(qc.getQueryData<PropositionTree>(treeKey)!.front_node_ids).toEqual([]);
+    unsubscribe();
+  });
+
+  it("keeps the event's Front while the reconcile of a cached tree is restarted", async () => {
+    const qc = createQueryClient();
+    qc.setQueryData(treeKey, cachedTree());
+    const responses: Array<(tree: PropositionTree) => void> = [];
+    const queryFn = vi.fn(() => new Promise<PropositionTree>((resolve) => responses.push(resolve)));
+    const observer = new QueryObserver(qc, { queryKey: treeKey, queryFn, staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+    // The reconcile after the view re-joins its scope.
+    void qc.invalidateQueries({ queryKey: treeKey, exact: true });
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1));
+
+    const empty = { project_id: projectId, front: [], front_node_ids: [], critical_node_ids: [], total_done: 0, total_steps: 0 };
+    expect(applyTreeFrontUpdatedToCache(qc, wsId, empty)).toBe(true);
+    // Patched at once, never shown with the older read in between.
+    expect(qc.getQueryData<PropositionTree>(treeKey)!.front_node_ids).toEqual([]);
+    await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+    responses[0]!(cachedTree());
+    await Promise.resolve();
+    expect(qc.getQueryData<PropositionTree>(treeKey)!.front_node_ids).toEqual([]);
+    responses[1]!({ ...cachedTree(), front_node_ids: [], critical_node_ids: [] });
+    await vi.waitFor(() => expect(qc.isFetching({ queryKey: treeKey })).toBe(0));
+    expect(qc.getQueryData<PropositionTree>(treeKey)!.front_node_ids).toEqual([]);
+    unsubscribe();
   });
 });

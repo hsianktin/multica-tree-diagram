@@ -1,19 +1,12 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Loader2, Maximize2, Square } from "@multica/ui/icons";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronRight, Loader2, RotateCcw, Square } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@multica/core/api";
-import { issueTasksOptions } from "@multica/core/issues/queries";
-import { useExecutionLogStore } from "@multica/core/issues/stores";
-import { useActorName } from "@multica/core/workspace/hooks";
+import { api, dispatchReasonCode } from "@multica/core/api";
+import { useIssueRuns } from "../hooks/use-issue-runs";
 import { useCustomPricingStore } from "@multica/core/runtimes/custom-pricing-store";
 import type { AgentTask } from "@multica/core/types";
-import { IconButton } from "@multica/ui/components/common/icon-button";
-import { cn } from "@multica/ui/lib/utils";
-import { Checkbox } from "@multica/ui/components/ui/checkbox";
-import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { useTimeAgo } from "../../i18n";
 import {
   Tooltip,
@@ -21,30 +14,31 @@ import {
   TooltipTrigger,
 } from "@multica/ui/components/ui/tooltip";
 import { ActorAvatar } from "../../common/actor-avatar";
-import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
 import { formatDuration } from "../../agents/components/agent-activity-hover-content";
 import { TranscriptButton } from "../../common/task-transcript";
-import { cancellationActorLabel, cancelReasonLabel, failureReasonLabel } from "../../agents/components/tabs/task-failure";
-import { IssueSidebarCollapsible, IssueSidebarSectionHeader } from "./issue-sidebar-section";
+import { cancelReasonLabel, failureReasonLabel } from "../../agents/components/tabs/task-failure";
 import { useT } from "../../i18n";
-import { compareActiveIssueTasks } from "./active-task-order";
-import { formatDuration as formatAgentTime } from "../../dashboard/utils";
 import {
   formatTokens,
-  hasTokenFigure,
+  formatUsd,
   summarizeTaskUsage,
+  summarizeTaskUsageAcross,
 } from "../../runtimes/utils";
 import { TerminateTaskConfirmDialog } from "./terminate-task-confirm-dialog";
-import { SwitchQueuedAgentPicker } from "./switch-queued-agent-picker";
-import { IssueRunsDialog } from "./issue-runs-dialog";
-import { buildRunTimeline } from "./issue-run-timeline";
-import { canRetryRun, RetryRunButton } from "./retry-run-button";
+import { IssueUsageDialog } from "./issue-usage-dialog";
+import { scheduledInputTime } from "./scheduled-input-time";
 import { TaskStatusIcon } from "./task-status-icon";
-import { useFormatSpend, useStatusLabel, useTriggerText } from "./task-run-labels";
-import { WakeupRunLabel } from "./wakeup-source-chip";
+import { useStatusLabel, useTriggerText } from "./task-run-labels";
 
-// Sidebar summary: total spend in the header, active runs and recent history.
-// Totals, charts and full history live in the Runs dialog.
+// Right-panel section that lists every agent run for this issue. Active
+// runs sit at the top (always visible when present); past runs (terminal
+// statuses) collapse behind a "Show past runs (N)" toggle.
+//
+// Replaces:
+//   - the click-to-expand timeline that used to live inside the in-body live
+//     card (the live "agent is working" signal now lives in the header via
+//     IssueAgentHeaderChip)
+//   - the standalone <TaskRunHistory> below the main content
 //
 // Row layout — simple left/right flex:
 //   1. Agent avatar (no status dot — agent availability is not the
@@ -55,24 +49,16 @@ import { WakeupRunLabel } from "./wakeup-source-chip";
 //      Left text keeps flex-1 so the row never shows a mid-row gap. Do
 //      not use masks/padding gymnastics here.
 //
-// The timeline index supplies every status and usage without provider output.
-// Full run history and charts load only while the Runs dialog is open.
+// One query (`listTasksByIssue`) drives both buckets — the back-end
+// returns every status, the front-end filters into active vs past on the
+// client. WS task:* events for this issue trigger an invalidate so the
+// list updates without polling.
 
 interface ExecutionLogSectionProps {
   issueId: string;
-  /** Shown in the Runs dialog's subtitle so it names the issue it lays out. */
+  /** Shown in the usage dialog's subtitle so the panel names what it totals. */
   identifier?: string;
-  issueTitle?: string;
-  hasChildren?: boolean;
 }
-
-// The sidebar lists this many rows; everything else is in the Runs dialog.
-// Active runs come first and are never cut (they carry the stop action);
-// past runs fill whatever is left.
-const LIST_ROWS = 3;
-// Queued runs at or past this count fold into one expandable row: they have
-// nothing to show yet but their trigger, so a row each mostly costs height.
-const MIN_QUEUED_GROUP = 2;
 
 // Past-runs sort priority: newest first by timestamp. When two runs
 // share the same timestamp, failed ranks above cancelled, which ranks
@@ -83,44 +69,13 @@ const PAST_STATUS_RANK: Record<string, number> = {
   completed: 2,
 };
 
-export function ExecutionLogSection({
-  issueId,
-  identifier,
-  issueTitle,
-  hasChildren = false,
-}: ExecutionLogSectionProps) {
+export function ExecutionLogSection({ issueId, identifier }: ExecutionLogSectionProps) {
   const { t } = useT("issues");
   const [open, setOpen] = useState(true);
-  const [runsOpen, setRunsOpen] = useState(false);
-  const includeSubIssues = useExecutionLogStore((s) => s.includeSubIssues);
-  const setIncludeSubIssues = useExecutionLogStore((s) => s.setIncludeSubIssues);
-  const scopeLabelId = useId();
-  const includeDescendants = hasChildren && includeSubIssues;
-  const pricings = useCustomPricingStore((s) => s.pricings);
+  const [showPast, setShowPast] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
 
-  // Cache key registered in `issueKeys.tasks` (packages/core/issues/queries.ts)
-  // so the global useRealtimeSync `task:` prefix path invalidates it via
-  // a `["issues", "tasks"]` prefix-match — no local WS subscriptions
-  // needed, and the cache stays fresh even when this component isn't
-  // mounted (e.g. user cancels from agent-side, then navigates here).
-  const { data: tasks = [], isPending, isError, refetch } = useQuery(
-    issueTasksOptions(issueId, includeDescendants),
-  );
-
-  const activeTasks = useMemo(
-    () =>
-      tasks.filter(
-        (t) =>
-          t.status === "queued" ||
-          t.status === "dispatched" ||
-          // Daemon-parked task on a busy local_directory — still active
-          // (waiting on a path lock), not terminal. Surfacing it here is
-          // what tells the user the agent is alive and will resume.
-          t.status === "waiting_local_directory" ||
-          t.status === "running",
-      ).toSorted(compareActiveIssueTasks),
-    [tasks],
-  );
+  const { tasks, activeTasks } = useIssueRuns(issueId);
 
   const pastTasks = useMemo(() => {
     const past = tasks.filter(
@@ -141,101 +96,164 @@ export function ExecutionLogSection({
     });
   }, [tasks]);
 
-  const formatSpend = useFormatSpend();
-  // Keep the header total priced with the same helpers and custom rates as the dialog.
-  const timeline = useMemo(
-    () => buildRunTimeline(tasks, Date.now()),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `pricings` re-prices on a saved custom rate
-    [tasks, pricings],
-  );
-
-  if (!hasChildren && activeTasks.length === 0 && pastTasks.length === 0) return null;
-
-  const queuedTasks = activeTasks.filter((task) => task.status === "queued");
-  const startedTasks = activeTasks.filter((task) => task.status !== "queued");
-  const groupQueued = queuedTasks.length >= MIN_QUEUED_GROUP;
-  const activeRows = startedTasks.length + (groupQueued ? 1 : queuedTasks.length);
-  const latest = pastTasks.slice(0, Math.max(0, LIST_ROWS - activeRows));
-  const hiddenCount = pastTasks.length - latest.length;
-  const openRuns = () => setRunsOpen(true);
-  // Open, the active rows speak for themselves; collapsed, the header says it.
-  const status = !open && activeTasks.length > 0 ? (
-    <span className="inline-flex shrink-0 items-center gap-1 text-caption text-info tabular-nums">
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-info motion-safe:animate-pulse motion-reduce:animate-none" />
-      {t(($) => $.runs_timeline.count_active, { count: activeTasks.length })}
-    </span>
-  ) : timeline.pricedCount > 0 ? (
-    <span data-testid="execution-log-spend" title={t(($) => $.runs_timeline.stat_spent)} className="shrink-0 text-caption text-muted-foreground tabular-nums">
-      {formatSpend({ cost: timeline.totalCost, credits: timeline.totalCredits })}
-    </span>
-  ) : undefined;
+  if (activeTasks.length === 0 && pastTasks.length === 0) return null;
 
   return (
+    // `@container/execution-log`: the header's three items only fit side by
+    // side above a certain width, and the width that decides it is the
+    // sidebar's — a resizable 260–420px panel — not the viewport's. See
+    // IssueUsageTotal for the tier this container drives.
     <div className="@container/execution-log">
-      <IssueSidebarSectionHeader
-        title={t(($) => $.execution_log.section)} open={open} onOpenChange={setOpen}
-        count={activeTasks.length + pastTasks.length}
-        countWhenOpen={hiddenCount > 0}
-        actions={<IconButton size="icon-xs" onClick={openRuns}
-          label={[t(($) => $.execution_log.open_timeline), hiddenCount > 0 ? t(($) => $.execution_log.more_runs, { count: hiddenCount }) : null].filter(Boolean).join(" · ")}>
-          <Maximize2 />
-        </IconButton>}
-        status={status}
-      />
-      <IssueSidebarCollapsible open={open}>
-        <div className="space-y-2 px-2">
-          {activeTasks.length > 0 && (
-            <div className="max-h-48 space-y-0.5 overflow-y-auto overscroll-contain rounded-md focus-visible:outline-2 focus-visible:outline-ring" role="region" aria-label={t(($) => $.runs_timeline.count_active, { count: activeTasks.length })} tabIndex={0}>
-              {startedTasks.map((task) => <ActiveTaskRow key={task.id} task={task} issueId={task.issue_id || issueId} showIssue={includeDescendants} />)}
-              {groupQueued ? (
-                <QueuedTasksGroup tasks={queuedTasks} issueId={issueId} showIssue={includeDescendants} />
-              ) : (
-                queuedTasks.map((task) => <ActiveTaskRow key={task.id} task={task} issueId={task.issue_id || issueId} showIssue={includeDescendants} />)
+      {/* Header is two independent targets, not one: the label + chevron
+          collapse the section, the total on the right opens the usage
+          breakdown. Nesting a button inside a button is invalid HTML, so they
+          are siblings in a flex row rather than a button wrapping a button. */}
+      <div className="mb-2 flex w-full items-center gap-1">
+        <button
+          type="button"
+          className={`flex min-w-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-caption font-medium transition-colors hover:bg-accent/70 ${
+            open ? "" : "text-muted-foreground hover:text-foreground"
+          }`}
+          onClick={() => setOpen(!open)}
+        >
+          {/* The section label is the one item here that may shrink, so it
+              carries the nowrap + ellipsis pair. Without it the squeezed
+              button broke "Execution log" across two lines (MUL-5804) — a
+              section heading that reflows is a layout bug, not a narrow
+              column. The tier below keeps the ellipsis from ever showing at
+              the panel's 260px minimum; it is the backstop for a longer
+              translation, not the everyday state. */}
+          <span className="truncate">{t(($) => $.execution_log.section)}</span>
+          <ChevronRight
+            className={`!size-3 shrink-0 stroke-[2.5] text-muted-foreground transition-transform ${
+              open ? "rotate-90" : ""
+            }`}
+          />
+        </button>
+        {activeTasks.length > 0 && (
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-info">
+            <span className="h-1.5 w-1.5 rounded-full bg-info animate-pulse" />
+            <span className="font-mono text-caption tabular-nums">{activeTasks.length}</span>
+          </span>
+        )}
+        <IssueUsageTotal
+          tasks={tasks}
+          alone={activeTasks.length === 0}
+          onOpen={() => setUsageOpen(true)}
+        />
+      </div>
+      {open && (
+        <div className="space-y-0.5 pl-2">
+          {activeTasks.map((task) => (
+            <ActiveTaskRow key={task.id} task={task} issueId={issueId} />
+          ))}
+
+          {pastTasks.length > 0 && (
+            <>
+              {activeTasks.length > 0 && (
+                <div className="my-1.5 border-t border-border/60" />
               )}
-            </div>
-          )}
-          {hasChildren && (
-            <div className="flex min-h-7 items-center justify-between gap-2 px-2 text-micro text-muted-foreground">
-              <span>{t(($) => $.execution_log.latest)}</span>
-              <label className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap">
-                <Checkbox
-                  aria-labelledby={scopeLabelId}
-                  checked={includeDescendants}
-                  onCheckedChange={setIncludeSubIssues}
-                  className="size-3 [&_svg]:size-2.5"
+              <button
+                type="button"
+                onClick={() => setShowPast(!showPast)}
+                className="flex w-full items-center gap-1 rounded px-1 py-1 text-caption text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
+              >
+                <ChevronRight
+                  className={`!size-3 shrink-0 stroke-[2.5] transition-transform ${
+                    showPast ? "rotate-90" : ""
+                  }`}
                 />
-                <span id={scopeLabelId}>{t(($) => $.execution_log.include_children)}</span>
-              </label>
-            </div>
-          )}
-          {isPending ? (
-            <div role="status" aria-label={t(($) => $.execution_log.loading)} className="space-y-2 px-2 py-1">
-              <Skeleton className="h-6 w-full" />
-              <Skeleton className="h-6 w-3/4" />
-            </div>
-          ) : isError ? (
-            <button type="button" onClick={() => void refetch()} className="px-2 py-1 text-caption text-destructive underline">
-              {t(($) => $.execution_log.load_failed_retry)}
-            </button>
-          ) : tasks.every((task) => task.status === "deferred") ? (
-            <p className="px-2 py-1 text-caption text-muted-foreground">{t(($) => $.execution_log.empty)}</p>
-          ) : latest.length > 0 && (
-            <div className="space-y-0.5">
-              {latest.map((task) => <PastRow key={task.id} task={task} issueId={task.issue_id || issueId} showIssue={includeDescendants} />)}
-            </div>
+                {showPast
+                  ? t(($) => $.execution_log.hide_past, { count: pastTasks.length })
+                  : t(($) => $.execution_log.show_past, { count: pastTasks.length })}
+              </button>
+              {showPast && (
+                <div className="mt-0.5 space-y-0.5">
+                  {pastTasks.map((task) => (
+                    <PastRow key={task.id} task={task} issueId={issueId} />
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
-      </IssueSidebarCollapsible>
-      <IssueRunsDialog
-        open={runsOpen}
-        onOpenChange={setRunsOpen}
+      )}
+      <IssueUsageDialog
         issueId={issueId}
+        open={usageOpen}
+        onOpenChange={setUsageOpen}
         identifier={identifier ?? ""}
-        issueTitle={issueTitle}
-        hasChildren={hasChildren}
-        includeDescendants={includeDescendants}
+        tasks={tasks}
       />
     </div>
+  );
+}
+
+// ─── Issue total ───────────────────────────────────────────────────────────
+
+// The issue's whole spend, as a header affordance: "2.1M · $4.92". Answers
+// "what has this issue cost" without expanding anything, and is the entry
+// point to the per-run breakdown.
+//
+// Renders nothing when no run on the issue has recorded usage — an issue whose
+// runs all predate usage reporting gets its old header back rather than a
+// "0 · $0.00" that would read as "this was free".
+//
+// Narrow sections drop the token figure and keep the cost. Something has to
+// give at the narrow end — the header's full form needs ~246px next to the
+// active-run chip and the sidebar's 260px minimum leaves 228px — and the token
+// count is the piece whose absence costs least: the cost answers "what has
+// this issue spent", and the exact token split is a click away in the dialog
+// this opens. It is a figure that yields, never a figure's digits: a clipped
+// "$31.1…" would read as a different number than the issue actually spent.
+export function IssueUsageTotal({
+  tasks,
+  alone,
+  onOpen,
+}: {
+  tasks: AgentTask[];
+  alone: boolean;
+  onOpen: () => void;
+}) {
+  const { t } = useT("issues");
+  // Custom rates are read imperatively inside `estimateCost`, so a saved rate
+  // change does not re-render this on its own — subscribe and make the memo
+  // depend on the snapshot, or the header total keeps quoting the old price
+  // until the task list refetches.
+  const pricings = useCustomPricingStore((s) => s.pricings);
+  const total = useMemo(
+    () => summarizeTaskUsageAcross(tasks.map((task) => task.usage)),
+    [tasks, pricings],
+  );
+  if (!total) return null;
+
+  // Two thresholds because the header has two shapes, and the tier should cost
+  // the reader a figure only where the row genuinely runs out: beside the
+  // active-run chip the full form needs ~246px, alone ~218px. Written as whole
+  // literal classes — Tailwind scans source text, so a composed string would
+  // generate neither. `@max-…` (rather than showing at `@min-…`) is what makes
+  // a host that renders this outside the section's `@container` degrade to the
+  // full form instead of silently losing the tokens forever.
+  const narrowTier = alone
+    ? "@max-[14rem]/execution-log:hidden"
+    : "@max-[16rem]/execution-log:hidden";
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<button type="button" onClick={onOpen} />}
+        className={`flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-caption tabular-nums transition-colors hover:bg-accent/70 ${
+          alone ? "ml-auto" : ""
+        }`}
+      >
+        <span className={`font-medium ${narrowTier}`}>
+          {formatTokens(total.tokens)}
+        </span>
+        <span className={`text-faint-foreground ${narrowTier}`}>·</span>
+        <span className="text-muted-foreground">{formatUsd(total.cost)}</span>
+      </TooltipTrigger>
+      <TooltipContent>{t(($) => $.execution_log.usage_total_tooltip)}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -245,8 +263,8 @@ export function ExecutionLogSection({
 // ─── Row visual config ─────────────────────────────────────────────────────
 
 const STATUS_TONE: Record<AgentTask["status"], string> = {
+  deferred: "text-muted-foreground",
   queued: "text-warning",
-  deferred: "text-warning",
   dispatched: "text-warning",
   // Same tone as queued/dispatched — visually "stopped" so users see the
   // task is parked, but distinguished by the status label.
@@ -267,21 +285,18 @@ export function ActiveTaskRow({
   task,
   issueId,
   onTranscriptOpenChange,
-  showIssue = false,
-  onJump,
 }: {
   task: AgentTask;
   issueId: string;
-  onTranscriptOpenChange?: (open: boolean, fromKeyboard?: boolean) => void;
-  showIssue?: boolean;
-  /** Turns the trigger into a button that takes the reader to this run's block. */
-  onJump?: () => void;
+  onTranscriptOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useT("issues");
   const [cancelling, setCancelling] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const tone = STATUS_TONE[task.status];
-  const label = useStatusLabel(task.status);
+  const statusLabel = useStatusLabel(task.status, !!task.parent_task_id);
+  const scheduled = task.status === "deferred" && !task.parent_task_id ? scheduledInputTime(task.fire_at ?? undefined) : null;
+  const label = scheduled ? t(($) => $.comment.trigger_scheduled_at, { time: scheduled }) : statusLabel;
   const trigger = useTriggerText(task);
 
   // Running rows show a live-ticking elapsed timer (the ticking digits carry
@@ -303,7 +318,7 @@ export function ActiveTaskRow({
   // Transcript only meaningful once messages exist — pure-queued and
   // waiting_local_directory tasks haven't streamed any agent output yet.
   const showTranscript =
-    task.status !== "queued" && task.status !== "waiting_local_directory";
+    task.status !== "deferred" && task.status !== "queued" && task.status !== "waiting_local_directory";
 
   const handleCancel = async () => {
     if (cancelling) return;
@@ -328,29 +343,10 @@ export function ActiveTaskRow({
   // anyway would only ever be exercised by hand-written fixtures, which is a
   // test that asserts a scenario production cannot produce. Restore it in the
   // same change that adds incremental reporting + cache invalidation.
-  const triggerText = task.wakeup_id ? (
-    <WakeupRunLabel task={task} fallback={trigger} render={(label) => <TriggerText text={label} />} />
-  ) : (
-    <TriggerText text={trigger} />
-  );
   return (
-    <RowShell task={task} showIssue={showIssue}>
-      {onJump ? (
-        <button
-          type="button"
-          onClick={onJump}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 self-stretch rounded-xs text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {triggerText}
-          <TaskCommentCoverage task={task} />
-          <span className="sr-only">{t(($) => $.execution_log.jump_to_run)}</span>
-        </button>
-      ) : (
-        <>
-          {triggerText}
-          <TaskCommentCoverage task={task} />
-        </>
-      )}
+    <RowShell task={task}>
+      <TriggerText text={trigger} />
+      <TaskCommentCoverage task={task} />
       <RowStatus title={label}>
         {task.status === "running" ? (
           <>
@@ -371,9 +367,6 @@ export function ActiveTaskRow({
             onOpenChange={onTranscriptOpenChange}
           />
         )}
-        {task.status === "queued" && (
-          <SwitchQueuedAgentPicker task={task} issueId={issueId} variant="icon" />
-        )}
         <Tooltip>
           <TooltipTrigger
             render={
@@ -384,10 +377,10 @@ export function ActiveTaskRow({
                 aria-label={t(($) => $.execution_log.cancel_task_aria)}
               />
             }
-            className="flex items-center justify-center rounded-xs p-1 text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex items-center justify-center rounded p-1 text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {cancelling ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Square className="h-3.5 w-3.5" />
             )}
@@ -409,67 +402,23 @@ export function ActiveTaskRow({
   );
 }
 
-// ─── Queued group ──────────────────────────────────────────────────────────
-
-// Several queued runs as one row: who is waiting and how many. Expanding it
-// lists each run in place, with its cancel action.
-function QueuedTasksGroup({ tasks, issueId, showIssue }: { tasks: AgentTask[]; issueId: string; showIssue: boolean }) {
-  const { t } = useT("issues");
-  const { getActorName } = useActorName();
-  const [expanded, setExpanded] = useState(false);
-  const agentIds = [...new Set(tasks.map((task) => task.agent_id).filter((id): id is string => Boolean(id)))];
-
-  return (
-    <>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-accent/50 focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        {agentIds.length > 0 ? (
-          <AgentAvatarStack agentIds={agentIds} size="sm" max={3} className="shrink-0" />
-        ) : (
-          <span className="inline-block h-5 w-5 shrink-0 rounded-full bg-muted" />
-        )}
-        <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">
-          {agentIds.map((id) => getActorName("agent", id)).join(", ")}
-        </span>
-        <span className="flex h-6 shrink-0 items-center gap-1 whitespace-nowrap text-caption text-warning">
-          {t(($) => $.execution_log.queued_count, { count: tasks.length })}
-          <ChevronRight aria-hidden="true" className={cn("size-3 text-faint-foreground transition-transform motion-reduce:transition-none", expanded && "rotate-90")} />
-        </span>
-      </button>
-      {expanded && tasks.map((task) => <ActiveTaskRow key={task.id} task={task} issueId={task.issue_id || issueId} showIssue={showIssue} />)}
-    </>
-  );
-}
-
 // ─── Past row ──────────────────────────────────────────────────────────────
 
-function PastRow({ task, issueId, showIssue = false }: { task: AgentTask; issueId: string; showIssue?: boolean }) {
+function PastRow({ task, issueId }: { task: AgentTask; issueId: string }) {
   const { t } = useT("issues");
-  const formatSpend = useFormatSpend();
   const { t: tAgents } = useT("agents");
-  const { getActorName } = useActorName();
   const timeAgo = useTimeAgo();
-  const label = useStatusLabel(task.status);
+  const [retrying, setRetrying] = useState(false);
+  const label = useStatusLabel(task.status, !!task.parent_task_id);
   const trigger = useTriggerText(task);
   const time = task.completed_at ? timeAgo(task.completed_at) : "—";
   // A failed run always explains itself. A cancelled one only when the SERVER
   // cancelled it for a persisted reason (worktree claim gate, preserved-work
-  // delivery). Actor provenance is rendered independently below.
-  const reassignedLabel =
-    task.status === "cancelled" && task.reassigned_to_agent_id
-      ? t(($) => $.inline_run.reassigned_to_agent, {
-          name: getActorName("agent", task.reassigned_to_agent_id),
-        })
-      : null;
+  // delivery) — a user-initiated cancel stays a plain "Cancelled".
   const failureLabel =
     task.status === "failed"
       ? failureReasonLabel(task.failure_reason, tAgents)
-      : reassignedLabel ?? cancelReasonLabel(task, tAgents);
-  const cancellationLabel = reassignedLabel ? null : cancellationActorLabel(task, tAgents);
+      : cancelReasonLabel(task, tAgents);
   // Hovering the status mark reveals the localized reason, never the raw
   // `task.error`. That field is operator-facing English prose the daemon and
   // server write for classification and logs (#7411) — pasting it into a
@@ -477,68 +426,102 @@ function PastRow({ task, issueId, showIssue = false }: { task: AgentTask; issueI
   // something broke, and dragged absolute worktree paths and machine names
   // into hover text and screenshots. The full diagnostic stays one click away
   // in the transcript's Run details.
-  const statusTitle = cancellationLabel
-    ? [cancellationLabel, failureLabel].filter(Boolean).join(" · ")
-    : failureLabel ?? label;
+  const statusTitle = failureLabel ?? label;
 
-  // A run that ended normally is one line: trigger, status, cost. Agent,
-  // duration, usage and model live in the tooltip and the Runs dialog. Only a
-  // failure or cancellation reason earns a second line, since it is the one
-  // detail that changes what the reader does next.
+  // What this run cost, in the slot the relative timestamp used to hold.
+  //
+  // The sidebar is 288px and the row already carries an avatar, the trigger
+  // text, and a status mark; a third column would come straight out of the
+  // trigger, which is what people scan this list for. The list is sorted
+  // newest-first, so "which run came first" is already expressed by position —
+  // the exact "when" is the detail, and how much it cost is the new question.
+  // The displaced timestamp moves into the row tooltip below, together with
+  // the duration and model, which were previously not surfaced here at all.
+  //
+  // `null` (no usage recorded) renders an em dash, never 0: a run from before
+  // usage reporting was not free, we simply have no figure for it.
   const usage = summarizeTaskUsage(task.usage);
-  const agentName = task.agent_id ? getActorName("agent", task.agent_id) : null;
-  const reason = cancellationLabel
-    ? [cancellationLabel, failureLabel].filter(Boolean).join(" · ")
-    : failureLabel;
-  const duration = task.started_at && task.completed_at
-    ? formatAgentTime((new Date(task.completed_at).getTime() - new Date(task.started_at).getTime()) / 1000, "0s")
-    : null;
   const rowTitle = [
-    agentName,
-    reason ? null : duration,
     time,
-    usage && hasTokenFigure(usage)
-      ? t(($) => $.runs_timeline.tokens_count, { tokens: formatTokens(usage.tokens) })
-      : null,
-    usage?.models.join(", "),
-  ].filter(Boolean).join(" · ");
+    task.started_at && task.completed_at
+      ? formatDuration(task.started_at, new Date(task.completed_at).getTime())
+      : "",
+    usage?.models.join(", ") ?? "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  // Retry only makes sense for terminal-but-not-success rows. Passing
+  // task.id targets this specific row's agent — without it, the rerun
+  // endpoint would fall back to the issue's current assignee and the
+  // wrong agent would fire on rows whose agent has since been displaced
+  // (e.g. reassignment, squad worker, or a one-off @-mention agent).
+  const canRetry = task.status === "failed" || task.status === "cancelled";
+
+  const handleRetry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await api.rerunIssue(issueId, task.id);
+    } catch (e) {
+      // A rerun is now re-gated on the operator's invoke permission (MUL-4525):
+      // a structured 403 means the agent can't be triggered, not a transient
+      // failure — localize it instead of echoing the server's generic message.
+      toast.error(
+        dispatchReasonCode(e) === "invocation_not_allowed"
+          ? t(($) => $.execution_log.retry_blocked)
+          : e instanceof Error
+            ? e.message
+            : t(($) => $.execution_log.retry_failed),
+      );
+    } finally {
+      // Reset on both success and failure: the past row stays mounted
+      // (its task.id is unchanged), so leaving `retrying` true on success
+      // would pin the button as a permanent spinner.
+      setRetrying(false);
+    }
+  };
 
   return (
-    <RowShell task={task} title={rowTitle} multiline={Boolean(reason)} showIssue={showIssue}>
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-2">
-          {task.wakeup_id ? (
-            <WakeupRunLabel task={task} fallback={trigger} render={(label) => <TriggerText text={label} emphasis />} />
-          ) : (
-            <TriggerText text={trigger} emphasis />
-          )}
-          <TaskCommentCoverage task={task} />
-          <RowStatus title={statusTitle} wrap={!!usage?.credits.size}>
-            <TaskStatusIcon status={task.status} />
-            <span className="sr-only">{[label, time].filter(Boolean).join(" · ")}</span>
-            {usage ? (
-              <span className="tabular-nums">{formatSpend(usage)}</span>
-            ) : (
-              <span className="text-faint-foreground">—</span>
-            )}
-          </RowStatus>
-          <RowActions>
-            <TranscriptButton task={task} agentName="" title={t(($) => $.execution_log.transcript_tooltip)} />
-            {canRetryRun(task) && <RetryRunButton task={task} issueId={issueId} />}
-          </RowActions>
-        </div>
-        {reason && (
-          <p className="break-words text-micro text-muted-foreground">
-            {agentName && (
-              <>
-                {agentName}
-                <span className="text-faint-foreground"> · </span>
-              </>
-            )}
-            <span className={task.status === "failed" ? "text-destructive" : undefined}>{reason}</span>
-          </p>
+    <RowShell task={task} title={rowTitle}>
+      <TriggerText text={trigger} />
+      <TaskCommentCoverage task={task} />
+      <RowStatus title={statusTitle}>
+        <TaskStatusIcon status={task.status} />
+        <span className="sr-only">
+          {[failureLabel ?? label, time].filter(Boolean).join(" · ")}
+        </span>
+        {usage ? (
+          <span className="tabular-nums">{formatTokens(usage.tokens)}</span>
+        ) : (
+          <span className="text-faint-foreground">—</span>
         )}
-      </div>
+      </RowStatus>
+      <RowActions>
+        <TranscriptButton task={task} agentName="" title={t(($) => $.execution_log.transcript_tooltip)} />
+        {canRetry && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={retrying}
+                  aria-label={t(($) => $.execution_log.retry_task_aria)}
+                />
+              }
+              className="flex items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {retrying ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5" />
+              )}
+            </TooltipTrigger>
+            <TooltipContent>{t(($) => $.execution_log.retry_task_tooltip)}</TooltipContent>
+          </Tooltip>
+        )}
+      </RowActions>
     </RowShell>
   );
 }
@@ -548,9 +531,7 @@ function PastRow({ task, issueId, showIssue = false }: { task: AgentTask; issueI
 function RowShell({
   task,
   title,
-  multiline = false,
   children,
-  showIssue = false,
 }: {
   task: AgentTask;
   /** Carries the details the right column no longer has room for (time,
@@ -558,48 +539,30 @@ function RowShell({
    *  is swapped out for the action buttons on hover — a title there would
    *  disappear at exactly the moment the pointer arrives. */
   title?: string;
-  /** Top-aligns the avatar with the first of several lines. */
-  multiline?: boolean;
   children: React.ReactNode;
-  showIssue?: boolean;
 }) {
   return (
     <div
       title={title || undefined}
-      className={cn(
-        "group/execution-log-row flex gap-2 overflow-hidden rounded-md px-2 py-1 transition-colors hover:bg-accent/50",
-        multiline ? "items-start" : "items-center",
-      )}
+      className="group/execution-log-row flex items-center gap-2 overflow-hidden rounded px-1 py-1.5 transition-colors hover:bg-accent/40"
     >
-      {/* 20px avatar + 4px puts the row text on the sidebar's shared text column. */}
-      <span className={cn("-mr-1 flex shrink-0", multiline && "mt-0.5")}>
-        {task.agent_id ? (
-          <ActorAvatar
-            actorType="agent"
-            actorId={task.agent_id}
-            size="sm"
-            enableHoverCard
-          />
-        ) : (
-          <span className="inline-block h-5 w-5 rounded-full bg-muted" />
-        )}
-      </span>
-      {showIssue && (
-        <span className="max-w-20 shrink-0 truncate font-mono text-micro text-muted-foreground" title={task.issue_title}>
-          {task.issue_identifier || task.issue_id}
-        </span>
+      {task.agent_id ? (
+        <ActorAvatar
+          actorType="agent"
+          actorId={task.agent_id}
+          size="sm"
+          enableHoverCard
+        />
+      ) : (
+        <span className="inline-block h-5 w-5 shrink-0 rounded-full bg-muted" />
       )}
       {children}
     </div>
   );
 }
 
-function TriggerText({ text, emphasis = false }: { text: string; emphasis?: boolean }) {
-  return (
-    <span className={cn("min-w-0 flex-1 truncate text-caption", emphasis ? "text-foreground" : "text-muted-foreground")}>
-      {text}
-    </span>
-  );
+function TriggerText({ text }: { text: string }) {
+  return <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">{text}</span>;
 }
 
 function supportsCommentCoverage(status: AgentTask["status"]): boolean {
@@ -648,19 +611,14 @@ export function TaskCommentCoverage({ task }: { task: AgentTask }) {
 function RowStatus({
   children,
   title,
-  wrap = false,
 }: {
   children: React.ReactNode;
   title?: string;
-  wrap?: boolean;
 }) {
   return (
     <div
       title={title}
-      className={cn(
-        "flex shrink-0 items-center justify-end gap-1 text-caption [@media(hover:hover)]:group-hover/execution-log-row:hidden [@media(hover:hover)]:group-has-[[aria-expanded=true]]/execution-log-row:hidden [@media(hover:hover)]:group-has-[[data-popup-open]]/execution-log-row:hidden",
-        wrap ? "min-h-6 max-w-[60%] break-words text-right" : "h-6 overflow-hidden whitespace-nowrap",
-      )}
+      className="flex h-7 shrink-0 items-center justify-end gap-1 overflow-hidden whitespace-nowrap text-caption [@media(hover:hover)]:group-hover/execution-log-row:hidden"
     >
       {children}
     </div>
@@ -671,7 +629,7 @@ function RowStatus({
 // surfaces, it replaces the status column in place on row hover.
 function RowActions({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-6 items-center gap-0.5 [@media(hover:hover)]:hidden [@media(hover:hover)]:group-hover/execution-log-row:flex [@media(hover:hover)]:group-has-[[aria-expanded=true]]/execution-log-row:flex [@media(hover:hover)]:group-has-[[data-popup-open]]/execution-log-row:flex">
+    <div className="flex h-7 items-center gap-0.5 [@media(hover:hover)]:hidden [@media(hover:hover)]:group-hover/execution-log-row:flex">
       {children}
     </div>
   );

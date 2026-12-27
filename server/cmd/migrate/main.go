@@ -11,7 +11,6 @@ import (
 	"syscall"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/attributionbackfill"
 	"github.com/multica-ai/multica/server/internal/chatoriginbackfill"
@@ -59,57 +58,6 @@ var commentContentBigramIndex = usableIndexRequirement{
 	AccessMethod:  "gin",
 	OperatorClass: "gin_bigm_ops",
 	Expression:    "lower(content)",
-	Extension:     "pg_bigm",
-}
-
-// Migrations 036 and 039 built these bigram indexes on the same expressions as
-// migrations 138, 141 and 142's trigram fallbacks. Title and description search
-// only uses LOWER(...) LIKE, which either opclass serves.
-var issueTitleBigramIndex = usableIndexRequirement{
-	IndexRegclass: "public.idx_issue_title_bigm",
-	TableRegclass: "public.issue",
-	AccessMethod:  "gin",
-	OperatorClass: "gin_bigm_ops",
-	Expression:    "lower(title)",
-	Extension:     "pg_bigm",
-}
-
-var projectTitleBigramIndex = usableIndexRequirement{
-	IndexRegclass: "public.idx_project_title_bigm",
-	TableRegclass: "public.project",
-	AccessMethod:  "gin",
-	OperatorClass: "gin_bigm_ops",
-	Expression:    "lower(title)",
-	Extension:     "pg_bigm",
-}
-
-var projectDescriptionBigramIndex = usableIndexRequirement{
-	IndexRegclass: "public.idx_project_description_bigm",
-	TableRegclass: "public.project",
-	AccessMethod:  "gin",
-	OperatorClass: "gin_bigm_ops",
-	Expression:    "lower(COALESCE(description, ''::text))",
-	Extension:     "pg_bigm",
-}
-
-// extensionOperatorClass names an operator class a migration writes literally
-// into a CREATE INDEX, together with the extension that must own it. A
-// migration cannot both build concurrently and swallow a missing extension in a
-// DO ... EXCEPTION block, so the ones that need an optional opclass are gated on
-// this instead.
-type extensionOperatorClass struct {
-	AccessMethod  string
-	OperatorClass string
-	Extension     string
-}
-
-// pgBigmOperatorClass gates migrations that build optional pg_bigm indexes.
-// pg_bigm ships with neither core Postgres nor the pgvector image CI and
-// self-hosted deployments run, so those migrations must remain safe when the
-// operator class is unavailable.
-var pgBigmOperatorClass = extensionOperatorClass{
-	AccessMethod:  "gin",
-	OperatorClass: "gin_bigm_ops",
 	Extension:     "pg_bigm",
 }
 
@@ -170,216 +118,6 @@ var pgBigmOperatorClass = extensionOperatorClass{
 // they are still pending: a fresh self-hosted install, which is exactly where an
 // interrupted build would otherwise leave a permanently unusable index.
 var concurrentIndexCleanups = map[string]string{
-	"1054_project_member_chat_workspace_idx":                    "idx_project_member_chat_workspace",
-	"1051_agent_task_queue_claim_rank_idx":                      "idx_agent_task_queue_claim_rank",
-	"1048_project_member_chat_checkin_due_idx":                  "idx_project_member_chat_checkin_due",
-	"1046_agent_task_queue_issue_unfinished_idx":                "idx_agent_task_queue_issue_unfinished",
-	"1043_user_passkey_ceremony_user_idx":                       "idx_user_passkey_ceremony_user",
-	"1042_user_passkey_user_idx":                                "idx_user_passkey_user",
-	"1038_auth_login_challenge_expires_idx":                     "idx_auth_login_challenge_expires",
-	"1037_auth_login_challenge_user_idx":                        "idx_auth_login_challenge_user",
-	"1027_agent_task_queue_runtime_unfinished_idx":              "idx_agent_task_queue_runtime_unfinished",
-	"992_storage_cleanup_preview_created_at_idx":                "idx_storage_cleanup_preview_created_at",
-	"1032_project_channel_session":                              "project_channel_session_idx",
-	"990_agent_task_queue_active_session_idx":                   "idx_agent_task_queue_active_session",
-	"989_qoder_session_cleanup_workspace_idx":                   "idx_qoder_session_cleanup_workspace",
-	"986_qoder_session_cleanup_due_idx":                         "idx_qoder_session_cleanup_due",
-	"985_qoder_session_cleanup_dedupe_idx":                      "uq_qoder_session_cleanup_session",
-	"983_activity_log_project_feed_idx":                         "idx_activity_log_project_feed",
-	"982_agent_task_queue_agent_completed_activity_idx":         "idx_agent_task_queue_agent_completed_activity",
-	"951_issue_wakeup_pr_checks_index":                          "idx_issue_wakeup_pr_checks_issue",
-	"905_workspace_invitation_workspace_idx":                    "idx_workspace_invitation_workspace",
-	"904_feedback_workspace_idx":                                "idx_feedback_workspace",
-	"873_inbox_archived_by_issue_idx":                           "idx_inbox_archived_by_issue",
-	"868_attachment_issue_workspace_idx":                        "idx_attachment_issue_workspace",
-	"861_secret_finding_issue_idx":                              "idx_secret_finding_issue",
-	"860_secret_finding_workspace_status_idx":                   "idx_secret_finding_workspace_status",
-	"859_secret_finding_comment_fingerprint_idx":                "uq_secret_finding_comment_fingerprint",
-	"857_comment_delivery_obligation_agent_idx":                 "idx_comment_delivery_obligation_agent",
-	"856_comment_delivery_obligation_workspace_issue_idx":       "idx_comment_delivery_obligation_workspace_issue",
-	"851_runtime_rate_limit_workspace_idx":                      "idx_runtime_rate_limit_workspace_id",
-	"850_comment_delivery_obligation_due_idx":                   "idx_comment_delivery_obligation_due",
-	"849_comment_delivery_obligation_unique_idx":                "uq_comment_delivery_obligation_target",
-	"847_autopilot_run_triggered_at_idx":                        "idx_autopilot_run_triggered_at",
-	"840_comment_delegated_failure_unsettled_task_idx":          "idx_comment_delegated_failure_unsettled_task",
-	"838_task_usage_task_covering_idx":                          "idx_task_usage_task_covering",
-	"837_issue_child_event_parent_idx":                          "idx_issue_child_event_parent",
-	"836_issue_child_event_child_idx":                           "idx_issue_child_event_child",
-	"835_issue_unread_issue_idx":                                "idx_issue_unread_issue",
-	"834_task_supplement_issue_idx":                             "idx_task_supplement_issue",
-	"833_task_supplement_capability_issue_idx":                  "idx_task_supplement_capability_issue",
-	"832_activity_log_status_changed_idx":                       "idx_activity_log_status_changed",
-	"831_cli_login_code_consumed_idx":                           "idx_cli_login_code_consumed",
-	"830_cli_login_code_unredeemed_expires_idx":                 "idx_cli_login_code_unredeemed_expires",
-	"829_cli_login_code_user_idx":                               "idx_cli_login_code_user",
-	"828_cli_login_code_challenge_idx":                          "idx_cli_login_code_challenge",
-	"824_agent_active_name_unique_idx":                          "agent_workspace_active_name_unique",
-	"823_github_pr_check_run_incomplete_idx":                    "idx_github_pull_request_check_run_incomplete",
-	"822_github_pr_open_draft_idx":                              "idx_github_pull_request_open_draft",
-	"820_issue_wakeup_pr_conflicts_index":                       "idx_issue_wakeup_pr_conflicts_issue",
-	"817_lark_app_connection_workspace_idx":                     "idx_lark_app_connection_workspace",
-	"816_channel_chat_session_binding_chat_idx":                 "idx_channel_chat_session_binding_chat",
-	"815_lark_app_connection_owner_ws_idx":                      "uq_lark_app_connection_owner_ws",
-	"813_mcp_call_log_user_idx":                                 "idx_mcp_call_log_user",
-	"812_mcp_oauth_grant_user_id_idx":                           "idx_mcp_oauth_grant_user_id",
-	"811_mcp_oauth_token_user_idx":                              "idx_mcp_oauth_token_user",
-	"810_mcp_oauth_auth_code_user_idx":                          "idx_mcp_oauth_auth_code_user",
-	"809_mcp_oauth_auth_code_workspace_idx":                     "idx_mcp_oauth_auth_code_workspace",
-	"808_personal_access_token_workspace_idx":                   "idx_personal_access_token_workspace",
-	"807_mcp_call_log_ws_created_idx":                           "idx_mcp_call_log_ws_created",
-	"806_mcp_call_log_created_at_idx":                           "idx_mcp_call_log_created_at",
-	"805_mcp_call_log_ws_user_created_idx":                      "idx_mcp_call_log_ws_user_created",
-	"802_mcp_oauth_auth_code_expires_idx":                       "idx_mcp_oauth_auth_code_expires",
-	"801_mcp_oauth_token_workspace_idx":                         "idx_mcp_oauth_token_workspace",
-	"800_mcp_oauth_grant_workspace_idx":                         "idx_mcp_oauth_grant_workspace",
-	"799_mcp_oauth_grant_user_idx":                              "idx_mcp_oauth_grant_user",
-	"798_mcp_oauth_token_grant_idx":                             "idx_mcp_oauth_token_grant",
-	"797_mcp_oauth_token_hash_idx":                              "uq_mcp_oauth_token_hash",
-	"793_doc_folder_owner_idx":                                  "doc_folder_owner_private_idx",
-	"792_doc_owner_idx":                                         "doc_owner_private_idx",
-	"789_agent_task_queue_agent_active_index":                   "idx_agent_task_queue_agent_active",
-	"788_issue_notify_cursor_workspace_idx":                     "idx_issue_notify_cursor_workspace_id",
-	"787_issue_notify_cursor_pending_idx":                       "idx_issue_notify_cursor_pending_since",
-	"784_project_folder_parent_name_idx":                        "uq_project_folder_parent_name",
-	"780_comment_issue_pinned_idx":                              "comment_issue_pinned_idx",
-	"778_chat_pinned_agent_user_idx":                            "idx_chat_pinned_agent_user",
-	"777_plugin_storage_user_scope_idx":                         "idx_plugin_storage_user_scope",
-	"776_member_search_access_user_idx":                         "idx_member_search_access_user",
-	"775_notification_preference_user_idx":                      "idx_notification_preference_user",
-	"774_pinned_item_user_idx":                                  "idx_pinned_item_user",
-	"773_issue_unread_user_idx":                                 "idx_issue_unread_user",
-	"772_cloud_agent_connection_owner_idx":                      "idx_cloud_agent_connection_owner",
-	"771_daemon_token_owner_idx":                                "idx_daemon_token_owner",
-	"770_task_token_user_idx":                                   "idx_task_token_user",
-	"767_agent_task_queue_cancelled_by_idx":                     "idx_agent_task_queue_cancelled_by",
-	"766_account_deletion_due_idx":                              "idx_account_deletion_due",
-	"765_account_deletion_user_idx":                             "uq_account_deletion_user",
-	"758_verification_code_lockout_email_idx":                   "uq_verification_code_lockout_email",
-	"753_agent_task_queue_doc_idx":                              "idx_agent_task_queue_doc",
-	"749_app_tool_call_quota_period_scope_idx":                  "uq_app_tool_call_quota_period_scope",
-	"751_app_tool_call_workspace_metered_idx":                   "idx_app_tool_call_workspace_metered",
-	"736_task_usage_hourly_squad_uq_idx":                        "uq_task_usage_hourly_squad_key_idx",
-	"737_task_usage_hourly_dirty_squad_uq_idx":                  "uq_task_usage_hourly_dirty_squad_key_idx",
-	"738_task_usage_hourly_workspace_squad_idx":                 "idx_task_usage_hourly_workspace_squad_time",
-	"744_issue_blocker_unique":                                  "issue_blocker_unique",
-	"745_issue_blocker_reverse":                                 "issue_blocker_reverse",
-	"733_comment_idempotency_receipt_key":                       "uq_comment_idempotency_receipt_key",
-	"734_comment_idempotency_receipt_created":                   "idx_comment_idempotency_receipt_created",
-	"729_remote_app_connection_workspace_idx":                   "uq_remote_app_connection_owner_ws",
-	"720_remote_app_oauth_client_idx":                           "uq_remote_app_oauth_client_app_redirect",
-	"721_remote_app_connection_owner_idx":                       "uq_remote_app_connection_owner",
-	"676_chat_wakeup_due_idx":                                   "idx_chat_wakeup_due",
-	"677_chat_wakeup_session_idx":                               "idx_chat_wakeup_session",
-	"678_chat_wakeup_requester_idx":                             "idx_chat_wakeup_requester",
-	"680_entitlement_limit_overage_scope_idx":                   "uq_entitlement_limit_overage_scope",
-	"682_project_folder_name_idx":                               "uq_project_folder_workspace_name",
-	"684_entitlement_feature_attempt_scope_idx":                 "uq_entitlement_feature_attempt_scope",
-	"686_doc_folder_pkey_index":                                 "doc_folder_pkey_idx",
-	"688_doc_pkey_index":                                        "doc_pkey_idx",
-	"690_doc_version_pkey_index":                                "doc_version_pkey_idx",
-	"692_doc_folder_workspace_idx":                              "doc_folder_workspace_idx",
-	"693_doc_workspace_idx":                                     "doc_workspace_idx",
-	"694_doc_version_workspace_idx":                             "doc_version_workspace_idx",
-	"696_inbox_item_active_shown_idx":                           "idx_inbox_active_shown",
-	"698_autopilot_run_idempotency_key_idx":                     "uq_autopilot_run_idempotency_key",
-	"701_member_search_access_pkey_index":                       "member_search_access_pkey_idx",
-	"704_doc_comment_pkey_index":                                "doc_comment_pkey_idx",
-	"706_doc_comment_doc_idx":                                   "doc_comment_doc_idx",
-	"707_doc_comment_workspace_idx":                             "doc_comment_workspace_idx",
-	"708_attachment_workspace_size_idx":                         "idx_attachment_workspace_size",
-	"712_dashboard_range_view_scope_idx":                        "uq_dashboard_range_view_scope",
-	"714_doc_collab_state_pkey_index":                           "doc_collab_state_pkey_idx",
-	"716_doc_revision_pkey_index":                               "doc_revision_pkey_idx",
-	"724_issue_description_collab_state_pkey_index":             "issue_description_collab_state_pkey_idx",
-	"726_issue_description_revision_pkey_index":                 "issue_description_revision_pkey_idx",
-	"671_weixin_account_state_unique_index":                     "weixin_account_state_pkey",
-	"669_weixin_login_session_unique_index":                     "weixin_login_session_pkey",
-	"666_weixin_login_expiry_idx":                               "weixin_login_expiry_idx",
-	"662_chat_task_supplement_message":                          "uq_chat_task_supplement_message",
-	"663_chat_task_supplement_task":                             "idx_chat_task_supplement_task",
-	"664_chat_task_supplement_workspace":                        "idx_chat_task_supplement_workspace",
-	"654_chat_submission_receipt_key":                           "uq_chat_submission_receipt_key",
-	"655_chat_submission_receipt_workspace":                     "idx_chat_submission_receipt_workspace",
-	"651_task_context_receipt_issue_idx":                        "idx_task_context_receipt_issue",
-	"650_task_context_receipt_workspace_idx":                    "idx_task_context_receipt_workspace",
-	"648_project_subscriber_user_idx":                           "idx_project_subscriber_workspace_user",
-	"645_issue_member_creator_index":                            "idx_issue_workspace_member_creator",
-	"644_issue_requester_index":                                 "idx_issue_workspace_requester",
-	"642_issue_environment_config_issue_idx":                    "idx_issue_environment_config_issue",
-	"641_issue_environment_command_logs_idx":                    "idx_issue_environment_command_logs",
-	"640_issue_environment_command_issue_idx":                   "idx_issue_environment_command_issue",
-	"639_issue_environment_command_pending_idx":                 "idx_issue_environment_command_pending",
-	"635_issue_environment_issue_idx":                           "idx_issue_environment_issue",
-	"634_issue_environment_task_key_idx":                        "uq_issue_environment_task_key",
-	"632_project_member_user_idx":                               "idx_project_member_workspace_user",
-	"628_app_action_request_chat_idx":                           "idx_app_action_request_chat",
-	"627_app_tool_call_issue_idx":                               "idx_app_tool_call_issue",
-	"626_app_action_request_task_idx":                           "idx_app_action_request_task",
-	"625_app_tool_call_workspace_idx":                           "idx_app_tool_call_workspace",
-	"624_app_action_request_pending_idx":                        "idx_app_action_request_pending",
-	"623_app_action_request_issue_idx":                          "idx_app_action_request_issue",
-	"622_app_action_rule_scope_idx":                             "idx_app_action_rule_scope",
-	"621_agent_app_workspace_toolkit_idx":                       "idx_agent_app_workspace_toolkit",
-	"620_agent_app_agent_toolkit_idx":                           "idx_agent_app_agent_toolkit",
-	"619_workspace_composio_connection_status_idx":              "idx_workspace_composio_connection_status",
-	"618_workspace_composio_connection_account_idx":             "idx_workspace_composio_connection_account",
-	"613_skill_version_index":                                   "idx_skill_version_skill_version",
-	"606_agent_task_queue_runtime_active_index":                 "idx_agent_task_queue_runtime_active",
-	"604_wecom_install_session_begin_rate_idx":                  "idx_wecom_install_session_begin_rate",
-	"603_wecom_install_session_agent_pending_idx":               "idx_wecom_install_session_agent_pending",
-	"602_wecom_install_session_request_idx":                     "idx_wecom_install_session_request",
-	"601_wecom_install_session_due_idx":                         "idx_wecom_install_session_due",
-	"594_agent_task_process_cleanup_index":                      "idx_agent_task_queue_process_cleanup",
-	"563_search_index_change_changed_at_index":                  "idx_search_index_change_changed_at",
-	"562_search_index_change_workspace_index":                   "idx_search_index_change_workspace_xid",
-	"552_agent_task_history_page_index":                         "idx_agent_task_queue_history_page",
-	"535_github_pr_address_index":                               "idx_github_pull_request_pr_owner_repo",
-	"539_task_supplement_request_index":                         "task_supplement_task_request_uidx",
-	"540_task_supplement_capability_index":                      "task_supplement_capability_task_uidx",
-	"541_task_supplement_comment_index":                         "task_supplement_comment_uidx",
-	"546_issue_pr_automation_workspace_index":                   "idx_issue_pr_automation_workspace",
-	"547_issue_pull_request_exclusion_workspace_index":          "idx_issue_pull_request_exclusion_workspace",
-	"548_task_supplement_comment_task_index":                    "task_supplement_comment_task_uidx",
-	"574_issue_workflow_pkey_index":                             "issue_workflow_pkey_uidx",
-	"576_issue_workflow_workspace_name_index":                   "idx_issue_workflow_workspace_name",
-	"582_issue_workflow_default_index":                          "idx_issue_workflow_workspace_default",
-	"554_wakeup_expiry_index":                                   "issue_wakeup_expiry_idx",
-	"556_wakeup_system_rule_index":                              "issue_wakeup_system_rule_idx",
-	"559_issue_child_event_id":                                  "issue_child_event_id_idx",
-	"560_issue_child_event_pending":                             "issue_child_event_pending_idx",
-	"566_channel_typing_reaction_id_idx":                        "channel_typing_reaction_id_idx",
-	"567_channel_typing_reaction_retry_idx":                     "channel_typing_reaction_retry_idx",
-	"568_channel_typing_reaction_gc_idx":                        "channel_typing_reaction_gc_idx",
-	"570_channel_typing_quota_idx":                              "channel_typing_reaction_quota_idx",
-	"571_channel_typing_expiry_idx":                             "channel_typing_reaction_expiry_idx",
-	"572_channel_typing_abandoned_idx":                          "channel_typing_reaction_abandoned_idx",
-	"510_wakeup_id":                                             "issue_wakeup_id_idx",
-	"511_wakeup_issue":                                          "issue_wakeup_issue_idx",
-	"512_wakeup_due":                                            "issue_wakeup_due_idx",
-	"513_wakeup_receipt_id":                                     "issue_wakeup_receipt_id_idx",
-	"514_wakeup_receipt_key":                                    "issue_wakeup_receipt_key_idx",
-	"515_wakeup_receipt_pending":                                "issue_wakeup_receipt_pending_idx",
-	"519_wakeup_event_issue":                                    "idx_wakeup_event_issue",
-	"521_wakeup_workspace_summary":                              "idx_wakeup_workspace_enabled",
-	"522_wakeup_run_lookup":                                     "agent_task_wakeup_lookup_idx",
-	"524_wakeup_workspace_history":                              "issue_wakeup_workspace_history_idx",
-	"525_wakeup_active_runs":                                    "agent_task_wakeup_active_idx",
-	"526_wakeup_terminal_runs":                                  "agent_task_wakeup_terminal_idx",
-	"527_wakeup_receipt_expiry":                                 "issue_wakeup_receipt_expiry_idx",
-	"529_wakeup_pending_event":                                  "issue_wakeup_pending_event_idx",
-	"503_channel_reply_delivery_turn_index":                     "idx_channel_reply_delivery_turn",
-	"504_channel_reply_delivery_installation_index":             "idx_channel_reply_delivery_installation",
-	"505_channel_reply_delivery_binding_index":                  "idx_channel_reply_delivery_binding",
-	"495_issue_to_label_label_id_index":                         "issue_to_label_label_idx",
-	"496_chat_session_agent_id_index":                           "idx_chat_session_agent_id",
-	"497_agent_task_queue_delegated_failure_evidence_index":     "idx_agent_task_queue_delegated_failure_evidence",
-	"498_chat_session_runtime_id_index":                         "idx_chat_session_runtime_id",
-	"486_maintenance_job_id_index":                              "idx_maintenance_job_id",
-	"487_maintenance_job_idempotency_index":                     "idx_maintenance_job_idempotency",
-	"488_maintenance_job_active_index":                          "idx_maintenance_job_active",
-	"587_cloud_agent_connection_provider_index":                 "cloud_agent_connection_provider_index",
-	"590_member_delegation_day_unique_index":                    "member_delegation_day_user_date_uidx",
-	"598_issue_unread_unique_index":                             "issue_unread_workspace_user_issue_uidx",
 	"035_task_queue_issue_id_index":                             "idx_agent_task_queue_issue_id",
 	"067_task_queue_claim_candidate_index":                      "idx_agent_task_queue_claim_candidates",
 	"074_task_usage_updated_at_index":                           "idx_task_usage_updated_at",
@@ -536,24 +274,43 @@ var concurrentIndexCleanups = map[string]string{
 	"438_agent_runtime_online_last_seen_index":                  "idx_agent_runtime_online_last_seen",
 	"439_agent_runtime_offline_last_seen_index":                 "idx_agent_runtime_offline_last_seen",
 	"440_github_pr_head_sha_index":                              "idx_github_pull_request_head_sha",
-	"443_issue_project_status_index":                            "idx_issue_project_status",
-	"445_comment_delegated_failure_unsettled_index":             "idx_comment_delegated_failure_unsettled",
-	"446_issue_properties_bigm_index":                           "idx_issue_properties_bigm",
-	"452_agent_task_pending_thread_unique":                      "idx_one_pending_task_per_issue_agent_thread",
-	"459_chat_message_assistant_task_index":                     "idx_chat_message_assistant_task",
-	"460_agent_task_queue_autopilot_run_created_at_index":       "idx_agent_task_queue_autopilot_run_created_at",
-	"465_agent_task_queue_chat_with_session_index":              "idx_agent_task_queue_chat_with_session_created_at",
-	"466_activity_log_member_assignee_frequency_index":          "idx_activity_log_member_assignee_frequency",
-	"472_agent_task_queue_chat_session_index":                   "idx_agent_task_queue_chat_session",
-	"474_dingtalk_bot_identity_workspace_index":                 "idx_dingtalk_bot_identity_workspace",
-	"480_instance_telemetry_state_singleton_index":              "instance_telemetry_state_singleton_uidx",
-	"482_agent_task_queue_telemetry_started_index":              "idx_agent_task_queue_telemetry_started",
-	"484_issue_triage_state_index":                              "idx_issue_triage_state",
-	"537_issue_duplicate_of_index":                              "idx_issue_duplicate_of",
-	"954_project_chat_session_index":                            "idx_project_chat_session",
-	"955_project_checkin_due_index":                             "idx_project_checkin_due",
-	"962_github_pr_local_open_workspace_index":                  "idx_github_pull_request_local_open_workspace",
-	"963_activity_log_unlinked_workspace_index":                 "idx_activity_log_unlinked_workspace",
+	"445_project_manager_memory_revision_index":                 "project_manager_memory_revision_key",
+	"450_proposition_nodes_identity_index":                      "proposition_nodes_identity_idx",
+	"451_proposition_nodes_root_idx_index":                      "proposition_nodes_root_idx",
+	"452_logic_gates_identity_index":                            "logic_gates_identity_idx",
+	"453_logic_gates_parent_type_idx_index":                     "logic_gates_parent_type_idx",
+	"454_node_messages_identity_index":                          "node_messages_identity_idx",
+	"455_node_messages_scope_idx_index":                         "node_messages_scope_idx",
+	"458_consensus_entities_identity_index":                     "consensus_entities_identity_idx",
+	"459_consensus_edges_identity_index":                        "consensus_edges_identity_idx",
+	"461_proposition_node_runs_task_idx_index":                  "proposition_node_runs_task_idx",
+	"462_proposition_node_runs_node_idx_index":                  "proposition_node_runs_node_idx",
+	"463_consensus_edges_direction_index":                       "consensus_edges_direction_idx",
+	"464_consensus_edges_target_index":                          "consensus_edges_target_idx",
+	"481_proposition_issue_index":                               "idx_proposition_nodes_issue",
+	"484_pending_issue_agent_scope_index":                       "idx_one_pending_task_per_issue_agent_v3",
+	"489_run_telemetry_exclusive_index":                         "idx_run_telemetry_task_exclusive",
+	"496_project_report_version":                                "project_report_version_idx",
+	"497_project_report_schedule":                               "project_report_schedule_idx",
+	"500_pending_review_index":                                  "proposition_pending_review_idx",
+	"502_proposition_node_redirects_identity_index":             "proposition_node_redirects_identity_idx",
+	"504_research_issue_review_comment_index":                   "research_issue_review_comment_idx",
+	"507_decision_notice_identity_index":                        "decision_notice_identity_idx",
+	"508_decision_notice_dedupe_index":                          "decision_notice_dedupe_idx",
+	"509_decision_notice_issue_index":                           "decision_notice_issue_idx",
+	"510_decision_notice_recipient_index":                       "decision_notice_recipient_idx",
+	"512_proposition_node_reference_identity_index":             "idx_proposition_node_reference_identity",
+	"514_research_message_attachment_index":                     "attachment_node_message_idx",
+	"516_proposition_proof_identity_index":                      "proposition_proof_identity_idx",
+	"518_issue_progress_follow_identity":                        "issue_progress_follow_identity",
+	"519_issue_progress_milestone_identity":                     "issue_progress_milestone_identity",
+	// ISS-13 run telemetry spans (470-475). Every index is built CONCURRENTLY on
+	// a table the daemon writes continuously, so an interrupted build must not
+	// be mistaken for a successful one on retry.
+	"471_run_telemetry_task_started_index":      "idx_run_telemetry_task_started",
+	"472_run_telemetry_project_started_index":   "idx_run_telemetry_project_started",
+	"473_run_telemetry_node_started_index":      "idx_run_telemetry_node_started",
+	"475_run_telemetry_workspace_started_index": "idx_run_telemetry_workspace_started",
 }
 
 // concurrentDownIndexCleanups covers every migration whose down direction
@@ -562,35 +319,8 @@ var concurrentIndexCleanups = map[string]string{
 // the retry, while a bare CREATE would stay wedged on "already exists"; both
 // cases need direction-specific cleanup before the rollback can retry safely.
 var concurrentDownIndexCleanups = map[string]string{
-	"1052_drop_agent_task_queue_claim_candidates_index":     "idx_agent_task_queue_claim_candidates",
-	"885_drop_redundant_agent_task_queue_issue_id_index":    "idx_agent_task_queue_issue_id",
-	"886_drop_redundant_issue_project_index":                "idx_issue_project",
-	"887_drop_redundant_issue_workspace_index":              "idx_issue_workspace",
-	"888_drop_redundant_agent_runtime_workspace_index":      "idx_agent_runtime_workspace",
-	"889_drop_redundant_github_pr_workspace_index":          "idx_github_pull_request_workspace",
-	"890_drop_redundant_skill_file_skill_index":             "idx_skill_file_skill",
-	"891_drop_redundant_agent_skill_agent_index":            "idx_agent_skill_agent",
-	"892_drop_redundant_invocation_target_agent_index":      "agent_invocation_target_agent_id_idx",
-	"893_drop_redundant_agent_workspace_index":              "idx_agent_workspace",
-	"894_drop_redundant_skill_workspace_index":              "idx_skill_workspace",
-	"895_drop_redundant_member_workspace_index":             "idx_member_workspace",
-	"896_drop_redundant_squad_member_squad_index":           "idx_squad_member_squad",
-	"897_drop_task_usage_hourly_workspace_agent_time_index": "idx_task_usage_hourly_workspace_agent_time",
-	"898_drop_issue_first_executed_at_index":                "idx_issue_first_executed_at",
-	"899_drop_autopilot_run_status_index":                   "idx_autopilot_run_status",
-	"900_drop_sys_cron_exec_failed_recent_index":            "idx_sys_cron_exec_failed_recent",
-	"901_drop_agent_task_queue_originator_user_id_index":    "agent_task_queue_originator_user_id_idx",
-	"902_drop_agent_task_queue_escalation_for_index":        "idx_agent_task_queue_escalation_for",
-	"903_drop_agent_task_wakeup_terminal_index":             "agent_task_wakeup_terminal_idx",
-	"870_drop_issue_title_trgm_index":                       "idx_issue_title_trgm",
-	"871_drop_project_title_trgm_index":                     "idx_project_title_trgm",
-	"872_drop_project_description_trgm_index":               "idx_project_description_trgm",
-	"862_drop_redundant_task_usage_task_id_index":           "idx_task_usage_task_id",
-	"826_agent_name_unique_rollback_idx":                    "agent_workspace_name_unique",
-	"785_project_folder_drop_workspace_name_idx":            "uq_project_folder_workspace_name",
-	"740_task_usage_hourly_drop_legacy_key":                 "uq_task_usage_hourly_key",
-	"741_task_usage_hourly_dirty_drop_legacy_key":           "uq_task_usage_hourly_dirty_key",
-	"730_drop_remote_app_connection_owner_idx":              "uq_remote_app_connection_owner",
+	"521_drop_proposition_root_unique_index":                "proposition_nodes_root_idx",
+	"485_drop_pending_issue_agent_v2":                       "idx_one_pending_task_per_issue_agent_v2",
 	"144_drop_agent_task_queue_chat_pending_v1":             "idx_agent_task_queue_chat_pending",
 	"171_drop_legacy_label_namespace_index":                 "issue_label_workspace_name_lower_idx",
 	"256_drop_agent_task_queue_chat_pending_v2":             "idx_agent_task_queue_chat_pending_v2",
@@ -606,16 +336,6 @@ var concurrentDownIndexCleanups = map[string]string{
 	"375_drop_issue_last_activity_index":                    "idx_issue_workspace_last_activity",
 	"391_drop_agent_task_queue_dispatched_prepare_index":    "idx_agent_task_queue_dispatched_prepare",
 	"437_drop_agent_runtime_last_seen_at_index":             "idx_agent_runtime_last_seen_at",
-	"450_drop_comment_delegated_failure_pending_index":      "idx_comment_delegated_failure_pending",
-	"453_drop_pending_issue_agent_unique":                   "idx_one_pending_task_per_issue_agent_v2",
-	"548_task_supplement_comment_task_index":                "task_supplement_comment_uidx",
-	"454_drop_comment_content_bigm_index":                   "idx_comment_content_bigm",
-	"455_drop_comment_content_trgm_index":                   "idx_comment_content_trgm",
-	"463_drop_issue_description_bigm_index":                 "idx_issue_description_bigm",
-	"464_drop_issue_description_trgm_index":                 "idx_issue_description_trgm",
-	"473_drop_agent_task_queue_chat_with_session_index":     "idx_agent_task_queue_chat_with_session_created_at",
-	"709_drop_attachment_workspace_index":                   "idx_attachment_workspace",
-	"869_drop_attachment_issue_index":                       "idx_attachment_issue",
 }
 
 var preMigrationHooks = func() map[string]preMigrationHook {
@@ -689,42 +409,13 @@ func refuseChannelChatRouteHistoryRollbackWith(ctx context.Context, query rowQue
 }
 
 var upMigrationConditions = map[string]migrationCondition{
-	// Preserve applied history; pending 469 is superseded by the bounded expand
-	// migration. SaaS backfills separately; self-host converges in 491.
-	"469_issue_status_lifecycle_categories": skipMigration("superseded by 478 expansion and 491 convergence (MUL-7365)"),
-	// Current search no longer consumes an issue-description GIN. Fresh installs
-	// should not build the historical fallback only to retire it at migration 464.
-	"139_issue_description_trgm_index": skipMigration("issue description search indexes are retired by migration 464"),
-	// Current search no longer consumes a comment-content GIN. Fresh installs
-	// should not build the historical fallback only to retire it at migration 455.
-	"140_comment_content_trgm_index": skipMigration("comment content search indexes are retired by migration 455"),
+	// Fresh databases that successfully built the CJK-friendly bigram index do
+	// not need to build the trigram fallback only to remove it at migration 371.
+	"140_comment_content_trgm_index": whenIndexNotUsable(commentContentBigramIndex),
 	// Existing pg_bigm deployments already have both indexes. Remove the
 	// fallback only after proving the preferred index has the exact usable shape;
 	// pg_bigm-less self-hosted databases keep trgm and record 371 as a no-op.
 	"371_comment_content_search_index_strategy": whenIndexUsable(commentContentBigramIndex),
-	// Same rule for the title and description fallbacks: drop each one only
-	// where its bigram twin is usable, so pg_bigm-less databases keep their only
-	// search index. Rollback rebuilds the fallback unconditionally, restoring
-	// the pre-migration state; IF NOT EXISTS makes it a no-op where it was kept.
-	"870_drop_issue_title_trgm_index":         whenIndexUsable(issueTitleBigramIndex),
-	"871_drop_project_title_trgm_index":       whenIndexUsable(projectTitleBigramIndex),
-	"872_drop_project_description_trgm_index": whenIndexUsable(projectDescriptionBigramIndex),
-	// The properties prefilter index is an optimization, not a correctness
-	// requirement: build it where pg_bigm exists and record a no-op everywhere
-	// else, rather than failing the run (and with it backend startup) on every
-	// database without the extension.
-	"446_issue_properties_bigm_index": whenOperatorClassAvailable(pgBigmOperatorClass),
-}
-
-// Migrations 454 and 455 restore the mutually exclusive comment search index
-// selected before its retirement: pg_bigm deployments get the preferred bigram
-// index, while pg_bigm-less self-hosted deployments get the trigram fallback.
-// Migration 463 independently restores the optional issue-description bigram;
-// migration 464's portable trigram rollback is unconditional.
-var downMigrationConditions = map[string]migrationCondition{
-	"454_drop_comment_content_bigm_index":   whenOperatorClassAvailable(pgBigmOperatorClass),
-	"455_drop_comment_content_trgm_index":   whenOperatorClassUnavailable(pgBigmOperatorClass),
-	"463_drop_issue_description_bigm_index": whenOperatorClassAvailable(pgBigmOperatorClass),
 }
 
 func hooksForDirection(direction string) map[string]preMigrationHook {
@@ -754,20 +445,12 @@ func ensureSourceContextRollbackSafe(ctx context.Context, pool *pgxpool.Pool) er
 }
 
 func conditionsForDirection(direction string) map[string]migrationCondition {
-	switch direction {
-	case "up":
+	if direction == "up" {
 		return upMigrationConditions
-	case "down":
-		return downMigrationConditions
-	default:
-		return nil
 	}
-}
-
-func skipMigration(reason string) migrationCondition {
-	return func(context.Context, *pgxpool.Conn) (bool, string, error) {
-		return false, reason, nil
-	}
+	// Rollbacks intentionally ignore environment gates: they restore the
+	// portable pre-migration schema regardless of which up SQL actually ran.
+	return nil
 }
 
 func whenIndexUsable(requirement usableIndexRequirement) migrationCondition {
@@ -791,56 +474,6 @@ func whenIndexNotUsable(requirement usableIndexRequirement) migrationCondition {
 		}
 		if usable {
 			return false, fmt.Sprintf("preferred index %s is ready", requirement.IndexRegclass), nil
-		}
-		return true, "", nil
-	}
-}
-
-// whenOperatorClassAvailable lets a migration's SQL run only where the operator
-// class it names is installed, owned by the expected extension, and visible on
-// the search_path the migration itself will resolve the unqualified name
-// against — the condition runs on the same pinned connection as the SQL.
-//
-// Checking the extension alone would be weaker: an opclass in a schema outside
-// the search_path still fails the CREATE INDEX, which would abort the run.
-func whenOperatorClassAvailable(opclass extensionOperatorClass) migrationCondition {
-	return func(ctx context.Context, conn *pgxpool.Conn) (bool, string, error) {
-		var available bool
-		if err := conn.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1
-				FROM pg_opclass opc
-				JOIN pg_am am ON am.oid = opc.opcmethod
-				JOIN pg_depend dep
-				  ON dep.classid = 'pg_opclass'::regclass
-				 AND dep.objid = opc.oid
-				 AND dep.refclassid = 'pg_extension'::regclass
-				 AND dep.deptype = 'e'
-				JOIN pg_extension ext ON ext.oid = dep.refobjid
-				WHERE opc.opcname = $1
-				  AND am.amname = $2
-				  AND ext.extname = $3
-				  AND pg_opclass_is_visible(opc.oid)
-			)
-		`, opclass.OperatorClass, opclass.AccessMethod, opclass.Extension).Scan(&available); err != nil {
-			return false, "", fmt.Errorf("inspect operator class %q: %w", opclass.OperatorClass, err)
-		}
-		if !available {
-			return false, fmt.Sprintf("operator class %s (%s) is not installed", opclass.OperatorClass, opclass.Extension), nil
-		}
-		return true, "", nil
-	}
-}
-
-func whenOperatorClassUnavailable(opclass extensionOperatorClass) migrationCondition {
-	availableCondition := whenOperatorClassAvailable(opclass)
-	return func(ctx context.Context, conn *pgxpool.Conn) (bool, string, error) {
-		available, _, err := availableCondition(ctx, conn)
-		if err != nil {
-			return false, "", err
-		}
-		if available {
-			return false, fmt.Sprintf("operator class %s (%s) is installed", opclass.OperatorClass, opclass.Extension), nil
 		}
 		return true, "", nil
 	}
@@ -1041,17 +674,11 @@ func main() {
 
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
-		dbURL = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
+		dbURL = "postgres://multica:multica@localhost:15432/multica?sslmode=disable"
 	}
 
 	startupSettings := dbstartup.SettingsFromEnv()
-	poolConfig, err := dbstartup.ParsePoolConfig(dbURL, startupSettings.ConnectTimeout)
-	if err != nil {
-		slog.Error("unable to connect to database", "error", err)
-		os.Exit(1)
-	}
-	poolConfig.ConnConfig.OnNotice = logMigrationNotice
-	pool, err := pgxpool.NewWithConfig(context.Background(), poolConfig)
+	pool, err := dbstartup.NewPool(context.Background(), dbURL, startupSettings.ConnectTimeout)
 	if err != nil {
 		slog.Error("unable to connect to database", "error", err)
 		os.Exit(1)
@@ -1112,33 +739,6 @@ func main() {
 	}
 
 	fmt.Println("Done.")
-}
-
-// migrationReportPrefix marks a notice a migration raises on purpose to say
-// what it changed, e.g.
-//
-//	RAISE NOTICE 'migration report: renamed % row(s)', n;
-//
-// Only these reach the migration log. The server's own notices cannot be told
-// apart from a deliberate RAISE by condition code — "does not exist, skipping"
-// and the rename notice of ADD CONSTRAINT ... USING INDEX both carry SQLSTATE
-// 00000 — so the marker is explicit.
-const migrationReportPrefix = "migration report: "
-
-// migrationReport returns the text of a notice raised with
-// migrationReportPrefix, and false for every other notice.
-func migrationReport(notice *pgconn.Notice) (string, bool) {
-	return strings.CutPrefix(notice.Message, migrationReportPrefix)
-}
-
-// logMigrationNotice forwards migration reports to the migration log. pgx
-// drops server notices unless a handler is set, so without it the per-row
-// report a data-repair migration prints (e.g. 476) never reached whoever ran
-// the deploy.
-func logMigrationNotice(_ *pgconn.PgConn, notice *pgconn.Notice) {
-	if report, ok := migrationReport(notice); ok {
-		slog.Info("migration report", "message", report)
-	}
 }
 
 // runMigrations applies (direction="up") or rolls back (direction="down")

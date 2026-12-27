@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -33,7 +32,7 @@ func TestSetAgentRuntimeSkillEnabledBroadcastsAgentStatus(t *testing.T) {
 		t.Fatalf("create agent: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteAgentByID, agentID)
+		testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, agentID)
 	})
 
 	// The bus is synchronous, so counts observed right after each request are

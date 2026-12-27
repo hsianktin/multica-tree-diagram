@@ -12,7 +12,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -149,7 +148,7 @@ func TestWorktreeDeliveryMetadataRoundTripsThroughBothTerminalPaths(t *testing.T
 	`, testWorkspaceID, testUserID).Scan(&issueID); err != nil {
 		t.Fatalf("setup: create issue: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, issueID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID) })
 
 	newRunningTask := func(t *testing.T) string {
 		t.Helper()
@@ -161,15 +160,15 @@ func TestWorktreeDeliveryMetadataRoundTripsThroughBothTerminalPaths(t *testing.T
 		`, agentID, runtimeID, issueID).Scan(&taskID); err != nil {
 			t.Fatalf("setup: create task: %v", err)
 		}
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteTaskByID, taskID) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 		return taskID
 	}
 
 	post := func(t *testing.T, taskID, endpoint string, body map[string]any, call func(http.ResponseWriter, *http.Request)) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/"+endpoint,
-			body)
+		req := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/"+endpoint,
+			body, testWorkspaceID, "legit-daemon")
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("taskId", taskID)
 		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -262,7 +261,7 @@ func TestWorktreeDeliveryMetadataSurvivesEveryTerminalPath(t *testing.T) {
 	`, testWorkspaceID, testUserID).Scan(&issueID); err != nil {
 		t.Fatalf("setup: create issue: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, issueID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID) })
 
 	newTask := func(t *testing.T, status string) string {
 		t.Helper()
@@ -274,14 +273,14 @@ func TestWorktreeDeliveryMetadataSurvivesEveryTerminalPath(t *testing.T) {
 		`, agentID, runtimeID, issueID, status).Scan(&taskID); err != nil {
 			t.Fatalf("setup: create task: %v", err)
 		}
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteTaskByID, taskID) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 		return taskID
 	}
 	post := func(t *testing.T, taskID, endpoint string, body map[string]any, call func(http.ResponseWriter, *http.Request)) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/"+endpoint,
-			body)
+		req := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/"+endpoint,
+			body, testWorkspaceID, "legit-daemon")
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("taskId", taskID)
 		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -349,6 +348,24 @@ func TestWorktreeDeliveryMetadataSurvivesEveryTerminalPath(t *testing.T) {
 		}
 		if got := readDurableWorkDir(t, taskID); got != "/Users/dev/project" {
 			t.Errorf("durable_work_dir = %q, want the cancelled run's project path", got)
+		}
+	})
+
+	t.Run("late complete carries finalized work on a pruned run", func(t *testing.T) {
+		taskID := newTask(t, "cancelled")
+		if _, err := testPool.Exec(ctx,
+			`UPDATE agent_task_queue SET failure_reason = 'proposition_pruned' WHERE id = $1`, taskID); err != nil {
+			t.Fatal(err)
+		}
+		const branch, durablePath = "agent/j/late-complete", "/Users/dev/project"
+		post(t, taskID, "complete", map[string]any{
+			"output": "done", "branch_name": branch, "durable_work_dir": durablePath,
+		}, testHandler.CompleteTask)
+		if got := readBranch(t, taskID); got != branch {
+			t.Errorf("/complete returned 200 on pruned run, stored branch %q, want %q", got, branch)
+		}
+		if got := readDurableWorkDir(t, taskID); got != durablePath {
+			t.Errorf("/complete returned 200 on pruned run, stored durable directory %q, want %q", got, durablePath)
 		}
 	})
 
@@ -421,6 +438,30 @@ func TestWorktreeDeliveryMetadataSurvivesEveryTerminalPath(t *testing.T) {
 		gotErr, gotReason := readError(t, taskID)
 		if gotErr != "original reason" || gotReason != "timeout" {
 			t.Errorf("error/failure_reason = %q/%q, want the original pair preserved", gotErr, gotReason)
+		}
+	})
+
+	// A pruned proposition run is cancelled with the prune explanation already
+	// on the row. When its Finalize aborts, the ack must still land the
+	// preserved-worktree path, keep failure_reason proposition_pruned, and stay
+	// idempotent across a replay.
+	t.Run("cancel ack keeps a pruned run's recovery path", func(t *testing.T) {
+		taskID := newTask(t, "cancelled")
+		if _, err := testPool.Exec(ctx,
+			`UPDATE agent_task_queue SET error = 'proposition branch pruned by gate evaluation', failure_reason = 'proposition_pruned' WHERE id = $1`,
+			taskID); err != nil {
+			t.Fatalf("seed prune error: %v", err)
+		}
+		const preserved = "local_directory worktree: could not commit; the work is preserved in the worktree at /env/pruned"
+		body := map[string]any{"error_message": preserved, "failure_reason": "local_directory_error"}
+		post(t, taskID, "cancel-ack", body, testHandler.AckTaskCancelled)
+		post(t, taskID, "cancel-ack", body, testHandler.AckTaskCancelled)
+		gotErr, gotReason := readError(t, taskID)
+		if want := "proposition branch pruned by gate evaluation\n" + preserved; gotErr != want {
+			t.Errorf("error = %q, want %q", gotErr, want)
+		}
+		if gotReason != "proposition_pruned" {
+			t.Errorf("failure_reason = %q, want proposition_pruned", gotReason)
 		}
 	})
 
@@ -517,7 +558,7 @@ func TestWorktreeClaimGateCancelPersistsReason(t *testing.T) {
 	`, agentID, runtimeID).Scan(&taskID); err != nil {
 		t.Fatalf("setup: create task: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteTaskByID, taskID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 
 	const reason = "worktree mode needs a newer runtime on that machine"
 	if _, err := testHandler.Queries.CancelAgentTaskWithReason(ctx, db.CancelAgentTaskWithReasonParams{
@@ -567,7 +608,7 @@ func seedWorktreeGateClaimFixture(t *testing.T, ctx context.Context, label, daem
 	`, testWorkspaceID, daemonID, label+" runtime", metadata, testUserID).Scan(&runtimeID); err != nil {
 		t.Fatalf("setup: create runtime: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteRuntimeByID, runtimeID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_runtime WHERE id = $1`, runtimeID) })
 
 	var agentID string
 	if err := testPool.QueryRow(ctx, `
@@ -580,7 +621,7 @@ func seedWorktreeGateClaimFixture(t *testing.T, ctx context.Context, label, daem
 	`, testWorkspaceID, label+" agent", runtimeID, testUserID).Scan(&agentID); err != nil {
 		t.Fatalf("setup: create agent: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteAgentByID, agentID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent WHERE id = $1`, agentID) })
 
 	var projectID string
 	if err := testPool.QueryRow(ctx, `
@@ -613,7 +654,7 @@ func seedWorktreeGateClaimFixture(t *testing.T, ctx context.Context, label, daem
 	`, testWorkspaceID, projectID, label+" issue", testUserID).Scan(&issueID); err != nil {
 		t.Fatalf("setup: create issue: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, issueID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID) })
 
 	if err := testPool.QueryRow(ctx, `
 		INSERT INTO agent_task_queue (agent_id, runtime_id, issue_id, status, priority)
@@ -622,7 +663,7 @@ func seedWorktreeGateClaimFixture(t *testing.T, ctx context.Context, label, daem
 	`, agentID, runtimeID, issueID).Scan(&taskID); err != nil {
 		t.Fatalf("setup: create task: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteTaskByID, taskID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 
 	return runtimeID, taskID
 }
@@ -763,15 +804,13 @@ func injectCancelFailureForTask(t *testing.T, ctx context.Context, taskID string
 	`); err != nil {
 		t.Fatalf("create fault function: %v", err)
 	}
-	if err := testutil.ExecDDL(ctx, testPool,
+	if _, err := testPool.Exec(ctx,
 		`CREATE TRIGGER wtgate_fail_cancel_trg BEFORE UPDATE ON agent_task_queue
 		 FOR EACH ROW WHEN (OLD.id = '`+taskID+`'::uuid) EXECUTE FUNCTION wtgate_fail_cancel()`); err != nil {
 		t.Fatalf("create fault trigger: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := testutil.ExecDDL(ctx, testPool, `DROP TRIGGER IF EXISTS wtgate_fail_cancel_trg ON agent_task_queue`); err != nil {
-			t.Errorf("drop fault trigger: %v", err)
-		}
+		testPool.Exec(ctx, `DROP TRIGGER IF EXISTS wtgate_fail_cancel_trg ON agent_task_queue`)
 		testPool.Exec(ctx, `DROP FUNCTION IF EXISTS wtgate_fail_cancel`)
 	})
 }
@@ -1017,7 +1056,7 @@ func TestDaemonRegisterPersistsCapabilities(t *testing.T) {
 			t.Fatalf("expected runtimes in response, got %v", resp)
 		}
 		id := runtimes[0].(map[string]any)["id"].(string)
-		t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteRuntimeByID, id) })
+		t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_runtime WHERE id = $1`, id) })
 		return id
 	}
 

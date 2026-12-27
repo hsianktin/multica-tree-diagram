@@ -11,7 +11,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -73,8 +72,8 @@ func setupRerunTestFixture(t *testing.T) (string, string, string) {
 func cleanupRerunFixture(t *testing.T, issueID string) {
 	t.Helper()
 	ctx := context.Background()
-	testPool.Exec(ctx, testutil.DeleteTasksWhere(`issue_id = $1`), issueID)
-	testPool.Exec(ctx, testutil.DeleteIssueByID, issueID)
+	testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE issue_id = $1`, issueID)
+	testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID)
 }
 
 // TestGetLastTaskSessionExcludesPoisonedFailures asserts that the
@@ -585,10 +584,8 @@ func TestCreateRetryTaskFreshensCodexSemanticInactivity(t *testing.T) {
 	if child.SessionID.Valid {
 		t.Fatalf("expected retry child to drop poisoned session_id, got %q", child.SessionID.String)
 	}
-	// A poisoned conversation does not poison the workdir (MUL-7034): the
-	// child keeps the parent's work_dir for the claim to hand back.
-	if !child.WorkDir.Valid || child.WorkDir.String != "/tmp/codex-stuck" {
-		t.Fatalf("expected retry child to inherit parent work_dir /tmp/codex-stuck, got %+v", child.WorkDir)
+	if child.WorkDir.Valid {
+		t.Fatalf("expected retry child to drop poisoned work_dir, got %q", child.WorkDir.String)
 	}
 	if !child.ForceFreshSession {
 		t.Fatal("expected retry child to force a fresh session")
@@ -750,7 +747,7 @@ func TestRerunIssueSetsForceFreshSession(t *testing.T) {
 	bus := events.New()
 	taskService := service.NewTaskService(queries, nil, hub, bus)
 
-	task, err := taskService.RerunIssue(ctx, pgtype.UUID{Bytes: parseUUIDBytes(issueID), Valid: true}, pgtype.UUID{}, pgtype.UUID{}, pgtype.UUID{}, false, nil)
+	task, err := taskService.RerunIssue(ctx, pgtype.UUID{Bytes: parseUUIDBytes(issueID), Valid: true}, pgtype.UUID{}, pgtype.UUID{}, pgtype.UUID{}, nil)
 	if err != nil {
 		t.Fatalf("RerunIssue failed: %v", err)
 	}
@@ -797,8 +794,8 @@ func TestRerunIssueTargetsSourceTaskAgent(t *testing.T) {
 		t.Fatalf("create secondary agent: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(ctx, testutil.DeleteTasksWhere(`agent_id = $1`), secondaryAgentID)
-		testPool.Exec(ctx, testutil.DeleteAgentByID, secondaryAgentID)
+		testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE agent_id = $1`, secondaryAgentID)
+		testPool.Exec(ctx, `DELETE FROM agent WHERE id = $1`, secondaryAgentID)
 	})
 
 	// Insert a failed past task on this issue under the secondary agent —
@@ -826,7 +823,6 @@ func TestRerunIssueTargetsSourceTaskAgent(t *testing.T) {
 		pgtype.UUID{Bytes: parseUUIDBytes(sourceTaskID), Valid: true},
 		pgtype.UUID{},
 		pgtype.UUID{},
-		false,
 		nil,
 	)
 	if err != nil {
@@ -900,7 +896,6 @@ func TestRerunIssueRejectsCrossIssueTask(t *testing.T) {
 		pgtype.UUID{Bytes: parseUUIDBytes(crossTaskID), Valid: true},
 		pgtype.UUID{},
 		pgtype.UUID{},
-		false,
 		nil,
 	)
 	if err == nil {
@@ -966,7 +961,6 @@ func TestRerunIssueInheritsTriggerCommentFromSourceTask(t *testing.T) {
 		pgtype.UUID{Bytes: parseUUIDBytes(sourceTaskID), Valid: true},
 		pgtype.UUID{},
 		pgtype.UUID{},
-		false,
 		nil,
 	)
 	if err != nil {

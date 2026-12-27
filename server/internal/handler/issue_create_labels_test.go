@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -32,7 +31,7 @@ func createTestIssueLabel(t *testing.T, name string) string {
 		t.Fatalf("decode label: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteLabelByID, created.ID)
+		testPool.Exec(context.Background(), `DELETE FROM issue_label WHERE id = $1`, created.ID)
 	})
 	return created.ID
 }
@@ -248,7 +247,7 @@ func TestCreateIssueRejectsNonIssueScopedLabel(t *testing.T) {
 		t.Fatalf("insert agent label: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteLabelByID, agentLabelID)
+		testPool.Exec(context.Background(), `DELETE FROM issue_label WHERE id = $1`, agentLabelID)
 	})
 
 	const title = "create-labels wrong scope rejected"

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -12,13 +12,13 @@ import {
   Search,
   SlidersHorizontal,
   X,
-} from "@multica/ui/icons";
+} from "lucide-react";
 import { toast } from "sonner";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { memberListOptions } from "@multica/core/workspace/queries";
 import {
-  propertyUsageListOptions,
+  propertyListOptions,
   useCreateProperty,
   useUpdateProperty,
 } from "@multica/core/properties";
@@ -27,9 +27,8 @@ import type {
   IssuePropertyOption,
   IssuePropertyType,
 } from "@multica/core/types";
-import { ISSUE_PROPERTY_TYPES, MAX_ISSUE_PROPERTY_SELECT_OPTIONS } from "@multica/core/types";
+import { ISSUE_PROPERTY_TYPES } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
-import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
@@ -77,11 +76,8 @@ import {
   PropertyIconGlyph,
   PropertyIconPicker,
 } from "../../common/property-icon";
-import { useLocale, useT } from "../../i18n";
-import { SETTINGS_SEARCH_INPUT_CLASS, SettingsReadOnlyNotice, SettingsTab } from "./settings-layout";
-import { CatalogHeader, CatalogRow, CatalogRows, CatalogTable } from "./catalog-table";
-import { cn } from "@multica/ui/lib/utils";
-import { paletteColor } from "@multica/core/appearance";
+import { useT } from "../../i18n";
+import { SettingsTab } from "./settings-layout";
 
 const MAX_ACTIVE_PROPERTIES = 20;
 
@@ -111,9 +107,8 @@ function typeHasOptions(type: string): boolean {
   return type === "select" || type === "multi_select";
 }
 
-export function PropertiesTab({ embedded = false }: { embedded?: boolean } = {}) {
+export function PropertiesTab() {
   const { t } = useT("settings");
-  const locale = useLocale();
   const wsId = useWorkspaceId();
   const user = useAuthStore((s) => s.user);
 
@@ -123,17 +118,11 @@ export function PropertiesTab({ embedded = false }: { embedded?: boolean } = {})
   const [createOpen, setCreateOpen] = useState(false);
   const [pendingArchive, setPendingArchive] = useState<IssueProperty | null>(null);
 
-  // SettingsPage already ran the initial member fetch before mounting this tab;
-  // do not re-trigger an errored query on mount, which would flip roleLoading
-  // back to true and unmount TaxonomyTab in a loop.
-  const { data: members = [] } = useQuery({
-    ...memberListOptions(wsId),
-    retryOnMount: false,
-  });
+  const { data: members = [] } = useQuery(memberListOptions(wsId));
   const currentMember = members.find((m) => m.user_id === user?.id) ?? null;
   const canManage = currentMember?.role === "owner" || currentMember?.role === "admin";
 
-  const { data: properties = [], isLoading } = useQuery(propertyUsageListOptions(wsId));
+  const { data: properties = [], isLoading } = useQuery(propertyListOptions(wsId, true));
   const update = useUpdateProperty();
 
   const activeCount = useMemo(
@@ -147,26 +136,28 @@ export function PropertiesTab({ embedded = false }: { embedded?: boolean } = {})
       .filter((p) => !normalized || p.name.toLowerCase().includes(normalized));
   }, [properties, query, showArchived]);
 
-  const body = (
-    <div className="space-y-5">
-      {currentMember && !canManage ? <SettingsReadOnlyNotice wsId={wsId} /> : null}
+  return (
+    <SettingsTab
+      title={t(($) => $.properties.title)}
+      description={t(($) => $.properties.description)}
+    >
       <div className="space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative min-w-0 flex-1 sm:max-w-xs">
+          <div className="relative w-full sm:max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t(($) => $.properties.search_placeholder)}
-              className={cn("pl-9", SETTINGS_SEARCH_INPUT_CLASS)}
+              className="pl-9"
             />
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-3">
-            <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-caption text-muted-foreground">
+          <div className="flex items-center gap-4">
+            <label className="flex items-center gap-2 text-caption text-muted-foreground">
               <Switch checked={showArchived} onCheckedChange={setShowArchived} />
               {t(($) => $.properties.show_archived)}
             </label>
-            <span className="shrink-0 whitespace-nowrap text-caption tabular-nums text-muted-foreground">
+            <span className="text-caption tabular-nums text-muted-foreground">
               {t(($) => $.properties.limit_hint, {
                 count: activeCount,
                 max: MAX_ACTIVE_PROPERTIES,
@@ -174,8 +165,7 @@ export function PropertiesTab({ embedded = false }: { embedded?: boolean } = {})
             </span>
             {canManage && (
               <Button
-                size="sm"
-                className="shrink-0 gap-1.5 whitespace-nowrap"
+                className="gap-2"
                 onClick={() => setCreateOpen(true)}
                 disabled={activeCount >= MAX_ACTIVE_PROPERTIES}
               >
@@ -192,14 +182,15 @@ export function PropertiesTab({ embedded = false }: { embedded?: boolean } = {})
           </p>
         )}
 
-        <CatalogTable columns="minmax(10rem,1fr) 6rem minmax(10rem,1.4fr) 6rem 7rem">
-          <CatalogHeader>
+        <div className="overflow-hidden rounded-lg border border-surface-border bg-card">
+          <div className="hidden grid-cols-[minmax(10rem,1fr)_6rem_minmax(10rem,1.4fr)_6rem_7rem_2rem] gap-4 border-b border-surface-border bg-muted/20 px-4 py-2.5 text-caption font-medium text-muted-foreground md:grid">
             <span>{t(($) => $.properties.columns.name)}</span>
             <span>{t(($) => $.properties.columns.type)}</span>
             <span>{t(($) => $.properties.columns.options)}</span>
             <span>{t(($) => $.properties.columns.usage)}</span>
             <span>{t(($) => $.properties.columns.updated)}</span>
-          </CatalogHeader>
+            <span />
+          </div>
 
           {isLoading ? (
             <div className="px-4 py-12 text-center text-body text-muted-foreground">
@@ -220,91 +211,108 @@ export function PropertiesTab({ embedded = false }: { embedded?: boolean } = {})
               )}
             </div>
           ) : (
-            <CatalogRows>
+            <div className="divide-y divide-surface-border">
               {visible.map((property) => (
-                <CatalogRow
+                <div
                   key={property.id}
-                  name={
-                    <div className="flex min-w-0 items-center gap-2">
-                      <PropertyIcon property={property} />
-                      <span className="truncate text-body font-medium">{property.name}</span>
-                      {property.archived && (
-                        <Badge variant="outline" className="shrink-0 text-micro">
-                          {t(($) => $.properties.archived_badge)}
-                        </Badge>
-                      )}
-                    </div>
-                  }
-                  meta={
-                    <>
-                      <span>
-                        <PropertyTypeLabel type={property.type} />
-                      </span>
-                      <PropertyOptionChips property={property} />
-                      <span className="tabular-nums">
-                        {t(($) => $.properties.usage_count, { count: property.usage_count ?? 0 })}
-                      </span>
-                      <span className="text-caption">
-                        {new Date(property.updated_at).toLocaleDateString(locale)}
-                      </span>
-                    </>
-                  }
-                  menu={
-                    canManage ? (
-                      <DropdownMenu>
-                        <DropdownMenuTrigger
-                          render={
-                            <IconButton
-                              variant="ghost"
-                              size="icon-sm"
-                              label={t(($) => $.properties.actions.open, { name: property.name })}
-                            >
-                              <MoreHorizontal className="size-4" />
-                            </IconButton>
-                          }
+                  className="grid gap-2 px-4 py-3 md:grid-cols-[minmax(10rem,1fr)_6rem_minmax(10rem,1.4fr)_6rem_7rem_2rem] md:items-center md:gap-4"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <PropertyIcon property={property} />
+                    <span className="truncate text-body font-medium">{property.name}</span>
+                    {property.archived && (
+                      <Badge variant="outline" className="shrink-0 text-micro">
+                        {t(($) => $.properties.archived_badge)}
+                      </Badge>
+                    )}
+                  </div>
+                  <span className="text-caption text-muted-foreground md:text-body">
+                    <PropertyTypeLabel type={property.type} />
+                  </span>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                    {(property.config.options ?? []).slice(0, 6).map((option) => (
+                      <span
+                        key={option.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-surface-border px-2 py-0.5 text-caption"
+                      >
+                        <span
+                          className="size-2 rounded-full"
+                          style={{ backgroundColor: option.color }}
                         />
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => setEditing(property)}>
-                            <Pencil className="size-4" />
-                            {t(($) => $.properties.actions.edit)}
+                        {option.name}
+                      </span>
+                    ))}
+                    {(property.config.options?.length ?? 0) > 6 && (
+                      <span className="text-caption text-muted-foreground">
+                        +{(property.config.options?.length ?? 0) - 6}
+                      </span>
+                    )}
+                    {!typeHasOptions(property.type) && (
+                      <span className="text-caption text-muted-foreground">—</span>
+                    )}
+                  </div>
+                  <span className="text-caption tabular-nums text-muted-foreground md:text-body">
+                    {t(($) => $.properties.usage_count, { count: property.usage_count ?? 0 })}
+                  </span>
+                  <span className="text-caption text-muted-foreground">
+                    {new Date(property.updated_at).toLocaleDateString()}
+                  </span>
+                  {canManage ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={t(($) => $.properties.actions.open, { name: property.name })}
+                          >
+                            <MoreHorizontal className="size-4" />
+                          </Button>
+                        }
+                      />
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onClick={() => setEditing(property)}>
+                          <Pencil className="size-4" />
+                          {t(($) => $.properties.actions.edit)}
+                        </DropdownMenuItem>
+                        {property.archived ? (
+                          <DropdownMenuItem
+                            onClick={() =>
+                              update.mutate(
+                                { id: property.id, archived: false },
+                                {
+                                  onError: (error) =>
+                                    toast.error(
+                                      error instanceof Error
+                                        ? error.message
+                                        : t(($) => $.properties.save_failed),
+                                    ),
+                                },
+                              )
+                            }
+                          >
+                            <ArchiveRestore className="size-4" />
+                            {t(($) => $.properties.actions.unarchive)}
                           </DropdownMenuItem>
-                          {property.archived ? (
-                            <DropdownMenuItem
-                              onClick={() =>
-                                update.mutate(
-                                  { id: property.id, archived: false },
-                                  {
-                                    onError: (error) =>
-                                      toast.error(
-                                        error instanceof Error
-                                          ? error.message
-                                          : t(($) => $.properties.save_failed),
-                                      ),
-                                  },
-                                )
-                              }
-                            >
-                              <ArchiveRestore className="size-4" />
-                              {t(($) => $.properties.actions.unarchive)}
-                            </DropdownMenuItem>
-                          ) : (
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onClick={() => setPendingArchive(property)}
-                            >
-                              <Archive className="size-4" />
-                              {t(($) => $.properties.actions.archive)}
-                            </DropdownMenuItem>
-                          )}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    ) : null
-                  }
-                />
+                        ) : (
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() => setPendingArchive(property)}
+                          >
+                            <Archive className="size-4" />
+                            {t(($) => $.properties.actions.archive)}
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : (
+                    <span />
+                  )}
+                </div>
               ))}
-            </CatalogRows>
+            </div>
           )}
-        </CatalogTable>
+        </div>
       </div>
 
       <PropertyEditorDialog open={createOpen} onOpenChange={setCreateOpen} />
@@ -317,103 +325,7 @@ export function PropertiesTab({ embedded = false }: { embedded?: boolean } = {})
         property={pendingArchive}
         onClose={() => setPendingArchive(null)}
       />
-    </div>
-  );
-
-  if (embedded) return body;
-
-  return (
-    <SettingsTab
-      title={t(($) => $.properties.title)}
-      scope="workspace"
-    >
-      {body}
     </SettingsTab>
-  );
-}
-
-const WIDE_OPTION_CHIPS = 6;
-const NARROW_OPTION_CHIPS = 3;
-
-function OptionChip({
-  option,
-  className,
-  children,
-}: {
-  option: IssuePropertyOption;
-  className?: string;
-  children?: ReactNode;
-}) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border border-surface-border px-2 py-0.5 text-caption text-foreground",
-        className,
-      )}
-    >
-      <span
-        className="size-2 shrink-0 rounded-full"
-        style={{ backgroundColor: paletteColor(option.color) }}
-      />
-      {children ?? option.name}
-    </span>
-  );
-}
-
-/**
- * The Options column. When the catalog is narrow the chips take their own
- * line under the rest of the metadata, show fewer, and truncate instead of
- * wrapping, so a select with many options still fits in three lines. The cell
- * opens a read-only list of every option, so what the row hides or cuts off
- * stays reachable by touch and keyboard for members without the edit menu.
- */
-function PropertyOptionChips({ property }: { property: IssueProperty }) {
-  const { t } = useT("settings");
-  if (!typeHasOptions(property.type)) {
-    return <span className="hidden text-caption @3xl/catalog:block">—</span>;
-  }
-  const options = property.config.options ?? [];
-  if (options.length === 0) return <div />;
-  const narrowRest = options.length - NARROW_OPTION_CHIPS;
-  const wideRest = options.length - WIDE_OPTION_CHIPS;
-  return (
-    <Popover>
-      <PopoverTrigger
-        aria-label={t(($) => $.properties.options_preview, { name: property.name })}
-        className="order-last flex min-w-0 basis-full cursor-pointer items-center gap-1 overflow-hidden rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring @3xl/catalog:order-none @3xl/catalog:flex-wrap @3xl/catalog:overflow-visible"
-      >
-        {options.slice(0, WIDE_OPTION_CHIPS).map((option, index) => (
-          <OptionChip
-            key={option.id}
-            option={option}
-            className={cn(
-              "min-w-0 @3xl/catalog:min-w-auto",
-              index >= NARROW_OPTION_CHIPS && "hidden @3xl/catalog:inline-flex",
-            )}
-          >
-            <span className="truncate @3xl/catalog:overflow-visible @3xl/catalog:whitespace-normal">
-              {option.name}
-            </span>
-          </OptionChip>
-        ))}
-        {narrowRest > 0 && (
-          <span className="shrink-0 text-caption @3xl/catalog:hidden">+{narrowRest}</span>
-        )}
-        {wideRest > 0 && (
-          <span className="hidden text-caption @3xl/catalog:inline">+{wideRest}</span>
-        )}
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="max-h-[min(24rem,var(--available-height))] w-auto max-w-72 overflow-y-auto p-2"
-      >
-        <div className="flex flex-wrap gap-1">
-          {options.map((option) => (
-            <OptionChip key={option.id} option={option} />
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
   );
 }
 
@@ -438,10 +350,6 @@ export function PropertyTypeLabel({ type }: { type: string }) {
       return <>{t(($) => $.properties.types.actor)}</>;
     case "multi_actor":
       return <>{t(($) => $.properties.types.multi_actor)}</>;
-    case "multi_text":
-      return <>{t(($) => $.properties.types.multi_text)}</>;
-    case "multi_url":
-      return <>{t(($) => $.properties.types.multi_url)}</>;
     default:
       // Forward compat: newer servers may ship types this build doesn't know.
       return <>{type}</>;
@@ -543,10 +451,7 @@ function PropertyEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Options are unbounded, so the form is the part that has to give:
-          header and footer stay put and the fields scroll, keeping "Save
-          property" clickable no matter how many options are on the draft. */}
-      <DialogContent className="flex max-h-[85%] flex-col sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
             {property
@@ -557,9 +462,7 @@ function PropertyEditorDialog({
             {t(($) => $.properties.editor.admin_hint)}
           </DialogDescription>
         </DialogHeader>
-        {/* -mx-1/px-1 keeps the 3px focus ring of an edge-to-edge input from
-            being clipped by the scroll container. */}
-        <div className="-mx-1 min-h-0 flex-1 space-y-5 overflow-y-auto px-1 py-2">
+        <div className="space-y-5 py-2">
           <div className="grid grid-cols-[4.25rem_minmax(0,1fr)_10rem] gap-3">
             <div className="space-y-2">
               <FieldLabel>{t(($) => $.properties.editor.icon)}</FieldLabel>
@@ -679,7 +582,6 @@ function PropertyEditorDialog({
                         <button
                           type="button"
                           aria-label={option.color}
-                          // eslint-disable-next-line no-restricted-syntax -- color swatch
                           className="size-6 shrink-0 cursor-pointer rounded-full border border-surface-border transition-transform hover:scale-110"
                           style={{ backgroundColor: option.color }}
                         />
@@ -692,10 +594,10 @@ function PropertyEditorDialog({
                       placeholder={t(($) => $.properties.editor.option_name_placeholder)}
                       className="h-8"
                     />
-                    <IconButton
+                    <Button
                       variant="ghost"
                       size="icon-sm"
-                      label={t(($) => $.properties.editor.remove_option)}
+                      aria-label={t(($) => $.properties.editor.remove_option)}
                       disabled={draft.options.length <= 1}
                       onClick={() =>
                         setDraft((current) => ({
@@ -705,7 +607,7 @@ function PropertyEditorDialog({
                       }
                     >
                       <X className="size-4" />
-                    </IconButton>
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -713,7 +615,6 @@ function PropertyEditorDialog({
                 variant="ghost"
                 size="sm"
                 className="gap-2"
-                disabled={draft.options.length >= MAX_ISSUE_PROPERTY_SELECT_OPTIONS}
                 onClick={() =>
                   setDraft((current) => ({
                     ...current,

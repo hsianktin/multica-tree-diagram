@@ -1,0 +1,6 @@
+{"type":"turn_context","payload":{"model":"gpt-5.6-luna"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"I’m running the requested command and will summarize its output afterward."}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call_523bd4f163c4476aa2ecf5f2cafe6bcd","name":"exec","input":"const r = await tools.exec_command({cmd:\"sleep 30; echo too-late\",workdir:\"/tmp/mt-codex-probe/work\",yield_time_ms:30000,max_output_tokens:1000}); text(r.output);\n"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_523bd4f163c4476aa2ecf5f2cafe6bcd","output":"aborted by user after 5.5s"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":73883,"cached_input_tokens":67584,"cache_write_input_tokens":0,"output_tokens":272,"reasoning_output_tokens":57,"total_tokens":74155},"last_token_usage":{"input_tokens":15688,"cached_input_tokens":15488,"cache_write_input_tokens":0,"output_tokens":104,"reasoning_output_tokens":22,"total_tokens":15792},"model_context_window":258400}}}
+{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}

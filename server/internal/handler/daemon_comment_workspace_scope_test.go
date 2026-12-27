@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -49,7 +48,7 @@ func enqueueIssueTaskWithTrigger(t *testing.T, ctx context.Context, agentID, iss
 		t.Fatalf("EnqueueTaskForIssue: %v", err)
 	}
 	taskID := uuidToString(task.ID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 	return taskID
 }
 
@@ -59,7 +58,8 @@ func enqueueIssueTaskWithTrigger(t *testing.T, ctx context.Context, agentID, iss
 func claimTriggerFieldsForTest(t *testing.T, runtimeID string) (taskID, triggerContent, triggerSummary, raw string) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil,
+		testWorkspaceID, "comment-workspace-scope")
 	req = withURLParam(req, "runtimeId", runtimeID)
 	testHandler.ClaimTaskByRuntime(w, req)
 	if w.Code != http.StatusOK {
@@ -133,7 +133,7 @@ func TestClaimDoesNotLeakForeignWorkspaceTriggerCommentOrSummary(t *testing.T) {
 	`, otherWS, testUserID).Scan(&foreignIssueID); err != nil {
 		t.Fatalf("insert foreign-workspace issue: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteIssueByID, foreignIssueID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, foreignIssueID) })
 
 	const secret = "FOREIGN-WORKSPACE-SECRET-DO-NOT-LEAK"
 	foreignCommentID := insertCommentForScopeTest(t, ctx, foreignIssueID, otherWS, secret)

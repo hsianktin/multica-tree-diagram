@@ -8,7 +8,6 @@
  * rest of the header toolbar.
  */
 import { IconButton } from "@/components/ui/icon-button";
-import { useT } from "@/lib/i18n";
 
 interface Props {
   showMore: boolean;
@@ -21,21 +20,20 @@ export function ChatSessionActions({
   onMorePress,
   onNewPress,
 }: Props) {
-  const { t } = useT("chat");
   return (
     <>
       {showMore ? (
         <IconButton
           name="ellipsis-horizontal"
           onPress={onMorePress}
-          accessibilityLabel={t("a11y.session_actions")}
+          accessibilityLabel="Session actions"
         />
       ) : null}
       <IconButton
         name="add"
         iconSize={24}
         onPress={onNewPress}
-        accessibilityLabel={t("a11y.new_chat")}
+        accessibilityLabel="New chat"
       />
     </>
   );

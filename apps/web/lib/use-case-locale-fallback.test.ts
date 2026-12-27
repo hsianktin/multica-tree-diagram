@@ -10,7 +10,7 @@ vi.mock("fumadocs-core/source", () => ({
   loader: vi.fn(() => mockUseCasesSource),
 }));
 
-vi.mock("@/.source/server", () => ({
+vi.mock("@/.source", () => ({
   useCases: {
     toFumadocsSource: vi.fn(() => ({})),
   },

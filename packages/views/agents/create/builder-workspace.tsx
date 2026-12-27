@@ -1,8 +1,8 @@
 "use client";
 
-import { Skeleton } from "@multica/ui/components/ui/skeleton";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useDefaultLayout } from "react-resizable-panels";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -13,7 +13,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@multica/ui/components/ui/alert-dialog";
-import { BuilderWorkspaceLayout } from "./builder-workspace-layout";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@multica/ui/components/ui/resizable";
 import {
   applyDraftRuntimeChange,
   decodeBuilderInput,
@@ -21,7 +25,6 @@ import {
   mergeBuilderDraft,
   parseBuilderDraft,
   stripBuilderDraft,
-  type AgentDraft,
 } from "@multica/core/agents";
 import {
   runtimeDisplayLabel,
@@ -72,6 +75,9 @@ export function BuilderWorkspace({
   onRuntimeLabel: (label: string | null) => void;
 }) {
   const { t } = useT("agents");
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: "multica_agent_builder_layout",
+  });
 
   // Resuming: the conversation already runs somewhere, and only the server
   // knows where. Until it answers, the form seeds no runtime at all — falling
@@ -80,10 +86,7 @@ export function BuilderWorkspace({
   const runtimeSeed = useMemo(
     () => ({
       ready: sessionSettled,
-      // An existing session with an empty runtime is authoritatively unbound.
-      // Only a just-created, not-yet-listed session may use the URL fallback.
-      runtimeId: session?.runtime_id ?? fallbackRuntimeId,
-      fallbackToFirstUsable: false,
+      runtimeId: session?.runtime_id || fallbackRuntimeId,
     }),
     [fallbackRuntimeId, session?.runtime_id, sessionSettled],
   );
@@ -159,7 +162,6 @@ export function BuilderWorkspace({
   const submit = useCreateAgentSubmit({
     draft,
     runtimeId: selectedRuntime?.id ?? null,
-    runtimeProvider: selectedRuntime?.provider,
     squadId,
     template: "agent_builder",
     // The agent is already committed here, so builder cleanup must never turn
@@ -179,58 +181,32 @@ export function BuilderWorkspace({
   // Realtime chat updates can mutate the cached messages array in place. Use
   // the latest structured message's scalar identity/content as effect inputs
   // so a draft is still applied when the array reference itself is unchanged.
-  // These are durable replies from chat:done/history, not streaming chunks.
-  // Wait until the active turn settles before recovering an unclosed block.
-  const completed = !builder.pending && !builder.messagesLoading;
-  const latestMessage = builder.messages.at(-1);
-  const {
-    restored,
-    appliedMessageId,
-    markApplied,
-    dismissedMessageId,
-    markDismissed,
-  } = draftSync;
-  const draftReplyInvalid =
-    restored &&
-    completed &&
-    latestMessage?.role === "assistant" &&
-    latestMessage.id !== dismissedMessageId &&
-    !latestMessage.failure_reason &&
-    latestMessage.message_kind !== "no_response" &&
-    latestMessage.content.includes("<agent_draft>") &&
-    !parseBuilderDraft(latestMessage.content, { completed });
   const latestDraftMessage = [...builder.messages]
     .reverse()
     .find(
       (message) =>
-        message.role === "assistant" &&
-        !message.failure_reason &&
-        parseBuilderDraft(message.content, { completed }),
+        message.role === "assistant" && parseBuilderDraft(message.content),
     );
   const latestDraftMessageId = latestDraftMessage?.id;
   const latestDraftMessageContent = latestDraftMessage?.content;
 
-  const acknowledgeInvalidDraft = () => {
-    if (draftReplyInvalid && latestMessage) markDismissed(latestMessage.id);
-  };
-  const handleDraftChange = (next: AgentDraft) => {
-    acknowledgeInvalidDraft();
-    setDraft(next);
-  };
+  const { restored, markApplied } = draftSync;
+  const appliedRef = useRef<string | null>(null);
+  appliedRef.current = draftSync.appliedMessageId;
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     // Gated on the restore: merging a reply into the form before the stored
     // configuration lands would be overwritten a tick later, and the merge
     // would have been computed against an empty draft.
-    if (!restored || !completed) return;
+    if (!restored) return;
     if (
       !latestDraftMessageId ||
       !latestDraftMessageContent ||
-      latestDraftMessageId === appliedMessageId
+      latestDraftMessageId === appliedRef.current
     ) {
       return;
     }
-    const payload = parseBuilderDraft(latestDraftMessageContent, { completed });
+    const payload = parseBuilderDraft(latestDraftMessageContent);
     if (!payload) return;
     markApplied(latestDraftMessageId);
     setDraft((current) =>
@@ -245,8 +221,6 @@ export function BuilderWorkspace({
   }, [
     latestDraftMessageContent,
     latestDraftMessageId,
-    appliedMessageId,
-    completed,
     markApplied,
     memberIdSet,
     restored,
@@ -267,23 +241,23 @@ export function BuilderWorkspace({
     [builder.messages],
   );
 
-  // An explicitly unbound carrier is resolved too: the user must be able to
-  // select a runtime and bind it, even when there is only one available.
-  // Automatic selection stays disabled for live sessions so a local draft
-  // cannot display a binding the server never committed.
-  const runtimeResolved = sessionSettled && (session !== undefined || fallbackRuntimeId.length > 0);
+  // True once the draft's runtime is known to match the carrier's. Until then
+  // no selection may reach the server: RuntimePicker seeds an empty selection by
+  // calling onSelect itself, and in this pane onSelect rebinds the live
+  // conversation — so honouring that seed would move the conversation to
+  // whatever runtime sorts first, silently when idle and as "stop the current
+  // reply before switching runtime" when not.
+  const runtimeKnown = sessionSettled && draft.runtimeId.length > 0;
 
-  useLayoutEffect(() => {
-    if (!restored || form.runtimesLoading) return;
+  useEffect(() => {
     onRuntimeLabel(selectedRuntime ? runtimeDisplayLabel(selectedRuntime) : null);
-  }, [onRuntimeLabel, selectedRuntime, restored, form.runtimesLoading]);
+  }, [onRuntimeLabel, selectedRuntime]);
 
   const handleRuntimeSelect = async (runtimeId: string) => {
-    if (!runtimeResolved) return;
+    if (!runtimeKnown) return;
     if (!runtimeId || runtimeId === draft.runtimeId) return;
     const bound = await builder.switchRuntime(runtimeId);
     if (!bound) return;
-    acknowledgeInvalidDraft();
     // Model ids are per-runtime; clear it — with the per-model thinking /
     // speed overrides — so the new runtime resolves its own defaults instead
     // of keeping values it may not serve.
@@ -316,8 +290,18 @@ export function BuilderWorkspace({
 
   return (
     <>
-      <BuilderWorkspaceLayout
-        conversation={
+      {/* The group lives here, not on the route, so its two panels are its
+          only children — the same shape the chat page uses. A group whose
+          children alternate between one and two panels (setup vs conversation)
+          cannot keep a single persisted layout straight, and a panel arriving
+          through a child component's fragment is not a child it can measure. */}
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="min-h-0 flex-1"
+        defaultLayout={defaultLayout}
+        onLayoutChanged={onLayoutChanged}
+      >
+        <ResizablePanel id="conversation" minSize="30%">
           <BuilderConversation
             sessionId={sessionId}
             messages={displayMessages}
@@ -328,76 +312,64 @@ export function BuilderWorkspace({
             onStop={() => void builder.stop()}
             restoreDraftRequest={builder.restoreDraftRequest}
             onRestoreDraftApplied={builder.handleRestoreDraftApplied}
-            error={
-              builder.error ||
-              (draftReplyInvalid
-                ? t(($) => $.creation_studio.builder.draft_parse_failed)
-                : null)
-            }
-            onDismissError={
-              !builder.error && draftReplyInvalid
-                ? acknowledgeInvalidDraft
-                : undefined
-            }
+            error={builder.error}
           />
-        }
-        configuration={
-          <div className="flex h-full min-h-0 flex-col bg-muted/10">
+        </ResizablePanel>
+        <ResizableHandle />
+        <ResizablePanel
+          id="config"
+          defaultSize={420}
+          minSize={340}
+          groupResizeBehavior="preserve-pixel-size"
+        >
+          <div className="flex h-full min-h-0 flex-col border-l bg-muted/10">
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="mx-auto max-w-2xl px-5 py-6">
                 <div className="mb-6">
                   <h2 className="text-title-sm font-semibold tracking-tight">
                     {t(($) => $.creation_studio.live_draft)}
                   </h2>
-                  {displayMessages.length === 0 && !builder.messagesLoading && (
-                    <p className="mt-1 text-caption text-muted-foreground">
-                      {t(($) => $.creation_studio.live_draft_hint)}
-                    </p>
-                  )}
+                  <p className="mt-1 text-caption text-muted-foreground">
+                    {t(($) => $.creation_studio.live_draft_hint)}
+                  </p>
                 </div>
-                {!restored ? <Skeleton className="h-36 w-full rounded-lg" /> : (
-                  <AgentConfigurationPanel
-                    compact
-                    draft={draft}
-                    onChange={handleDraftChange}
-                    onAutomaticChange={setDraft}
-                    runtimes={form.runtimes}
-                    runtimesLoading={form.runtimesLoading}
-                    members={form.members}
-                    currentUserId={form.currentUserId}
-                    nameError={submit.nameError}
-                    onNameChange={(name) => {
-                      submit.clearNameError();
-                      acknowledgeInvalidDraft();
-                      setDraft((current) => ({ ...current, name }));
-                    }}
-                    onRuntimeSelect={(runtimeId) => {
-                      void handleRuntimeSelect(runtimeId);
-                    }}
-                    runtimeSwitchPending={builder.pending}
-                    // Also locked while the carrier's runtime is unknown, so the
-                    // picker cannot offer a switch it would refuse to perform.
-                    runtimeSwitchInFlight={
-                      builder.switchingRuntime || !runtimeResolved
-                    }
-                  />
-                )}
+                <AgentConfigurationPanel
+                  compact
+                  draft={draft}
+                  onChange={setDraft}
+                  runtimes={form.runtimes}
+                  runtimesLoading={form.runtimesLoading}
+                  members={form.members}
+                  currentUserId={form.currentUserId}
+                  nameError={submit.nameError}
+                  onNameChange={(name) => {
+                    submit.clearNameError();
+                    setDraft((current) => ({ ...current, name }));
+                  }}
+                  onRuntimeSelect={(runtimeId) => {
+                    void handleRuntimeSelect(runtimeId);
+                  }}
+                  runtimeSwitchPending={builder.pending}
+                  // Also locked while the carrier's runtime is unknown, so the
+                  // picker cannot offer a switch it would refuse to perform.
+                  runtimeSwitchInFlight={
+                    builder.switchingRuntime || !runtimeKnown
+                  }
+                />
               </div>
             </div>
+            <CreateAgentFooter
+              canCreate={canCreate}
+              creating={submit.creating}
+              squad={!!squadId}
+              error={submit.formError}
+              onCreate={() => void submit.create()}
+              onDiscard={() => setConfirmingDiscard(true)}
+              discarding={builder.closing}
+            />
           </div>
-        }
-        footer={
-          <CreateAgentFooter
-            canCreate={canCreate}
-            creating={submit.creating}
-            squad={!!squadId}
-            error={submit.formError}
-            onCreate={() => void submit.create()}
-            onDiscard={() => setConfirmingDiscard(true)}
-            discarding={builder.closing}
-          />
-        }
-      />
+        </ResizablePanel>
+      </ResizablePanelGroup>
 
       <AlertDialog
         open={confirmingDiscard}

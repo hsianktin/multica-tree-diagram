@@ -4,16 +4,17 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 // These tests exercise the migration-198 backfill hook against a live
 // Postgres. They connect to DATABASE_URL (default
-// postgres://multica:multica@localhost:5432/multica?sslmode=disable),
+// postgres://multica:multica@localhost:15432/multica?sslmode=disable),
 // matching every other live-Postgres suite in the repo, and skip cleanly
 // when no database is reachable so CI without a DB sees SKIP, not failure.
 //
@@ -30,18 +31,15 @@ const (
 
 func newTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
-	}
+	dbURL := testdb.URL()
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
-		t.Skipf("could not connect to %s: %v", dbURL, err)
+		testdb.Unavailable(t, err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("database not reachable at %s: %v", dbURL, err)
+		testdb.Unavailable(t, err)
 	}
 	return pool
 }

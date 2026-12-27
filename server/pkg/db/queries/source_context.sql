@@ -57,6 +57,11 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND state = 'attached'
 RETURNING *;
 
+-- name: ListIssueSourceContextsForWorkspace :many
+SELECT * FROM issue_source_context
+WHERE workspace_id = sqlc.arg(workspace_id)
+ORDER BY captured_at ASC;
+
 -- name: DeleteIssueSourceContextsForWorkspace :many
 DELETE FROM issue_source_context
 WHERE workspace_id = sqlc.arg(workspace_id)
@@ -125,9 +130,11 @@ WHERE workspace_id = sqlc.arg(workspace_id)
 RETURNING storage_key;
 
 -- name: ClaimSourceContextObjectIntentForCleanup :one
--- MATERIALIZED pins the single candidate so nested-loop rescans cannot lease
--- extra objects.
-WITH due AS MATERIALIZED (
+UPDATE issue_source_context_object_intent AS intent
+SET state = 'deleting',
+    lease_token = sqlc.arg(lease_token),
+    lease_expires_at = now() + interval '2 minutes'
+FROM (
     SELECT candidate.storage_key
     FROM issue_source_context_object_intent candidate
     WHERE candidate.next_attempt_at <= now()
@@ -138,12 +145,7 @@ WITH due AS MATERIALIZED (
     ORDER BY candidate.next_attempt_at, candidate.storage_key
     LIMIT 1
     FOR UPDATE SKIP LOCKED
-)
-UPDATE issue_source_context_object_intent AS intent
-SET state = 'deleting',
-    lease_token = sqlc.arg(lease_token),
-    lease_expires_at = now() + interval '2 minutes'
-FROM due
+) due
 WHERE intent.storage_key = due.storage_key
 RETURNING intent.*;
 
@@ -177,3 +179,7 @@ SELECT object_url
 FROM issue_source_context_object_intent
 WHERE workspace_id = sqlc.arg(workspace_id)
 ORDER BY storage_key;
+
+-- name: DeleteSourceContextObjectIntentsByWorkspace :exec
+DELETE FROM issue_source_context_object_intent
+WHERE workspace_id = sqlc.arg(workspace_id);

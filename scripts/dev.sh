@@ -13,7 +13,7 @@ command -v docker >/dev/null 2>&1 || missing+=("docker")
 
 if [ ${#missing[@]} -gt 0 ]; then
   echo "✗ Missing prerequisites: ${missing[*]}"
-  echo "  Please install: Node.js 22, pnpm 10.28.2, Go 1.26.9, Docker"
+  echo "  Please install: Node.js 22, pnpm 10.28.2, Go 1.26.6, Docker"
   exit 1
 fi
 
@@ -42,6 +42,9 @@ set +a
 
 # shellcheck disable=SC1091
 . scripts/local-env.sh
+
+# Fail before installing anything if this checkout still points at production.
+bash scripts/dev-db.sh guard "${DATABASE_URL:-}"
 
 # ---------- Install dependencies ----------
 if [ ! -d node_modules ]; then

@@ -17,16 +17,16 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
+  Check,
   Code as CodeIcon,
+  Copy,
   Download,
   Image as ImageIcon,
   X,
-} from "@multica/ui/icons";
-import { CopyCheckIcon } from "@multica/ui/components/common/copy-check-icon";
+} from "lucide-react";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { Dialog, DialogContent, DialogTitle } from "@multica/ui/components/ui/dialog";
-import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,17 +82,16 @@ function ToolbarButton({
   children: React.ReactNode;
 }) {
   return (
-    <TooltipHint label={label} side="bottom">
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={disabled}
-        aria-label={label}
-        className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-      >
-        {children}
-      </button>
-    </TooltipHint>
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+    >
+      {children}
+    </button>
   );
 }
 
@@ -115,7 +114,7 @@ export function MermaidViewer({
         // panes `vh` includes retracted browser chrome, which would push the
         // toolbar off-screen — the exact "can't find the close button"
         // failure this viewer exists to remove.
-        className="!max-w-[calc(100%-2rem)] !h-[min(90%,calc(100%-2rem))] !w-[calc(100%-2rem)] flex flex-col gap-0 overflow-hidden p-0 xl:!max-w-[80rem]"
+        className="!max-w-[calc(100vw-2rem)] !h-[min(90dvh,calc(100dvh-2rem))] !w-[calc(100vw-2rem)] flex flex-col gap-0 overflow-hidden p-0 xl:!max-w-[80rem]"
         aria-label={t(($) => $.mermaid.viewer_title)}
       >
         {/* Body state (zoom, pan, source toggle) deliberately lives below the
@@ -224,22 +223,21 @@ function MermaidViewerContent({
               onClick={handleCopySource}
               label={t(($) => $.mermaid.copy_source)}
             >
-              <CopyCheckIcon copied={copied} className="size-4" />
+              {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
             </ToolbarButton>
             <DropdownMenu>
-              <TooltipHint label={t(($) => $.mermaid.export)} side="bottom">
-                <DropdownMenuTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={t(($) => $.mermaid.export)}
-                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                    >
-                      <Download className="size-4" />
-                    </button>
-                  }
-                />
-              </TooltipHint>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    title={t(($) => $.mermaid.export)}
+                    aria-label={t(($) => $.mermaid.export)}
+                    className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  >
+                    <Download className="size-4" />
+                  </button>
+                }
+              />
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={handleDownloadPng} disabled={!canExportImage}>
                   <ImageIcon className="size-4" />

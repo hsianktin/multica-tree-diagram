@@ -2,11 +2,12 @@ package migrations
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 // TestIssuePropertyActorRollbackFailsClosed pins the one behaviour a production
@@ -15,7 +16,7 @@ import (
 // issues key their values by definition id — so a silent delete orphans every
 // value and the up migration cannot restore it.
 func TestIssuePropertyActorRollbackFailsClosed(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
+	dbURL := testdb.FromEnv()
 	if dbURL == "" {
 		t.Skip("integration test requires Postgres at DATABASE_URL")
 	}

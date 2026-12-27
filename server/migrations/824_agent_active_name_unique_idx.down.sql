@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS agent_workspace_active_name_unique;

@@ -16,7 +16,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { View } from "react-native";
 import type { AgentAvailability } from "@multica/core/agents";
 import { Text } from "@/components/ui/text";
-import { useT } from "@/lib/i18n";
 
 interface Props {
   /** Display name for the copy. */
@@ -30,9 +29,8 @@ interface Props {
 }
 
 export function OfflineBanner({ agentName, availability }: Props) {
-  const { t } = useT("chat");
   if (availability !== "offline" && availability !== "unstable") return null;
-  const name = agentName?.trim() || t("title.this_agent");
+  const name = agentName?.trim() || "This agent";
 
   if (availability === "unstable") {
     return (
@@ -42,7 +40,7 @@ export function OfflineBanner({ agentName, availability }: Props) {
           className="flex-1 text-xs text-warning"
           numberOfLines={1}
         >
-          {t("banners.offline_unstable", { name })}
+          {name} may have just disconnected — your message will queue.
         </Text>
       </View>
     );
@@ -55,7 +53,7 @@ export function OfflineBanner({ agentName, availability }: Props) {
         className="flex-1 text-xs text-muted-foreground"
         numberOfLines={1}
       >
-        {t("banners.offline", { name })}
+        {name} is offline. Messages will wait until its runtime is back.
       </Text>
     </View>
   );

@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -30,7 +29,7 @@ func TestFailTaskSanitizesNULDiagnostic(t *testing.T) {
 		t.Fatalf("seed running task: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), testutil.DeleteTaskByID, taskID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 	})
 
 	svc := &TaskService{Queries: db.New(pool), TxStarter: pool, Bus: events.New()}

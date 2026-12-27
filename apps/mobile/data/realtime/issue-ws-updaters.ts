@@ -1,9 +1,29 @@
 /**
- * Mobile-owned issue cache patchers, called by record and listing subscriptions.
- * Use mobile's key factories and cache shapes rather than web's bucketed caches.
- * Detail stores an Issue; timelines store chronological TimelineEntry arrays;
- * My Issues stores one Issue array per scope/filter and patches all matching keys;
- * the workspace list stores a single client-filtered Issue array.
+ * Mobile-owned WS cache patchers for the issue domain. These are pure
+ * functions over `QueryClient` — no React, no WS plumbing. The hooks in
+ * `use-issue-realtime.ts` and `use-my-issues-realtime.ts` translate WS
+ * events into calls into this module.
+ *
+ * Why mobile-owned (and not importing from packages/core/issues/ws-updaters):
+ *   - Web's updaters reference `issueKeys` from `packages/core/issues/queries`,
+ *     a different runtime instance than mobile's `data/queries/issue-keys.ts`.
+ *     TanStack Query keys are compared structurally so this would *appear*
+ *     to work, but binding cache mutation to a foreign key factory invites
+ *     drift the moment either side adjusts its key shape.
+ *   - Mobile cache shapes are simpler: no status-bucketed list, no children
+ *     subtree, no childProgress, no label-byIssue cache. A direct mirror
+ *     would be ~120 lines of conditional dead-code paths.
+ *
+ * Cache shapes (the design contract here):
+ *   - Issue detail:    Issue                                  (keyed by detail(wsId, id))
+ *   - Issue timeline:  TimelineEntry[]                        (keyed by timeline(wsId, id))
+ *                      ASC oldest-first; new entries inserted at sorted position.
+ *   - My Issues list:  Issue[]                                (keyed by myList(wsId, scope, filter))
+ *                      Multiple list caches per wsId (one per scope/filter combo).
+ *                      Patch ALL of them via setQueriesData on myAll(wsId).
+ *   - Workspace list:  Issue[]                                (keyed by list(wsId))
+ *                      Single cache per wsId (no scope/filter in the key —
+ *                      filtering happens client-side off the same list).
  */
 import type { QueryClient } from "@tanstack/react-query";
 import type {
@@ -15,7 +35,6 @@ import type {
   TimelineEntry,
 } from "@multica/core/types";
 import { issueKeys } from "@/data/queries/issue-keys";
-import { useFailedCommentsStore } from "@/data/stores/failed-comments-store";
 
 type TimelinePredicate = (entry: TimelineEntry) => boolean;
 type TimelineMutate = (entry: TimelineEntry) => TimelineEntry;
@@ -103,7 +122,9 @@ function acceptsRevision(current: number | undefined, incoming: number | undefin
   return incoming !== undefined && incoming >= current;
 }
 
+// =====================================================
 // Issue detail cache (single Issue per id)
+// =====================================================
 
 export function patchIssueDetail(
   qc: QueryClient,
@@ -133,62 +154,32 @@ export function onIssueAuxiliaryRevision(
   invalidateStaleIssueOwnerProjections(qc, wsId, issueId, revision);
 }
 
-function invalidateIssueOwnerProjectionsWhere(
-  qc: QueryClient,
-  wsId: string,
-  issueId: string,
-  shouldInvalidate: (issue: Issue | undefined) => boolean,
-) {
-  const detailKey = issueKeys.detail(wsId, issueId);
-  if (shouldInvalidate(qc.getQueryData<Issue>(detailKey))) {
-    qc.invalidateQueries({ queryKey: detailKey, exact: true });
-  }
-  for (const [key, data] of qc.getQueriesData<Issue[]>({
-    queryKey: issueKeys.myAll(wsId),
-  })) {
-    if (data?.some((issue) => issue.id === issueId && shouldInvalidate(issue))) {
-      qc.invalidateQueries({ queryKey: key, exact: true });
-    }
-  }
-  const listKey = issueKeys.list(wsId);
-  if (qc.getQueryData<Issue[]>(listKey)?.some(
-    (issue) => issue.id === issueId && shouldInvalidate(issue),
-  )) {
-    qc.invalidateQueries({ queryKey: listKey, exact: true });
-  }
-}
-
 function invalidateStaleIssueOwnerProjections(
   qc: QueryClient,
   wsId: string,
   issueId: string,
   revision: number,
 ) {
-  invalidateIssueOwnerProjectionsWhere(
-    qc,
-    wsId,
-    issueId,
-    (issue) =>
-      issue !== undefined &&
-      (issue.revision === undefined || issue.revision < revision),
-  );
-}
-
-/** Fallback when an owner change arrives without its revision (the 204
- * comment delete response, or an older server's comment event). Mirrors
- * web's `invalidateIssueOwnerProjections`: only loaded projections that
- * contain the issue are refetched. */
-export function invalidateIssueOwnerProjections(
-  qc: QueryClient,
-  wsId: string,
-  issueId: string,
-) {
-  invalidateIssueOwnerProjectionsWhere(
-    qc,
-    wsId,
-    issueId,
-    (issue) => issue !== undefined,
-  );
+  const isStale = (issue: Issue | undefined) =>
+    issue !== undefined &&
+    (issue.revision === undefined || issue.revision < revision);
+  const detailKey = issueKeys.detail(wsId, issueId);
+  if (isStale(qc.getQueryData<Issue>(detailKey))) {
+    qc.invalidateQueries({ queryKey: detailKey, exact: true });
+  }
+  for (const [key, data] of qc.getQueriesData<Issue[]>({
+    queryKey: issueKeys.myAll(wsId),
+  })) {
+    if (data?.some((issue) => issue.id === issueId && isStale(issue))) {
+      qc.invalidateQueries({ queryKey: key, exact: true });
+    }
+  }
+  const listKey = issueKeys.list(wsId);
+  if (qc.getQueryData<Issue[]>(listKey)?.some(
+    (issue) => issue.id === issueId && isStale(issue),
+  )) {
+    qc.invalidateQueries({ queryKey: listKey, exact: true });
+  }
 }
 
 export function clearIssueDetail(
@@ -212,32 +203,9 @@ export function invalidateIssueAfterReconnect(
   qc.invalidateQueries({ queryKey: issueKeys.tasks(wsId, issueId) });
 }
 
+// =====================================================
 // Issue timeline (flat TimelineEntry[], ASC oldest-first)
-
-/** Row id prefix `useCreateComment` gives a comment while its POST is in
- *  flight (data/mutations/issues.ts). */
-const OPTIMISTIC_COMMENT_ID_PREFIX = "optimistic-";
-
-function hasTimelineEntry(entries: TimelineEntry[], entry: TimelineEntry) {
-  // The backend can re-emit on reconnect or two clients can echo the same
-  // comment.
-  return entries.some((e) => e.id === entry.id && e.type === entry.type);
-}
-
-/** `entries` with `entry` in timeline order, or `entries` itself when that
- *  entry is already cached. */
-function withTimelineEntry(
-  entries: TimelineEntry[],
-  entry: TimelineEntry,
-): TimelineEntry[] {
-  if (hasTimelineEntry(entries, entry)) return entries;
-  const next = [...entries, entry];
-  next.sort((a, b) => {
-    if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
-    return a.id < b.id ? -1 : 1;
-  });
-  return next;
-}
+// =====================================================
 
 export function appendTimelineEntry(
   qc: QueryClient,
@@ -247,57 +215,19 @@ export function appendTimelineEntry(
 ) {
   qc.setQueryData<TimelineEntry[]>(
     issueKeys.timeline(wsId, issueId),
-    (old) => (old ? withTimelineEntry(old, entry) : old),
-  );
-}
-
-/**
- * Whether `candidate` is this device's still-sending row for the server
- * comment `entry`: same author, reply target and content.
- */
-function isInFlightCommentSend(
-  candidate: TimelineEntry,
-  entry: TimelineEntry,
-) {
-  return (
-    candidate.type === "comment" &&
-    candidate.id.startsWith(OPTIMISTIC_COMMENT_ID_PREFIX) &&
-    // A failed send keeps its row for Retry / Discard; it is not this comment.
-    !(candidate.id in useFailedCommentsStore.getState().failed) &&
-    candidate.actor_type === entry.actor_type &&
-    candidate.actor_id === entry.actor_id &&
-    (candidate.parent_id ?? null) === (entry.parent_id ?? null) &&
-    (candidate.content ?? "").trim() === (entry.content ?? "").trim()
-  );
-}
-
-/**
- * Append a server comment over this device's in-flight row for the same send.
- *
- * The server broadcasts `comment:created` before it answers the POST that
- * created the comment, so the author's own event arrives while that send is
- * still an `optimistic-*` row here. The two differ only by id, so the id
- * dedupe in `appendTimelineEntry` would show the comment twice until the
- * success refetch. Dropping the oldest matching row instead is the rule web
- * applies in `matchIncomingComment`
- * (packages/core/issues/stores/pending-comments-store.ts).
- *
- * An event for a comment that is already cached says nothing about a row that
- * is still being sent, so a reconnect re-emit never consumes one.
- */
-export function appendCreatedComment(
-  qc: QueryClient,
-  wsId: string,
-  issueId: string,
-  entry: TimelineEntry,
-) {
-  qc.setQueryData<TimelineEntry[]>(
-    issueKeys.timeline(wsId, issueId),
     (old) => {
-      if (!old || hasTimelineEntry(old, entry)) return old;
-      const inFlight = old.find((e) => isInFlightCommentSend(e, entry));
-      if (!inFlight) return withTimelineEntry(old, entry);
-      return withTimelineEntry(old.filter((e) => e.id !== inFlight.id), entry);
+      if (!old) return old;
+      // Skip if the entry is already present — backend can re-emit on
+      // reconnect or two clients can echo the same comment.
+      if (old.some((e) => e.id === entry.id && e.type === entry.type)) {
+        return old;
+      }
+      const next = [...old, entry];
+      next.sort((a, b) => {
+        if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
+        return a.id < b.id ? -1 : 1;
+      });
+      return next;
     },
   );
 }
@@ -329,15 +259,7 @@ export function replaceCommentTimelineEntry(
     wsId,
     issueId,
     (current) => current.type === "comment" && current.id === entry.id,
-    (current) =>
-      acceptsRevision(current.revision, entry.revision)
-        ? {
-            ...entry,
-            actor_name: entry.actor_name ?? current.actor_name,
-            actor_avatar_url:
-              entry.actor_avatar_url ?? current.actor_avatar_url,
-          }
-        : current,
+    (current) => acceptsRevision(current.revision, entry.revision) ? entry : current,
   );
 }
 
@@ -360,15 +282,25 @@ export function advanceCommentRevision(
   );
 }
 
+export function removeTimelineEntry(
+  qc: QueryClient,
+  wsId: string,
+  issueId: string,
+  predicate: TimelinePredicate,
+) {
+  qc.setQueryData<TimelineEntry[]>(
+    issueKeys.timeline(wsId, issueId),
+    (old) => (old ? old.filter((e) => !predicate(e)) : old),
+  );
+}
+
 /**
- * Remove a deleted comment and every cached descendant reply (reply-to-reply
- * chains included). Mirrors web's `comment:deleted` handler in
- * `packages/views/issues/hooks/use-issue-timeline.ts`. The server never
- * removes a comment that still has replies — it tombstones it and sends
- * comment:updated (#8296) — so a cached descendant of a removed comment is
- * stale: older servers cascaded the delete to every reply.
+ * Cascade-delete a comment and every descendant reply (reply-to-reply
+ * chains included). Mirrors the server's cascade in `comment.go:DeleteComment`
+ * and web's `comment:deleted` handler at
+ * `packages/views/issues/hooks/use-issue-timeline.ts:164-194`.
  *
- * Without the sweep, removing only the root entry would leave the replies as
+ * Without this, removing only the root entry leaves the replies as
  * "orphans" — `buildTimelineRows` then promotes them to top-level rows
  * (its orphan-rescue branch), so the user would see ghost replies after a
  * thread delete on another client. Same-N rule violation.
@@ -413,7 +345,9 @@ export function removeCommentCascade(
   );
 }
 
+// =====================================================
 // My Issues list (flat Issue[] across many keys)
+// =====================================================
 
 export function patchMyIssuesList(
   qc: QueryClient,
@@ -446,7 +380,9 @@ export function removeFromMyIssuesList(
   );
 }
 
+// =====================================================
 // Workspace Issues list (flat Issue[] under list(wsId))
+// =====================================================
 
 export function patchIssuesList(
   qc: QueryClient,
@@ -488,7 +424,9 @@ export function removeFromIssuesList(
   );
 }
 
+// =====================================================
 // Reactions
+// =====================================================
 
 export function addCommentReaction(
   qc: QueryClient,
@@ -621,7 +559,9 @@ export function removeIssueReaction(
   );
 }
 
+// =====================================================
 // Labels
+// =====================================================
 
 export function patchIssueLabels(
   qc: QueryClient,
@@ -657,7 +597,9 @@ export function patchIssueLabels(
   onIssueAuxiliaryRevision(qc, wsId, issueId, issueRevision, "labels");
 }
 
+// =====================================================
 // Helpers — payload normalization
+// =====================================================
 
 /**
  * Convert a Comment WS payload into a TimelineEntry. The two types share
@@ -687,8 +629,5 @@ export function commentToTimelineEntry(comment: Comment): TimelineEntry {
     resolved_by_id: comment.resolved_by_id,
     source_task_id: comment.source_task_id,
     revision: comment.revision,
-    // A delete tombstones a comment that has replies and announces it as
-    // comment:updated; dropping this would render it as an empty comment.
-    deleted_at: comment.deleted_at,
   };
 }

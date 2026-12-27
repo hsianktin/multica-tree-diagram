@@ -38,10 +38,9 @@ export function descriptionPreview(markdown: string): string {
       .replace(/!file\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)/g, "")
       .replace(/!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)/g, "")
       .replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
-      // Strip disclosure tags (native editor toggle / webhook payload fold)
-      // while preserving summary/body text cleanly.
-      .replace(/<\/?(?:details|summary)(?:\s[^>]*)?>/gi, " ")
-      .replace(/[*_`~]+/g, "")
+      // Preserve intraword underscores in file names and code identifiers.
+      .replace(/[*`~]+/g, "")
+      .replace(/(?<![\p{L}\p{N}_])_+|(?<!_)_+(?![\p{L}\p{N}_])/gu, "")
       .replace(/^[\s>#]+/gm, "")
       .replace(/\s+/g, " ")
       .trim()

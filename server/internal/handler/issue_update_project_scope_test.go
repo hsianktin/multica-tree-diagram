@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // TestUpdateIssueProjectStaysInWorkspace mirrors
@@ -41,7 +39,7 @@ func TestUpdateIssueProjectStaysInWorkspace(t *testing.T) {
 		t.Fatalf("insert issue: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 
 	var localProjectID string
@@ -65,7 +63,7 @@ func TestUpdateIssueProjectStaysInWorkspace(t *testing.T) {
 		t.Fatalf("insert foreign workspace: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteWorkspaceByID, foreignWorkspaceID)
+		testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, foreignWorkspaceID)
 	})
 
 	var foreignProjectID string
@@ -156,7 +154,7 @@ func TestBatchUpdateIssuesProjectStaysInWorkspace(t *testing.T) {
 		t.Fatalf("insert foreign workspace: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteWorkspaceByID, foreignWorkspaceID)
+		testPool.Exec(context.Background(), `DELETE FROM workspace WHERE id = $1`, foreignWorkspaceID)
 	})
 
 	var foreignProjectID string
@@ -257,7 +255,7 @@ func insertProjectScopeTestIssue(t *testing.T, title string) string {
 		t.Fatalf("insert issue %q: %v", title, err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+		testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 	})
 	return issueID
 }

@@ -16,7 +16,6 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/integrations/channel"
 	"github.com/multica-ai/multica/server/internal/integrations/slack"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 )
 
@@ -80,7 +79,7 @@ func newChatHistoryTask(t *testing.T, chatSession bool) string {
 		t.Fatalf("insert chat history task: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 	})
 	return taskID
 }
@@ -100,7 +99,7 @@ func newChatHistoryTaskForSession(t *testing.T, sessionID string) string {
 		t.Fatalf("insert chat history task for session: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 	})
 	return taskID
 }

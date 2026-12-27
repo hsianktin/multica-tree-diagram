@@ -8,7 +8,7 @@ import {
   ScrollText,
   LogIn,
   Info,
-} from "@multica/ui/icons";
+} from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { runtimeListOptions } from "@multica/core/runtimes";
@@ -23,18 +23,16 @@ import {
   DialogTitle,
 } from "@multica/ui/components/ui/dialog";
 import { toast } from "sonner";
-import { useT } from "@multica/views/i18n";
 import { DaemonPanel } from "./daemon-panel";
 import { reauthenticateDaemon } from "../platform/daemon-reauth";
 import type { DaemonStatus } from "../../../shared/daemon-types";
-import { daemonStateLabel } from "./daemon-i18n";
+import { DAEMON_STATE_LABELS } from "../../../shared/daemon-types";
 
 /**
  * Desktop-only controls for the daemon embedded in this Electron app. The
  * shared runtimes page renders this inside the selected local machine header.
  */
 export function DaemonRuntimeActions() {
-  const { t } = useT("settings");
   const [status, setStatus] = useState<DaemonStatus>({ state: "stopped" });
   const [panelOpen, setPanelOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
@@ -79,21 +77,17 @@ export function DaemonRuntimeActions() {
     const result = await window.daemonAPI.start();
     if (!result.success) {
       setActionLoading(false);
-      toast.error(t(($) => $.desktop.daemon.start_failed), {
-        description: result.error,
-      });
+      toast.error("Failed to start daemon", { description: result.error });
     }
-  }, [t]);
+  }, []);
 
   const performStop = useCallback(async () => {
     setActionLoading(true);
     const result = await window.daemonAPI.stop();
     if (!result.success) {
-      toast.error(t(($) => $.desktop.daemon.stop_failed), {
-        description: result.error,
-      });
+      toast.error("Failed to stop daemon", { description: result.error });
     }
-  }, [t]);
+  }, []);
 
   const handleStopClick = useCallback(() => {
     if (affectedTasks.length === 0) {
@@ -107,15 +101,13 @@ export function DaemonRuntimeActions() {
     setActionLoading(true);
     const result = await window.daemonAPI.restart();
     if (!result.success) {
-      toast.error(t(($) => $.desktop.daemon.restart_failed), {
-        description: result.error,
-      });
+      toast.error("Failed to restart daemon", { description: result.error });
       return;
     }
-    toast.success(t(($) => $.desktop.daemon.restarting), {
-      description: t(($) => $.desktop.daemon.restarting_description),
+    toast.success("Restarting daemon", {
+      description: "Runtimes will be back online in a few seconds.",
     });
-  }, [t]);
+  }, []);
 
   const handleRetryInstall = useCallback(async () => {
     setActionLoading(true);
@@ -128,11 +120,11 @@ export function DaemonRuntimeActions() {
 
   const handleReauth = useCallback(async () => {
     setActionLoading(true);
-    await reauthenticateDaemon(t);
+    await reauthenticateDaemon();
     // onStatusChange resets actionLoading on the next status push; reset here
     // too in case reauth logged out (unmount) or produced no status change.
     setActionLoading(false);
-  }, [t]);
+  }, []);
 
   const isRunning = status.state === "running";
   // The daemon runs somewhere the app can't drive (e.g. inside WSL2): the
@@ -141,12 +133,7 @@ export function DaemonRuntimeActions() {
   // real guard is in the main process (stopDaemon/restartDaemon); this is the
   // matching UX. See #3916.
   const externallyManaged = status.externallyManaged === true;
-  const isStopped =
-    status.state === "stopped" || status.state === "recovery_paused";
-  // An external daemon stopped answering /health: keep the hint, and make
-  // clear that Start launches a local daemon rather than reaching the old one.
-  const externalDaemonObserved =
-    isStopped && status.externalDaemonObserved === true;
+  const isStopped = status.state === "stopped";
   const isCliMissing = status.state === "cli_not_found";
   const isAuthExpired = status.state === "auth_expired";
   const isTransitioning =
@@ -160,9 +147,14 @@ export function DaemonRuntimeActions() {
           <>
             <Button size="sm" variant="ghost" onClick={() => setPanelOpen(true)}>
               <ScrollText className="size-3.5 mr-1.5" />
-              {t(($) => $.desktop.daemon.view_logs)}
+              View logs
             </Button>
-            {!externallyManaged && (
+            {externallyManaged ? (
+              <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
+                <Info className="size-3.5 shrink-0" />
+                Managed outside the app
+              </span>
+            ) : (
               <>
                 <Button
                   size="sm"
@@ -171,7 +163,7 @@ export function DaemonRuntimeActions() {
                   disabled={actionLoading}
                 >
                   <RotateCw className="size-3.5 mr-1.5" />
-                  {t(($) => $.desktop.daemon.restart)}
+                  Restart
                 </Button>
                 <Button
                   size="sm"
@@ -180,28 +172,21 @@ export function DaemonRuntimeActions() {
                   disabled={actionLoading}
                 >
                   <Square className="size-3.5 mr-1.5" />
-                  {t(($) => $.desktop.daemon.stop)}
+                  Stop
                 </Button>
               </>
             )}
           </>
         )}
 
-        {((isRunning && externallyManaged) || externalDaemonObserved) && (
-          <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
-            <Info className="size-3.5 shrink-0" />
-            {t(($) => $.desktop.daemon.managed_externally)}
-          </span>
-        )}
-
         {isStopped && (
           <Button size="sm" onClick={handleStart} disabled={actionLoading}>
             {actionLoading ? (
-              <Activity className="size-3.5 mr-1.5 animate-pulse motion-reduce:animate-none" />
+              <Activity className="size-3.5 mr-1.5 animate-pulse" />
             ) : (
               <Play className="size-3.5 mr-1.5" />
             )}
-            {t(($) => externalDaemonObserved ? $.desktop.daemon.start_local : $.desktop.daemon.start)}
+            Start
           </Button>
         )}
 
@@ -213,7 +198,7 @@ export function DaemonRuntimeActions() {
             disabled={actionLoading}
           >
             <RotateCw className="size-3.5 mr-1.5" />
-            {t(($) => $.desktop.daemon.retry_setup)}
+            Retry setup
           </Button>
         )}
 
@@ -221,23 +206,23 @@ export function DaemonRuntimeActions() {
           <>
             <span className="inline-flex items-center gap-1.5 text-caption text-destructive">
               <AlertCircle className="size-3.5 shrink-0" />
-              {t(($) => $.desktop.daemon.signin_expired)}
+              Sign-in expired
             </span>
             <Button size="sm" onClick={handleReauth} disabled={actionLoading}>
               {actionLoading ? (
-                <Activity className="size-3.5 mr-1.5 animate-pulse motion-reduce:animate-none" />
+                <Activity className="size-3.5 mr-1.5 animate-pulse" />
               ) : (
                 <LogIn className="size-3.5 mr-1.5" />
               )}
-              {t(($) => $.desktop.daemon.signin_again)}
+              Sign in again
             </Button>
           </>
         )}
 
         {(isTransitioning || isInstalling) && (
           <Button size="sm" variant="outline" disabled>
-            <Activity className="size-3.5 mr-1.5 animate-pulse motion-reduce:animate-none" />
-            {daemonStateLabel(status.state, t)}
+            <Activity className="size-3.5 mr-1.5 animate-pulse" />
+            {DAEMON_STATE_LABELS[status.state]}
           </Button>
         )}
       </div>
@@ -275,7 +260,8 @@ function StopConfirmDialog({
   affectedCount: number;
   onConfirm: () => void;
 }) {
-  const { t } = useT("settings");
+  const plural = affectedCount === 1 ? "" : "s";
+  const verb = affectedCount === 1 ? "is" : "are";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -286,23 +272,22 @@ function StopConfirmDialog({
           </div>
           <DialogHeader className="flex-1 gap-1">
             <DialogTitle className="text-body font-semibold">
-              {t(($) => $.desktop.daemon.stop_confirm_title, {
-                count: affectedCount,
-              })}
+              Stop daemon with {affectedCount} active task{plural}?
             </DialogTitle>
             <DialogDescription className="text-caption leading-relaxed">
-              {t(($) => $.desktop.daemon.stop_confirm_description, {
-                count: affectedCount,
-              })}
+              {affectedCount} task{plural} {verb} currently running on this
+              device. Stopping now will interrupt {affectedCount === 1 ? "it" : "them"}{" "}
+              — affected tasks get marked <strong>failed</strong> once the
+              timeout hits. The daemon won&apos;t auto-restart.
             </DialogDescription>
           </DialogHeader>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            {t(($) => $.desktop.daemon.cancel)}
+            Cancel
           </Button>
           <Button variant="destructive" onClick={onConfirm}>
-            {t(($) => $.desktop.daemon.stop_daemon)}
+            Stop daemon
           </Button>
         </DialogFooter>
       </DialogContent>

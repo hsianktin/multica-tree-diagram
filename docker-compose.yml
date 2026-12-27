@@ -1,14 +1,19 @@
-name: multica
+# Development PostgreSQL only. The production stack is docker-compose.selfhost.yml
+# (project `multica`, port 5432); this file must never share its project, port,
+# volume or role. See scripts/dev-db.sh.
+name: multica-dev
 
 services:
   postgres:
     image: pgvector/pgvector:pg17
     environment:
       POSTGRES_DB: multica
-      POSTGRES_USER: ${POSTGRES_USER:-multica}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-multica}
+      # Not interpolated: a checkout's own values would make Compose recreate
+      # the container every other checkout is using.
+      POSTGRES_USER: multica
+      POSTGRES_PASSWORD: multica
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 

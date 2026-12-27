@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,29 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/remotemcp"
 )
+
+func TestLogClaimEndpointSlowIncludesPayloadFields(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	logClaimEndpointSlow("runtime-1", "claimed", time.Now().Add(-600*time.Millisecond), 10, 20, 30, 4096, 2, 8, 3072)
+
+	got := logs.String()
+	for _, want := range []string{
+		"msg=\"claim_endpoint slow\"",
+		"runtime_id=runtime-1",
+		"payload_bytes=4096",
+		"agent_skill_count=2",
+		"builtin_skill_count=8",
+		"skill_payload_bytes=3072",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("slow claim log missing %q in %s", want, got)
+		}
+	}
+}
 
 // slowProbeLocalSkillListStore wraps a LocalSkillListStore but blocks inside
 // HasPending until the provided context is cancelled. PopPending delegates
@@ -83,16 +107,6 @@ func setHandlerTestWorkspaceRepos(t *testing.T, repos []map[string]string) {
 
 // newDaemonTokenRequest creates an HTTP request with daemon token context set
 // (simulating DaemonAuth middleware for mdt_ tokens).
-// newOwnerDaemonRequest builds a daemon-route request authenticated the way a
-// real daemon is: with the runtime owner's user credential (PAT/JWT), i.e.
-// X-User-ID = testUserID and no daemon-token context. Every dbfx / handler
-// fixture runtime is owned by testUserID. Use newDaemonTokenRequest only for
-// tests about daemon-token (mdt_) semantics, which since MUL-8154 require the
-// target runtime's daemon_id to match the token.
-func newOwnerDaemonRequest(method, path string, body any) *http.Request {
-	return newRequest(method, path, body)
-}
-
 func newDaemonTokenRequest(method, path string, body any, workspaceID, daemonID string) *http.Request {
 	var buf bytes.Buffer
 	if body != nil {
@@ -102,9 +116,6 @@ func newDaemonTokenRequest(method, path string, body any, workspaceID, daemonID 
 	req.Header.Set("Content-Type", "application/json")
 	// No X-User-ID — daemon tokens don't set it.
 	ctx := middleware.WithDaemonContext(req.Context(), workspaceID, daemonID)
-	// Production daemon tokens are bound to the runtime owner they were
-	// issued for (MUL-8154); fixture runtimes are owned by testUserID.
-	ctx = middleware.WithDaemonTokenOwnerID(ctx, testUserID)
 	return req.WithContext(ctx)
 }
 
@@ -193,7 +204,7 @@ func createClaimReclaimAgentAndIssue(t *testing.T, ctx context.Context, runtimeI
 		)
 		RETURNING id
 	`, testWorkspaceID, name+" issue", testUserID).Scan(&issueID)
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteIssueByID, issueID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID) })
 
 	return agentID, issueID
 }
@@ -209,7 +220,7 @@ func createDispatchedClaimFixtureTask(t *testing.T, ctx context.Context, agentID
 		VALUES ($1, $2, $3, 'dispatched', 0, now() - ($4::interval), CASE WHEN $5::boolean THEN now() ELSE NULL END)
 		RETURNING id
 	`, agentID, runtimeID, issueID, dispatchedAge, started).Scan(&taskID)
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteTaskByID, taskID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 
 	return taskID
 }
@@ -228,7 +239,8 @@ func claimTaskByRuntimeForTest(t *testing.T, runtimeID string) (*struct {
 }, string) {
 	t.Helper()
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil,
+		testWorkspaceID, "claim-reclaim-review")
 	req = withURLParam(req, "runtimeId", runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 
@@ -247,7 +259,8 @@ func claimTaskByRuntimeForTest(t *testing.T, runtimeID string) (*struct {
 func claimChatIntroForTest(t *testing.T, runtimeID string) (string, bool, string) {
 	t.Helper()
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil,
+		testWorkspaceID, "chat-intro-review")
 	req = withURLParam(req, "runtimeId", runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 
@@ -449,11 +462,13 @@ func TestExtendTaskPrepareLease(t *testing.T) {
 	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Extend prepare lease agent")
 	taskID := createDispatchedClaimFixtureTask(t, ctx, agentID, runtimeID, issueID, "120 seconds", false)
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+otherRuntimeID+"/tasks/"+taskID+"/prepare-lease", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+otherRuntimeID+"/tasks/"+taskID+"/prepare-lease", nil,
+		testWorkspaceID, "extend-prepare-lease")
 	req = withURLParams(req, "runtimeId", otherRuntimeID, "taskId", taskID)
 	testutil.Call(t, testHandler.ExtendTaskPrepareLease, req).Want(http.StatusNotFound)
 
-	req = newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/prepare-lease", nil)
+	req = newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/prepare-lease", nil,
+		testWorkspaceID, "extend-prepare-lease")
 	req = withURLParams(req, "runtimeId", runtimeID, "taskId", taskID)
 	testutil.Call(t, testHandler.ExtendTaskPrepareLease, req).Want(http.StatusOK)
 
@@ -541,7 +556,7 @@ func TestClaimTaskByRuntime_SkillBundleRefsAndResolve(t *testing.T) {
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM agent_skill WHERE skill_id = $1`, skillID)
 		testPool.Exec(ctx, `DELETE FROM skill_file WHERE skill_id = $1`, skillID)
-		testPool.Exec(ctx, testutil.DeleteSkillByID, skillID)
+		testPool.Exec(ctx, `DELETE FROM skill WHERE id = $1`, skillID)
 	})
 	dbfx.Exec(t, `INSERT INTO skill_file (skill_id, path, content) VALUES ($1, 'rules.md', 'rules content')`, skillID)
 	dbfx.Exec(t, `INSERT INTO agent_skill (agent_id, skill_id) VALUES ($1, $2)`, agentID, skillID)
@@ -551,7 +566,7 @@ func TestClaimTaskByRuntime_SkillBundleRefsAndResolve(t *testing.T) {
 		"issue_id":   issueID,
 	})
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil, testWorkspaceID, "skill-refs-daemon")
 	req.Header.Set("X-Client-Capabilities", protocol.DaemonCapabilitySkillBundlesV1)
 	req = withURLParam(req, "runtimeId", runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
@@ -578,7 +593,7 @@ func TestClaimTaskByRuntime_SkillBundleRefsAndResolve(t *testing.T) {
 	}
 
 	staleHashBody := resolveSkillBundlesRequest{Skills: []resolveSkillBundleRef{{ID: ref.ID, Source: ref.Source, Hash: "sha256:stale"}}}
-	req = newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", staleHashBody)
+	req = newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", staleHashBody, testWorkspaceID, "skill-refs-daemon")
 	req = withURLParams(req, "runtimeId", runtimeID, "taskId", taskID)
 	w = testutil.Call(t, testHandler.ResolveTaskSkillBundles, req).Want(http.StatusOK)
 	var staleHashResp struct {
@@ -590,12 +605,12 @@ func TestClaimTaskByRuntime_SkillBundleRefsAndResolve(t *testing.T) {
 	}
 
 	invalidRefBody := resolveSkillBundlesRequest{Skills: []resolveSkillBundleRef{{ID: ref.ID, Source: ref.Source}}}
-	req = newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", invalidRefBody)
+	req = newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", invalidRefBody, testWorkspaceID, "skill-refs-daemon")
 	req = withURLParams(req, "runtimeId", runtimeID, "taskId", taskID)
 	w = testutil.Call(t, testHandler.ResolveTaskSkillBundles, req).Want(http.StatusBadRequest)
 
 	resolveBody := resolveSkillBundlesRequest{Skills: []resolveSkillBundleRef{{ID: ref.ID, Source: ref.Source, Hash: ref.Hash}}}
-	req = newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", resolveBody)
+	req = newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", resolveBody, testWorkspaceID, "skill-refs-daemon")
 	req = withURLParams(req, "runtimeId", runtimeID, "taskId", taskID)
 	w = testutil.Call(t, testHandler.ResolveTaskSkillBundles, req).Want(http.StatusOK)
 	var resolveResp struct {
@@ -607,7 +622,7 @@ func TestClaimTaskByRuntime_SkillBundleRefsAndResolve(t *testing.T) {
 	}
 
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running', started_at = now() WHERE id = $1`, taskID)
-	req = newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", resolveBody)
+	req = newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/"+taskID+"/skill-bundles/resolve", resolveBody, testWorkspaceID, "skill-refs-daemon")
 	req = withURLParams(req, "runtimeId", runtimeID, "taskId", taskID)
 	w = testutil.Call(t, testHandler.ResolveTaskSkillBundles, req).Want(http.StatusConflict)
 }
@@ -643,7 +658,8 @@ func TestClaimTaskByRuntime_PopulatesWorkspaceContext(t *testing.T) {
 	dbfx.QueryRow(t, `SELECT slug, issue_prefix FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&workspaceSlug, &issuePrefix)
 	dbfx.QueryRow(t, `SELECT number FROM issue WHERE id = $1`, issueID).Scan(&issueNumber)
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil,
+		testWorkspaceID, "workspace-context-claim")
 	req = withURLParam(req, "runtimeId", runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 
@@ -699,7 +715,8 @@ func TestClaimTaskByRuntime_WorkspaceContextEmptyWhenUnset(t *testing.T) {
 	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Workspace context empty claim agent")
 	taskID := createDispatchedClaimFixtureTask(t, ctx, agentID, runtimeID, issueID, "120 seconds", false)
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil,
+		testWorkspaceID, "workspace-context-empty-claim")
 	req = withURLParam(req, "runtimeId", runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 
@@ -726,7 +743,7 @@ func TestClaimTaskByRuntime_MissingRuntimeOwnerCancelsAndRejects(t *testing.T) {
 	ctx := context.Background()
 	runtimeID := dbfx.Insert(t, "agent_runtime", testutil.Cols{
 		"workspace_id": testWorkspaceID,
-		"daemon_id":    "missing-owner-daemon",
+		"daemon_id":    nil,
 		"name":         "Missing owner claim runtime",
 		"runtime_mode": "cloud",
 		"provider":     "handler_test_runtime",
@@ -740,23 +757,18 @@ func TestClaimTaskByRuntime_MissingRuntimeOwnerCancelsAndRejects(t *testing.T) {
 	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Missing owner claim agent")
 	taskID := createDispatchedClaimFixtureTask(t, ctx, agentID, runtimeID, issueID, "120 seconds", false)
 
-	// MUL-8154: an ownerless runtime is never reachable by a user
-	// credential, so nobody can claim it by PAT and nothing is touched.
-	userReq := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
-	userReq = withURLParam(userReq, "runtimeId", runtimeID)
-	testutil.Call(t, testHandler.ClaimTaskByRuntime, userReq).Want(http.StatusNotFound)
-
-	// Daemon tokens are owner-bound too, so even this daemon's own token
-	// cannot reach an ownerless runtime; the claim-path missing-owner
-	// defense stays covered by TestFinalizeClaimDelivery_*OwnerMissing*.
-	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil, testWorkspaceID, "missing-owner-daemon")
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil,
+		testWorkspaceID, "missing-owner-claim")
 	req = withURLParam(req, "runtimeId", runtimeID)
-	testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusNotFound)
+	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusInternalServerError)
+	if !strings.Contains(w.Body.String(), "runtime owner required to mint task token") {
+		t.Fatalf("ClaimTaskByRuntime body = %q, want runtime owner error", w.Body.String())
+	}
 
 	var status string
 	dbfx.QueryRow(t, `SELECT status FROM agent_task_queue WHERE id = $1`, taskID).Scan(&status)
-	if status != "dispatched" {
-		t.Fatalf("task status = %q, want untouched (dispatched)", status)
+	if status != "cancelled" {
+		t.Fatalf("task status = %q, want cancelled", status)
 	}
 }
 
@@ -788,7 +800,7 @@ func TestDaemonRegister_WithDaemonToken(t *testing.T) {
 	// Clean up: deregister the runtime.
 	rt := runtimes[0].(map[string]any)
 	runtimeID := rt["id"].(string)
-	testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, runtimeID)
+	testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 }
 
 func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
@@ -797,9 +809,8 @@ func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 	}
 	ctx := context.Background()
 	profileID := insertRuntimeProfileFixture(t, ctx, "Missing Custom Codex", "codex", "missing-codex")
-	dbfx.Exec(t, `UPDATE runtime_profile SET daemon_id = $1 WHERE id = $2`, "test-daemon-profile-failure", profileID)
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/register", map[string]any{
+	req := newDaemonTokenRequest("POST", "/api/daemon/register", map[string]any{
 		"workspace_id": testWorkspaceID,
 		"daemon_id":    "test-daemon-profile-failure",
 		"device_name":  "test-device",
@@ -810,11 +821,11 @@ func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 				"reason":       "command not found on PATH: missing-codex",
 			},
 		},
-	})
+	}, testWorkspaceID, "test-daemon-profile-failure")
 	req.Header.Set("X-Client-Capabilities", protocol.DaemonCapabilityLocalWorktreeV1)
 	testutil.Call(t, testHandler.DaemonRegister, req).Want(http.StatusOK)
 	t.Cleanup(func() {
-		testPool.Exec(ctx, testutil.DeleteRuntimesWhere(`profile_id = $1`), profileID)
+		testPool.Exec(ctx, `DELETE FROM agent_runtime WHERE profile_id = $1`, profileID)
 	})
 
 	var status string
@@ -894,7 +905,7 @@ func TestDaemonHeartbeat_WithDaemonToken_CrossWorkspace(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&regResp)
 	runtimes := regResp["runtimes"].([]any)
 	runtimeID := runtimes[0].(map[string]any)["id"].(string)
-	defer testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, runtimeID)
+	defer testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 
 	// Try heartbeat with a daemon token from a DIFFERENT workspace — should fail.
 	req = newDaemonTokenRequest("POST", "/api/daemon/heartbeat", map[string]any{
@@ -903,25 +914,22 @@ func TestDaemonHeartbeat_WithDaemonToken_CrossWorkspace(t *testing.T) {
 	w = testutil.Call(t, testHandler.DaemonHeartbeat, req).Want(http.StatusNotFound)
 }
 
-// TestHandleDaemonWSHeartbeat_RuntimeGoneReturnsAckNotError pins the receipt
-// fallback for a deletion that missed active invalidation. The connection
-// lease schedules an ID-only write, whose missing row becomes RuntimeGone
-// instead of a handler error.
+// TestHandleDaemonWSHeartbeat_RuntimeGoneReturnsAckNotError pins the fix for
+// issue #2391: when GetAgentRuntime returns pgx.ErrNoRows (runtime row was
+// deleted server-side), the WS handler must return a successful ack with
+// RuntimeGone=true rather than an error. Returning an error makes the WS hub
+// log every beat at Warn — the flood the issue is about.
 func TestHandleDaemonWSHeartbeat_RuntimeGoneReturnsAckNotError(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
 
-	// A well-formed UUID that does NOT exist in agent_runtime.
+	// A well-formed UUID that does NOT exist in agent_runtime. The handler
+	// must turn the resulting pgx.ErrNoRows into a RuntimeGone ack.
 	missingRuntime := uuid.New().String()
 	ack, err := testHandler.HandleDaemonWSHeartbeat(context.Background(),
-		daemonws.ClientIdentity{
-			WorkspaceID: testWorkspaceID,
-			RuntimeLeases: map[string]*daemonws.RuntimeLease{
-				missingRuntime: daemonws.NewRuntimeLease(testWorkspaceID, "online", time.Now().Add(-2*runtimeHeartbeatDBFlushInterval), true),
-			},
-		},
-		missingRuntime, protocol.DaemonHeartbeatRequestPayload{})
+		daemonws.ClientIdentity{WorkspaceID: testWorkspaceID},
+		missingRuntime, false)
 	if err != nil {
 		t.Fatalf("HandleDaemonWSHeartbeat: unexpected error %v", err)
 	}
@@ -959,13 +967,8 @@ func TestHandleDaemonWSHeartbeat_AllowsAnyAuthorizedWorkspace(t *testing.T) {
 	})
 
 	ack, err := testHandler.HandleDaemonWSHeartbeat(ctx,
-		daemonws.ClientIdentity{
-			WorkspaceIDs: []string{testWorkspaceID, workspaceID},
-			RuntimeLeases: map[string]*daemonws.RuntimeLease{
-				runtimeID: daemonws.NewRuntimeLease(workspaceID, "online", time.Now(), true),
-			},
-		},
-		runtimeID, protocol.DaemonHeartbeatRequestPayload{})
+		daemonws.ClientIdentity{WorkspaceIDs: []string{testWorkspaceID, workspaceID}},
+		runtimeID, false)
 	if err != nil {
 		t.Fatalf("HandleDaemonWSHeartbeat: unexpected error %v", err)
 	}
@@ -984,9 +987,9 @@ func TestDaemonHeartbeat_HTTPRuntimeGoneReturns404(t *testing.T) {
 	}
 
 	missingRuntime := uuid.New().String()
-	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/heartbeat", map[string]any{
+	req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/heartbeat", map[string]any{
 		"runtime_id": missingRuntime,
-	})
+	}, testWorkspaceID, "test-daemon")
 	w := testutil.Call(t, testHandler.DaemonHeartbeat, req).Want(http.StatusNotFound)
 	if !strings.Contains(strings.ToLower(w.Body.String()), "runtime not found") {
 		t.Fatalf("expected 'runtime not found' body, got %s", w.Body.String())
@@ -1004,10 +1007,6 @@ func TestDaemonHeartbeat_SlowProbeDoesNotWedge(t *testing.T) {
 	}
 
 	runtimeID := createRuntimeLocalSkillTestRuntime(t, testUserID)
-	origProbeTimeout := heartbeatHasPendingTimeout
-	// Both stub probes wait this budget out in full.
-	heartbeatHasPendingTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { heartbeatHasPendingTimeout = origProbeTimeout })
 
 	origList := testHandler.LocalSkillListStore
 	origImport := testHandler.LocalSkillImportStore
@@ -1019,9 +1018,9 @@ func TestDaemonHeartbeat_SlowProbeDoesNotWedge(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/heartbeat", map[string]any{
+	req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/heartbeat", map[string]any{
 		"runtime_id": runtimeID,
-	})
+	}, testWorkspaceID, "runtime-local-skills-daemon")
 
 	start := time.Now()
 	testHandler.DaemonHeartbeat(w, req)
@@ -1030,8 +1029,8 @@ func TestDaemonHeartbeat_SlowProbeDoesNotWedge(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("DaemonHeartbeat with slow probes: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	// Two bounded probes plus a small fixed slack.
-	if elapsed > time.Second {
+	// Two bounded probes at 1s each + a small fixed slack.
+	if elapsed > 3*time.Second {
 		t.Fatalf("DaemonHeartbeat took %s; expected fast return despite slow probes", elapsed)
 	}
 }
@@ -1058,9 +1057,9 @@ func TestDaemonHeartbeat_EmptyQueueSkipsPopPending(t *testing.T) {
 		testHandler.LocalSkillImportStore = origImport
 	})
 
-	req := newOwnerDaemonRequest(http.MethodPost, "/api/daemon/heartbeat", map[string]any{
+	req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/heartbeat", map[string]any{
 		"runtime_id": runtimeID,
-	})
+	}, testWorkspaceID, "runtime-local-skills-daemon")
 	testutil.Call(t, testHandler.DaemonHeartbeat, req).Want(http.StatusOK)
 	if listSpy.popCalls != 0 {
 		t.Fatalf("expected 0 PopPending calls on empty list queue, got %d", listSpy.popCalls)
@@ -1085,7 +1084,7 @@ func TestGetTaskStatus_WithDaemonToken_CrossWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: create issue: %v", err)
 	}
-	defer testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+	defer testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 
 	// Get an agent and runtime from the test workspace.
 	var agentID, runtimeID string
@@ -1096,9 +1095,6 @@ func TestGetTaskStatus_WithDaemonToken_CrossWorkspace(t *testing.T) {
 		t.Fatalf("setup: get agent: %v", err)
 	}
 
-	// Since MUL-8154 a daemon token reaches only runtimes carrying its own
-	// daemon_id, so bind the task to a runtime of "legit-daemon".
-	runtimeID = dbfx.Runtime(t, "daemon-auth-status runtime", testutil.Cols{"daemon_id": "legit-daemon"})
 	err = testPool.QueryRow(context.Background(), `
 		INSERT INTO agent_task_queue (agent_id, issue_id, status, runtime_id)
 		VALUES ($1, $2, 'queued', $3)
@@ -1107,7 +1103,7 @@ func TestGetTaskStatus_WithDaemonToken_CrossWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: create task: %v", err)
 	}
-	defer testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID)
+	defer testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 
 	// Try GetTaskStatus with a daemon token from a DIFFERENT workspace — should fail.
 	w := httptest.NewRecorder()
@@ -1134,10 +1130,25 @@ func TestGetTaskStatus_WithDaemonToken_CrossWorkspace(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("GetTaskStatus with correct workspace token: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
+	if body := w.Body.String(); strings.Contains(body, "failure_reason") {
+		t.Fatalf("queued task status carries a failure_reason: %s", body)
+	}
+
+	// A pruned run's durable reason rides along, so a daemon that missed
+	// daemon.run.cancel still applies the bounded teardown.
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent_task_queue SET status = 'cancelled', failure_reason = 'proposition_pruned' WHERE id = $1`, taskID); err != nil {
+		t.Fatalf("setup: cancel task: %v", err)
+	}
+	w = httptest.NewRecorder()
+	testHandler.GetTaskStatus(w, req)
+	var got map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got["status"] != "cancelled" || got["failure_reason"] != "proposition_pruned" {
+		t.Fatalf("cancelled task status = %s (%v), want cancelled with failure_reason proposition_pruned", w.Body.String(), err)
+	}
 }
 
 // TestGetTaskStatus_TransientDBError_Returns500 verifies that a transient DB
-// error from GetAgentTaskStatus is reported as 500 rather than 404. The daemon
+// error from GetAgentTask is reported as 500 rather than 404. The daemon
 // uses 404+"task not found" as a hard cancel signal; a transient lookup
 // failure must therefore not be smuggled into that body, otherwise a single
 // DB hiccup would kill an in-flight agent.
@@ -1186,7 +1197,7 @@ func TestGetIssueGCCheck_WithDaemonToken_CrossWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: create issue: %v", err)
 	}
-	defer testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+	defer testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 
 	// Cross-workspace daemon token must be rejected with 404 — same status
 	// code as "issue not found" so there is no UUID enumeration oracle.
@@ -1228,7 +1239,7 @@ func TestBatchIssueGCCheck_WithDaemonToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: create issue: %v", err)
 	}
-	defer testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID)
+	defer testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID)
 
 	missingID := "00000000-0000-0000-0000-000000000099"
 	req := newDaemonTokenRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/issues/gc-check", map[string]any{
@@ -1406,14 +1417,14 @@ func TestCancelTask_TaskBelongsToDifferentIssue_Returns404(t *testing.T) {
 		VALUES ($1, 'cancel-crossissue-x', 'todo', 'medium', $2, 'member', 91001, 0)
 		RETURNING id
 	`, testWorkspaceID, testUserID).Scan(&issueXID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueXID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueXID) })
 
 	dbfx.QueryRow(t, `
 		INSERT INTO agent_task_queue (agent_id, issue_id, status, runtime_id)
 		VALUES ($1, $2, 'queued', $3)
 		RETURNING id
 	`, agentID, issueXID, runtimeID).Scan(&taskID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 
 	// Issue Y — a sibling in the same workspace, used only as the URL cover.
 	issueYID := dbfx.Issue(t, "cancel-crossissue-y", testutil.Cols{
@@ -1453,40 +1464,18 @@ func TestCancelTask_SameIssue_Succeeds(t *testing.T) {
 		VALUES ($1, 'cancel-happy-path', 'todo', 'medium', $2, 'member', 91003, 0)
 		RETURNING id
 	`, testWorkspaceID, testUserID).Scan(&issueID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteIssueByID, issueID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, issueID) })
 
 	dbfx.QueryRow(t, `
 		INSERT INTO agent_task_queue (agent_id, issue_id, status, runtime_id)
 		VALUES ($1, $2, 'queued', $3)
 		RETURNING id
 	`, agentID, issueID, runtimeID).Scan(&taskID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID) })
 
 	req := newRequest("POST", "/api/issues/"+issueID+"/tasks/"+taskID+"/cancel", nil)
 	req = withURLParams(req, "id", issueID, "taskId", taskID)
-	var response AgentTaskResponse
-	testutil.Call(t, testHandler.CancelTask, req).Want(http.StatusOK).JSON(&response)
-	if got := response.CancelledBy; got == nil || got.Type != "member" || got.ID != testUserID || got.Name != handlerTestName {
-		t.Fatalf("cancelled_by = %#v, want member %s (%s)", got, handlerTestName, testUserID)
-	}
-}
-
-func TestCancelTask_InvalidTaskIDReturnsBadRequest(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	issueID := dbfx.Issue(t, "cancel-invalid-task-id", testutil.Cols{
-		"priority": "medium",
-		"number":   91004,
-	})
-
-	req := newRequest("POST", "/api/issues/"+issueID+"/tasks/not-a-uuid/cancel", nil)
-	req = withURLParams(req, "id", issueID, "taskId", "not-a-uuid")
-	body := testutil.Call(t, testHandler.CancelTask, req).Want(http.StatusBadRequest).Text()
-	if !strings.Contains(body, "task_id") {
-		t.Fatalf("expected task_id validation error, got %s", body)
-	}
+	testutil.Call(t, testHandler.CancelTask, req).Want(http.StatusOK)
 }
 
 // TestListTasksByIssue_CrossWorkspace_Returns404 verifies that task history
@@ -1515,90 +1504,6 @@ func TestGetIssueUsage_CrossWorkspace_Returns404(t *testing.T) {
 	req := newRequest("GET", "/api/issues/"+foreignIssueID+"/usage", nil)
 	req = withURLParam(req, "id", foreignIssueID)
 	testutil.Call(t, testHandler.GetIssueUsage, req).Want(http.StatusNotFound)
-}
-
-func TestGetIssueUsageReportsUsageCoverage(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	runtimeID := handlerTestRuntimeID(t)
-	agentID := dbfx.Agent(t, "usage coverage agent", runtimeID)
-	issueID := dbfx.Issue(t, "issue usage coverage")
-	finished := testutil.Cols{
-		"issue_id":     issueID,
-		"runtime_id":   runtimeID,
-		"started_at":   testutil.Raw("now() - interval '2 minutes'"),
-		"completed_at": testutil.Raw("now() - interval '1 minute'"),
-	}
-	meteredTaskID := dbfx.Task(t, agentID, finished, testutil.Cols{"status": "completed"})
-	dbfx.Task(t, agentID, finished, testutil.Cols{"status": "failed", "failure_reason": "agent_error.provider_quota_limit"}) // no positive refusal evidence
-	refusedTaskID := dbfx.Task(t, agentID, finished, testutil.Cols{"status": "failed", "failure_reason": "agent_error.provider_quota_limit"})
-	// A cancelled task that never started and a queued task are not runs, so
-	// neither belongs in terminal_task_count or unreported_task_count.
-	dbfx.Task(t, agentID, testutil.Cols{
-		"issue_id":     issueID,
-		"runtime_id":   runtimeID,
-		"status":       "cancelled",
-		"completed_at": testutil.Raw("now() - interval '1 minute'"),
-	})
-	dbfx.Task(t, agentID, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID})
-	dbfx.Insert(t, "task_usage", testutil.Cols{
-		"task_id":       meteredTaskID,
-		"provider":      "codex",
-		"model":         "test-model",
-		"input_tokens":  120,
-		"output_tokens": 30,
-	})
-	for _, taskID := range []string{refusedTaskID, meteredTaskID} {
-		req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/usage", map[string]any{
-			"usage": []TaskUsagePayload{{Provider: "codex", Model: "test-model", QuotaRefused: true}},
-		})
-		testutil.Call(t, testHandler.ReportTaskUsage, withURLParam(req, "taskId", taskID)).Want(http.StatusOK)
-	}
-
-	req := newRequest("GET", "/api/issues/"+issueID+"/usage", nil)
-	req = withURLParam(req, "id", issueID)
-	var got struct {
-		TotalInputTokens    int64 `json:"total_input_tokens"`
-		TotalOutputTokens   int64 `json:"total_output_tokens"`
-		TaskCount           int32 `json:"task_count"`
-		TerminalTaskCount   int32 `json:"terminal_task_count"`
-		MeteredTaskCount    int32 `json:"metered_task_count"`
-		UnreportedTaskCount int32 `json:"unreported_task_count"`
-	}
-	testutil.Call(t, testHandler.GetIssueUsage, req).Want(http.StatusOK).JSON(&got)
-
-	if got.TotalInputTokens != 120 || got.TotalOutputTokens != 30 {
-		t.Errorf("token totals = %d/%d, want 120/30", got.TotalInputTokens, got.TotalOutputTokens)
-	}
-	if got.TaskCount != 2 || got.TerminalTaskCount != 3 || got.MeteredTaskCount != 2 || got.UnreportedTaskCount != 1 {
-		t.Errorf("coverage = legacy:%d terminal:%d metered:%d unreported:%d, want 2/3/2/1",
-			got.TaskCount, got.TerminalTaskCount, got.MeteredTaskCount, got.UnreportedTaskCount)
-	}
-
-	for path, handler := range map[string]http.HandlerFunc{
-		"/api/dashboard/agent-runtime": testHandler.GetDashboardAgentRunTime,
-		"/api/dashboard/squad-runtime": testHandler.GetDashboardSquadRunTime,
-	} {
-		var rows []struct {
-			AgentID          string `json:"agent_id"`
-			TaskCount        int32  `json:"task_count"`
-			MeteredTaskCount int32  `json:"metered_task_count"`
-		}
-		req = newRequest("GET", path+"?days=7", nil)
-		testutil.Call(t, handler, req).Want(http.StatusOK).JSON(&rows)
-		var tasks, metered int32
-		for _, row := range rows {
-			if row.AgentID == agentID {
-				tasks += row.TaskCount
-				metered += row.MeteredTaskCount
-			}
-		}
-		if tasks != 3 || metered != 2 {
-			t.Errorf("%s task / metered counts = %d/%d, want 3/2", path, tasks, metered)
-		}
-	}
 }
 
 func TestGetDaemonWorkspaceRepos_WithDaemonToken(t *testing.T) {
@@ -1646,62 +1551,6 @@ func TestGetDaemonWorkspaceRepos_WithDaemonToken_WorkspaceMismatch(t *testing.T)
 	testutil.Call(t, testHandler.GetDaemonWorkspaceRepos, req).Want(http.StatusNotFound)
 }
 
-func TestGetDaemonWorkspaceRepos_CACerts(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	prev := testHandler.cfg.GitExtraCACerts
-	t.Cleanup(func() { testHandler.cfg.GitExtraCACerts = prev })
-
-	call := func() map[string]any {
-		req := newOwnerDaemonRequest("GET", "/api/daemon/workspaces/"+testWorkspaceID+"/repos", nil)
-		req = withURLParam(req, "workspaceId", testWorkspaceID)
-		var resp map[string]any
-		testutil.Call(t, testHandler.GetDaemonWorkspaceRepos, req).Want(http.StatusOK).JSON(&resp)
-		return resp
-	}
-
-	testHandler.cfg.GitExtraCACerts = nil
-	if _, ok := call()["ca_certs"]; ok {
-		t.Fatal("ca_certs present without configured CAs")
-	}
-
-	const pemCerts = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-	testHandler.cfg.GitExtraCACerts = []byte(pemCerts)
-	if got := call()["ca_certs"]; got != pemCerts {
-		t.Fatalf("ca_certs = %v, want configured PEM", got)
-	}
-}
-
-func TestDaemonRegister_CACerts(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	prev := testHandler.cfg.GitExtraCACerts
-	t.Cleanup(func() { testHandler.cfg.GitExtraCACerts = prev })
-
-	const pemCerts = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
-	testHandler.cfg.GitExtraCACerts = []byte(pemCerts)
-
-	req := newOwnerDaemonRequest("POST", "/api/daemon/register", map[string]any{
-		"workspace_id": testWorkspaceID,
-		"daemon_id":    "test-daemon-ca",
-		"device_name":  "test-device",
-		"runtimes": []map[string]any{
-			{"name": "test-runtime-ca", "type": "claude", "version": "1.0.0", "status": "online"},
-		},
-	})
-	var resp map[string]any
-	testutil.Call(t, testHandler.DaemonRegister, req).Want(http.StatusOK).JSON(&resp)
-	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimesWhere(`daemon_id = $1`), "test-daemon-ca")
-	})
-
-	if got := resp["ca_certs"]; got != pemCerts {
-		t.Fatalf("ca_certs = %v, want configured PEM", got)
-	}
-}
-
 func TestGetDaemonWorkspaceRepos_VersionIgnoresOrderAndDescription(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
@@ -1714,7 +1563,7 @@ func TestGetDaemonWorkspaceRepos_VersionIgnoresOrderAndDescription(t *testing.T)
 
 	getReposVersion := func() string {
 		t.Helper()
-		req := newOwnerDaemonRequest("GET", "/api/daemon/workspaces/"+testWorkspaceID+"/repos", nil)
+		req := newDaemonTokenRequest("GET", "/api/daemon/workspaces/"+testWorkspaceID+"/repos", nil, testWorkspaceID, "test-daemon-mdt")
 		req = withURLParam(req, "workspaceId", testWorkspaceID)
 		w := testutil.Call(t, testHandler.GetDaemonWorkspaceRepos, req).Want(http.StatusOK)
 		var resp struct {
@@ -1790,7 +1639,7 @@ func TestDaemonRegister_MergesLegacyDaemonIDRuntime(t *testing.T) {
 		VALUES ($1, 'legacy-task-owner', 'todo', 'medium', $2, 'member', 97501, 0)
 		RETURNING id
 	`, testWorkspaceID, testUserID).Scan(&legacyIssueID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteIssueByID, legacyIssueID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM issue WHERE id = $1`, legacyIssueID) })
 
 	dbfx.QueryRow(t, `
 		INSERT INTO agent_task_queue (agent_id, issue_id, status, runtime_id)
@@ -1798,7 +1647,7 @@ func TestDaemonRegister_MergesLegacyDaemonIDRuntime(t *testing.T) {
 		RETURNING id
 	`, legacyAgentID, legacyIssueID, legacyRuntimeID).Scan(&legacyTaskID)
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteTaskByID, legacyTaskID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, legacyTaskID)
 	})
 
 	// Register under the new stable UUID, declaring the prior hostname-derived
@@ -1819,7 +1668,7 @@ func TestDaemonRegister_MergesLegacyDaemonIDRuntime(t *testing.T) {
 	runtimes := resp["runtimes"].([]any)
 	newRuntimeID := runtimes[0].(map[string]any)["id"].(string)
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, newRuntimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, newRuntimeID)
 	})
 
 	if newRuntimeID == legacyRuntimeID {
@@ -1892,7 +1741,7 @@ func TestDaemonRegister_MergesLegacyDaemonIDRuntime_ReverseDotLocal(t *testing.T
 	json.NewDecoder(w.Body).Decode(&resp)
 	newRuntimeID := resp["runtimes"].([]any)[0].(map[string]any)["id"].(string)
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, newRuntimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, newRuntimeID)
 	})
 
 	var legacyCount int
@@ -1938,7 +1787,7 @@ func TestDaemonRegister_MergesLegacyDaemonIDRuntime_CaseDrift(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	newRuntimeID := resp["runtimes"].([]any)[0].(map[string]any)["id"].(string)
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, newRuntimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, newRuntimeID)
 	})
 
 	var legacyCount int
@@ -1978,14 +1827,14 @@ func TestDaemonRegister_MergesAllCaseDuplicateLegacyRuntimes(t *testing.T) {
 		VALUES ($1, $2, 'legacy-upper', 'local', 'claude', 'offline', '', '{}'::jsonb, $3, now() - interval '2 hours')
 		RETURNING id
 	`, testWorkspaceID, storedUpperID, testUserID).Scan(&legacyUpperID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, legacyUpperID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, legacyUpperID) })
 
 	dbfx.QueryRow(t, `
 		INSERT INTO agent_runtime (workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, owner_id, last_seen_at)
 		VALUES ($1, $2, 'legacy-lower', 'local', 'claude', 'offline', '', '{}'::jsonb, $3, now() - interval '1 hour')
 		RETURNING id
 	`, testWorkspaceID, storedLowerID, testUserID).Scan(&legacyLowerID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, legacyLowerID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, legacyLowerID) })
 
 	// Bind one agent to each legacy row to verify both sides get reassigned.
 	var upperAgentID, lowerAgentID string
@@ -1994,13 +1843,13 @@ func TestDaemonRegister_MergesAllCaseDuplicateLegacyRuntimes(t *testing.T) {
 		VALUES ($1, 'dup-agent-upper', 'local', '{}'::jsonb, $2, 'workspace', 1)
 		RETURNING id
 	`, testWorkspaceID, legacyUpperID).Scan(&upperAgentID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteAgentByID, upperAgentID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, upperAgentID) })
 	dbfx.QueryRow(t, `
 		INSERT INTO agent (workspace_id, name, runtime_mode, runtime_config, runtime_id, visibility, max_concurrent_tasks)
 		VALUES ($1, 'dup-agent-lower', 'local', '{}'::jsonb, $2, 'workspace', 1)
 		RETURNING id
 	`, testWorkspaceID, legacyLowerID).Scan(&lowerAgentID)
-	t.Cleanup(func() { testPool.Exec(context.Background(), testutil.DeleteAgentByID, lowerAgentID) })
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, lowerAgentID) })
 
 	req := newRequest("POST", "/api/daemon/register", map[string]any{
 		"workspace_id":      testWorkspaceID,
@@ -2017,7 +1866,7 @@ func TestDaemonRegister_MergesAllCaseDuplicateLegacyRuntimes(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	newRuntimeID := resp["runtimes"].([]any)[0].(map[string]any)["id"].(string)
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, newRuntimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, newRuntimeID)
 	})
 
 	// Both case-duplicate legacy rows must be gone — not just one.
@@ -2064,7 +1913,7 @@ func TestDaemonRegister_LegacyIDNoMatchIsNoop(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	runtimeID := resp["runtimes"].([]any)[0].(map[string]any)["id"].(string)
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteRuntimeByID, runtimeID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 	})
 
 	var legacy *string
@@ -2097,7 +1946,7 @@ func TestStartTask_AutopilotRunOnlyTask_ResolvesWorkspace(t *testing.T) {
 		"created_by_type": "member",
 		"created_by_id":   testUserID,
 	})
-	defer testPool.Exec(ctx, testutil.DeleteAutopilotByID, autopilotID)
+	defer testPool.Exec(ctx, `DELETE FROM autopilot WHERE id = $1`, autopilotID)
 
 	runID := dbfx.Insert(t, "autopilot_run", testutil.Cols{
 		"autopilot_id": autopilotID,
@@ -2112,7 +1961,7 @@ func TestStartTask_AutopilotRunOnlyTask_ResolvesWorkspace(t *testing.T) {
 		"status":           "dispatched",
 		"autopilot_run_id": runID,
 	})
-	defer testPool.Exec(ctx, testutil.DeleteTaskByID, taskID)
+	defer testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 
 	// Cross-workspace daemon token must still 404.
 	w := httptest.NewRecorder()
@@ -2129,10 +1978,8 @@ func TestStartTask_AutopilotRunOnlyTask_ResolvesWorkspace(t *testing.T) {
 
 	// Same-workspace daemon token must succeed — this is the bug in #1224.
 	w = httptest.NewRecorder()
-	req = newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/start", map[string]any{
-		"capabilities": []string{protocol.DaemonCapabilityTaskSupplementV1},
-	},
-	)
+	req = newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/start", nil,
+		testWorkspaceID, "legit-daemon")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 
 	testHandler.StartTask(w, req)
@@ -2144,11 +1991,6 @@ func TestStartTask_AutopilotRunOnlyTask_ResolvesWorkspace(t *testing.T) {
 	dbfx.QueryRow(t, `SELECT status FROM agent_task_queue WHERE id = $1`, taskID).Scan(&status)
 	if status != "running" {
 		t.Fatalf("expected task status 'running' after StartTask, got %q", status)
-	}
-	var capabilityRows int
-	dbfx.QueryRow(t, `SELECT count(*) FROM task_supplement_capability WHERE task_id = $1`, taskID).Scan(&capabilityRows)
-	if capabilityRows != 0 {
-		t.Fatalf("run-only autopilot persisted %d supplement capabilities, want 0", capabilityRows)
 	}
 }
 
@@ -2197,9 +2039,8 @@ func TestClaimTask_ProjectGithubReposOverrideWorkspaceRepos(t *testing.T) {
 		"issue_id":   issueID,
 	})
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil, testWorkspaceID, "test-claim-project-repos")
 	req = withURLParam(req, "runtimeId", runtimeID)
-	refreshClaimFixtureHeartbeat(t, runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 
 	var resp struct {
@@ -2264,9 +2105,8 @@ func TestClaimTask_ProjectDescriptionInjected(t *testing.T) {
 		"issue_id":   issueID,
 	})
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil, testWorkspaceID, "test-claim-project-desc")
 	req = withURLParam(req, "runtimeId", runtimeID)
-	refreshClaimFixtureHeartbeat(t, runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 
 	var resp struct {
@@ -2287,11 +2127,10 @@ func TestClaimTask_ProjectDescriptionInjected(t *testing.T) {
 	}
 }
 
-// The quick-create path resolves only project ownership from the task context
-// JSONB (not an issue row): project_id and project_title flow through so the
-// created issue lands in the selected project, while execution-time
-// project_description, project_resources, and repos stay omitted (MUL-11485).
-func TestClaimTask_QuickCreateCarriesOnlyProjectOwnership(t *testing.T) {
+// The quick-create path resolves its project from the task context JSONB
+// (not an issue row), so its project_description wiring is a separate branch
+// in the claim handler and needs its own boundary assertion.
+func TestClaimTask_QuickCreateInjectsProjectDescription(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
@@ -2299,23 +2138,10 @@ func TestClaimTask_QuickCreateCarriesOnlyProjectOwnership(t *testing.T) {
 	ctx := context.Background()
 	agentID, runtimeID, daemonID := createRuntimeGuardAgent(t, ctx)
 
-	const projectTitle = "Quick-create project ownership"
 	const projectDescription = "Use the design system tokens; never hardcode colors."
-	projectID := dbfx.Project(t, projectTitle, testutil.Cols{
+	projectID := dbfx.Project(t, "Quick-create project description", testutil.Cols{
 		"description": projectDescription,
 	})
-	dbfx.Insert(t, "project_resource", testutil.Cols{
-		"project_id":    projectID,
-		"workspace_id":  testWorkspaceID,
-		"resource_type": "local_directory",
-		"resource_ref":  `{"daemon_id":"` + daemonID + `","local_path":"/tmp/qc-worktree-repo","execution_mode":"worktree"}`,
-		"position":      0,
-	})
-
-	// Simulate a runtime that supports quick-create (0.4.23) but does NOT
-	// advertise worktree capability: quick-create claim must still succeed
-	// without tripping the worktree gate or cancelling the task.
-	dbfx.Exec(t, `UPDATE agent_runtime SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{cli_version}', '"0.4.23"') WHERE id = $1`, runtimeID)
 
 	quickContext, _ := json.Marshal(map[string]any{
 		"type":         "quick_create",
@@ -2324,147 +2150,17 @@ func TestClaimTask_QuickCreateCarriesOnlyProjectOwnership(t *testing.T) {
 		"workspace_id": testWorkspaceID,
 		"project_id":   projectID,
 	})
-	qcTaskID := dbfx.Insert(t, "agent_task_queue", testutil.Cols{
-		"agent_id":   agentID,
-		"runtime_id": runtimeID,
-		"status":     "queued",
-		"priority":   2,
-		"context":    quickContext,
-	})
-
-	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil,
-		testWorkspaceID, daemonID)
-	req = withURLParam(req, "runtimeId", runtimeID)
-	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
-
-	var claimResp struct {
-		Task *AgentTaskResponse `json:"task"`
-	}
-	w.JSON(&claimResp)
-	if claimResp.Task == nil {
-		t.Fatal("expected quick-create task in claim response")
-	}
-	if claimResp.Task.ID != qcTaskID {
-		t.Fatalf("claimed task id = %q, want %q", claimResp.Task.ID, qcTaskID)
-	}
-	if claimResp.Task.ProjectID != projectID {
-		t.Errorf("quick-create project_id = %q, want %q", claimResp.Task.ProjectID, projectID)
-	}
-	if claimResp.Task.ProjectTitle != projectTitle {
-		t.Errorf("quick-create project_title = %q, want %q", claimResp.Task.ProjectTitle, projectTitle)
-	}
-	if claimResp.Task.ProjectDescription != "" {
-		t.Errorf("quick-create project_description = %q, want empty", claimResp.Task.ProjectDescription)
-	}
-	if len(claimResp.Task.ProjectResources) != 0 {
-		t.Errorf("quick-create project_resources = %+v, want empty", claimResp.Task.ProjectResources)
-	}
-	if len(claimResp.Task.Repos) != 0 {
-		t.Errorf("quick-create repos = %+v, want empty", claimResp.Task.Repos)
-	}
-
-	// Mark the quick-create task completed so the same runtime can claim a
-	// normal issue execution task in the same worktree-bound project — that
-	// execution claim MUST still be rejected with 422 and cancelled on 0.4.23.
-	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, qcTaskID)
-	issueID := dbfx.Issue(t, "issue in worktree project", testutil.Cols{
-		"project_id": projectID,
-		"priority":   "medium",
-	})
-	execTaskID := dbfx.Task(t, agentID, testutil.Cols{
-		"runtime_id": runtimeID,
-		"issue_id":   issueID,
-	})
-
-	execReq := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil,
-		testWorkspaceID, daemonID)
-	execReq = withURLParam(execReq, "runtimeId", runtimeID)
-	testutil.Call(t, testHandler.ClaimTaskByRuntime, execReq).Want(http.StatusUnprocessableEntity)
-
-	var execStatus string
-	dbfx.QueryRow(t, `SELECT status FROM agent_task_queue WHERE id = $1`, execTaskID).Scan(&execStatus)
-	if execStatus != "cancelled" {
-		t.Errorf("execution task status = %q, want cancelled by worktree capability gate", execStatus)
-	}
-}
-
-// TestClaimTask_QuickCreateStripsExecutionContextAndKeepsSquadOwnership pins
-// MUL-11485 on the server claim boundary: quick-create tasks routed through a
-// squad preserve SquadID/SquadName so `--assignee-picker` still assigns the
-// new issue to the squad, while stripping execution-time instructions (both
-// the agent's own persona and Squad Operating Protocol), skills, connected
-// apps, and MCP config.
-func TestClaimTask_QuickCreateStripsExecutionContextAndKeepsSquadOwnership(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	ctx := context.Background()
-	agentID, runtimeID, daemonID := createRuntimeGuardAgent(t, ctx)
 	dbfx.Exec(t, `
-		UPDATE agent
-		SET instructions = 'Principal engineer execution persona.',
-		    mcp_config = '{"mcpServers":{"gh":{"command":"gh"}}}'::jsonb
-		WHERE id = $1
-	`, agentID)
-	squadID := dbfx.Squad(t, "QuickCreate Neutral Squad", agentID, testutil.Cols{
-		"instructions": "Always run 4-phase workflow and delegate by @mention.",
-	})
+		INSERT INTO agent_task_queue (agent_id, runtime_id, status, priority, context)
+		VALUES ($1, $2, 'queued', 2, $3)
+	`, agentID, runtimeID, quickContext)
 
-	connectedApps := `[{"provider":"multica","server_name":"multica_apps","toolkit_slug":"feishu","toolkit_name":"Feishu"}]`
-	quickContext, _ := json.Marshal(map[string]any{
-		"type":         "quick_create",
-		"prompt":       "check why staging deploy failed",
-		"requester_id": testUserID,
-		"workspace_id": testWorkspaceID,
-		"squad_id":     squadID,
-	})
-	dbfx.Exec(t, `
-		INSERT INTO agent_task_queue (agent_id, runtime_id, status, priority, context, runtime_connected_apps)
-		VALUES ($1, $2, 'queued', 2, $3, $4::jsonb)
-	`, agentID, runtimeID, quickContext, connectedApps)
-
-	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil)
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("runtimeId", runtimeID)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	testHandler.ClaimTaskByRuntime(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("ClaimTaskByRuntime: expected 200, got %d: %s", w.Code, w.Body.String())
+	task := claimTaskForRuntimeGuard(t, runtimeID, daemonID)
+	if task.ProjectID != projectID {
+		t.Errorf("quick-create project_id = %q, want %q", task.ProjectID, projectID)
 	}
-	var claimed struct {
-		Task *AgentTaskResponse `json:"task"`
-	}
-	if err := json.NewDecoder(w.Body).Decode(&claimed); err != nil {
-		t.Fatalf("decode claim response: %v", err)
-	}
-	task := claimed.Task
-	if task == nil {
-		t.Fatal("expected claimed task, got nil")
-	}
-	_ = daemonID
-	if task.SquadID != squadID {
-		t.Fatalf("quick-create squad_id = %q, want %q", task.SquadID, squadID)
-	}
-	if task.SquadName != "QuickCreate Neutral Squad" {
-		t.Fatalf("quick-create squad_name = %q, want %q", task.SquadName, "QuickCreate Neutral Squad")
-	}
-	if task.Agent == nil {
-		t.Fatal("quick-create task.Agent is nil")
-	}
-	if task.Agent.Instructions != "" {
-		t.Errorf("quick-create leaked agent/squad instructions: %q", task.Agent.Instructions)
-	}
-	if len(task.Agent.Skills) != 0 || len(task.Agent.SkillRefs) != 0 {
-		t.Errorf("quick-create leaked skills: skills=%d skill_refs=%d", len(task.Agent.Skills), len(task.Agent.SkillRefs))
-	}
-	if len(task.ConnectedApps) != 0 {
-		t.Errorf("quick-create leaked connected_apps: %+v", task.ConnectedApps)
-	}
-	if len(task.Agent.McpConfig) != 0 {
-		t.Errorf("quick-create leaked mcp_config: %s", string(task.Agent.McpConfig))
+	if task.ProjectDescription != projectDescription {
+		t.Errorf("quick-create project_description = %q, want %q", task.ProjectDescription, projectDescription)
 	}
 }
 
@@ -2498,9 +2194,8 @@ func TestClaimTask_ProjectWithoutRepos_FallsBackToWorkspaceRepos(t *testing.T) {
 		"issue_id":   issueID,
 	})
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil, testWorkspaceID, "test-claim-fallback")
 	req = withURLParam(req, "runtimeId", runtimeID)
-	refreshClaimFixtureHeartbeat(t, runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 
 	var resp struct {
@@ -2562,7 +2257,7 @@ func TestClaimTask_AutopilotRunOnly_PopulatesWorkspaceAndProjectContext(t *testi
 		"created_by_type": "member",
 		"created_by_id":   testUserID,
 	})
-	defer testPool.Exec(ctx, testutil.DeleteAutopilotByID, autopilotID)
+	defer testPool.Exec(ctx, `DELETE FROM autopilot WHERE id = $1`, autopilotID)
 
 	runID := dbfx.Insert(t, "autopilot_run", testutil.Cols{
 		"autopilot_id": autopilotID,
@@ -2576,15 +2271,15 @@ func TestClaimTask_AutopilotRunOnly_PopulatesWorkspaceAndProjectContext(t *testi
 		"issue_id":         nil,
 		"autopilot_run_id": runID,
 	})
-	defer testPool.Exec(ctx, testutil.DeleteTaskByID, taskID)
+	defer testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil,
+		testWorkspaceID, "test-daemon-claim")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("runtimeId", runtimeID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 
-	refreshClaimFixtureHeartbeat(t, runtimeID)
 	testHandler.ClaimTaskByRuntime(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("ClaimTaskByRuntime: expected 200, got %d: %s", w.Code, w.Body.String())
@@ -2700,12 +2395,12 @@ func TestClaimTaskByRuntime_TaskWorkspaceMismatch_CancelsAndRejects(t *testing.T
 	})
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+localRuntimeID+"/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+localRuntimeID+"/claim", nil,
+		testWorkspaceID, "legit-daemon")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("runtimeId", localRuntimeID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 
-	refreshClaimFixtureHeartbeat(t, localRuntimeID)
 	testHandler.ClaimTaskByRuntime(w, req)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("ClaimTaskByRuntime (mismatch): expected 500, got %d: %s", w.Code, w.Body.String())
@@ -2765,9 +2460,9 @@ func TestCompleteTask_CommentTriggered_SynthesizesCommentWhenAgentSilent(t *test
 	)
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
+	req := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
 		map[string]any{"output": agentFinalOutput},
-	)
+		testWorkspaceID, "legit-daemon")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("taskId", taskID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -2850,9 +2545,9 @@ func TestCompleteTask_CommentTriggered_SkipsSynthesisWhenAgentAlreadyCommented(t
 	`, issueID, testWorkspaceID, agentID, triggerCommentID)
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
+	req := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
 		map[string]any{"output": "final terminal text that must NOT become a comment"},
-	)
+		testWorkspaceID, "legit-daemon")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("taskId", taskID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -2898,9 +2593,9 @@ func TestCompleteTask_CommentTriggered_SuppressesTrivialDoneOutput(t *testing.T)
 	})
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
+	req := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
 		map[string]any{"output": "Done."},
-	)
+		testWorkspaceID, "legit-daemon")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("taskId", taskID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -2943,9 +2638,9 @@ func TestCompleteTask_AssignmentTriggered_DoesNotSuppressTrivialDoneOutput(t *te
 	})
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
+	req := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/complete",
 		map[string]any{"output": "Done."},
-	)
+		testWorkspaceID, "legit-daemon")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("taskId", taskID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -3004,19 +2699,10 @@ type claimRuntimeGuardTask struct {
 
 func claimTaskForRuntimeGuard(t *testing.T, runtimeID, daemonID string) *claimRuntimeGuardTask {
 	t.Helper()
-	return claimTaskForRuntimeGuardWithCapabilities(t, runtimeID, daemonID, "")
-}
-
-// claimTaskForRuntimeGuardWithCapabilities claims as a daemon advertising the
-// given X-Client-Capabilities value ("" for a daemon that advertises none).
-func claimTaskForRuntimeGuardWithCapabilities(t *testing.T, runtimeID, daemonID, capabilities string) *claimRuntimeGuardTask {
-	t.Helper()
 
 	w := httptest.NewRecorder()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil)
-	if capabilities != "" {
-		req.Header.Set("X-Client-Capabilities", capabilities)
-	}
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/claim", nil,
+		testWorkspaceID, daemonID)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("runtimeId", runtimeID)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -3058,7 +2744,7 @@ func createRuntimeGuardAgent(t *testing.T, ctx context.Context) (agentID, runtim
 		t.Fatalf("setup: expected registered runtime, got %v", resp)
 	}
 	runtimeID = runtimes[0].(map[string]any)["id"].(string)
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteRuntimeByID, runtimeID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent_runtime WHERE id = $1`, runtimeID) })
 	dbfx.Exec(t, `UPDATE agent_runtime SET owner_id = $1 WHERE id = $2`, testUserID, runtimeID)
 
 	dbfx.QueryRow(t, `
@@ -3069,7 +2755,7 @@ func createRuntimeGuardAgent(t *testing.T, ctx context.Context) (agentID, runtim
 		VALUES ($1, $2, 'local', '{}'::jsonb, $3, 'workspace', 3, $4)
 		RETURNING id
 	`, testWorkspaceID, "Runtime Guard Agent "+t.Name(), runtimeID, testUserID).Scan(&agentID)
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteAgentByID, agentID) })
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM agent WHERE id = $1`, agentID) })
 
 	return agentID, runtimeID, daemonID
 }
@@ -3423,13 +3109,6 @@ func TestClaimTask_ManualRetryReusesWorkdir(t *testing.T) {
 		}
 	})
 
-	t.Run("opencode_clock_skew_reuses_workdir_fresh_session", func(t *testing.T) {
-		task := insertRerun(t, runtimeID, "opencode_clock_skew", "", "skewed-session", "/tmp/retry-clock-workdir")
-		if task.PriorWorkDir != "/tmp/retry-clock-workdir" || task.PriorSessionID != "" {
-			t.Fatalf("clock-skew retry must retain workdir and drop session: %+v", task)
-		}
-	})
-
 	t.Run("different_runtime_reuses_workdir_drops_session", func(t *testing.T) {
 		task := insertRerun(t, otherRuntimeID, "timeout", "", "cross-session", "/tmp/retry-cross-workdir")
 		if task.PriorWorkDir != "/tmp/retry-cross-workdir" {
@@ -3470,178 +3149,6 @@ func TestClaimTask_ManualRetryReusesWorkdir(t *testing.T) {
 			t.Fatal("cross-agent rerun must disclose that the requested source was not resumable")
 		}
 	})
-}
-
-// createAutoRetryForTest runs the production retry insert against a failed
-// parent, so a claim test exercises the row CreateRetryTask actually writes.
-func createAutoRetryForTest(t *testing.T, ctx context.Context, parentID string) {
-	t.Helper()
-	child, err := testHandler.Queries.CreateRetryTask(ctx, db.CreateRetryTaskParams{ID: parseUUID(parentID)})
-	if err != nil {
-		t.Fatalf("setup: CreateRetryTask: %v", err)
-	}
-	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteTaskByID, child.ID)
-	})
-}
-
-// TestClaimTask_AutoRetryFreshSessionReusesParentWorkdir is the MUL-7034
-// claim-layer contract for an automatic retry of a conversation-poisoning
-// failure: a fresh session, the parent's workdir, and a disclosed continuity
-// gap. The retry row comes from the real CreateRetryTask so the query and the
-// claim are pinned together; the workdir reaches the daemon only when both
-// carry it (GH #7998). The workdir is offered only to a daemon whose
-// `multica repo checkout` keeps an existing checkout's work; an older daemon
-// keeps getting a fresh directory, because its checkout would reset the very
-// checkout being kept. Contrast a
-// force_fresh task with no retry lineage, which resumes nothing
-// (TestClaimTask_IssuePriorSessionRuntimeGuard).
-func TestClaimTask_AutoRetryFreshSessionReusesParentWorkdir(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	for _, tc := range []struct {
-		name         string
-		capabilities string
-		wantWorkDir  string
-	}{
-		{
-			name:         "daemon_checkout_keeps_work",
-			capabilities: protocol.DaemonCapabilityCheckoutKeepsWorkV1,
-			wantWorkDir:  "/tmp/codex-stuck-workdir",
-		},
-		{
-			name:         "older_daemon_gets_fresh_directory",
-			capabilities: protocol.DaemonCapabilityCoalescedCommentsV1,
-			wantWorkDir:  "",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			agentID, runtimeID, daemonID := createRuntimeGuardAgent(t, ctx)
-			issueID := dbfx.Issue(t, "auto-retry fresh-session fixture", testutil.Cols{"status": "in_progress"})
-
-			// An earlier healthy turn is what the (agent, issue) resume lookup
-			// returns, since it skips the poisoned parent. Getting its session or
-			// workdir back would mean the retry fell through to that lookup.
-			dbfx.Task(t, agentID, testutil.Cols{
-				"runtime_id":   runtimeID,
-				"issue_id":     issueID,
-				"status":       "completed",
-				"started_at":   testutil.Raw("now() - interval '30 minutes'"),
-				"completed_at": testutil.Raw("now() - interval '25 minutes'"),
-				"session_id":   "earlier-healthy-session",
-				"work_dir":     "/tmp/earlier-healthy-workdir",
-			})
-			parentID := dbfx.Task(t, agentID, testutil.Cols{
-				"runtime_id":     runtimeID,
-				"issue_id":       issueID,
-				"status":         "failed",
-				"failure_reason": "codex_semantic_inactivity",
-				"started_at":     testutil.Raw("now() - interval '20 minutes'"),
-				"completed_at":   testutil.Raw("now() - interval '1 minute'"),
-				"session_id":     "codex-stuck-session",
-				"work_dir":       "/tmp/codex-stuck-workdir",
-				"attempt":        1,
-				"max_attempts":   2,
-			})
-			createAutoRetryForTest(t, ctx, parentID)
-
-			task := claimTaskForRuntimeGuardWithCapabilities(t, runtimeID, daemonID, tc.capabilities)
-			if task.PriorWorkDir != tc.wantWorkDir {
-				t.Fatalf("PriorWorkDir = %q, want %q", task.PriorWorkDir, tc.wantWorkDir)
-			}
-			if task.PriorSessionID != "" {
-				t.Fatalf("PriorSessionID = %q, want empty (the poisoned session must not resume)", task.PriorSessionID)
-			}
-			if !task.PriorSessionResumeUnavailable {
-				t.Fatal("auto-retry must disclose that the failed attempt's context did not come back")
-			}
-		})
-	}
-}
-
-// TestClaimTask_ChatAutoRetryFreshSessionReusesParentWorkdir is the chat half
-// of the same contract. The chat_session pointer names a different session and
-// workdir, so the assertions prove the retry continues its parent rather than
-// the conversation-wide pointer. Contrast a force_fresh chat task with no retry
-// lineage, which inherits nothing
-// (TestClaimTask_ChatForceFreshSessionSkipsPriorSession).
-func TestClaimTask_ChatAutoRetryFreshSessionReusesParentWorkdir(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-
-	agentID, runtimeID, daemonID := createRuntimeGuardAgent(t, ctx)
-	chatSessionID := dbfx.ChatSession(t, agentID, testutil.Cols{
-		"title":      "auto-retry fresh chat",
-		"session_id": "chat-pointer-session",
-		"work_dir":   "/tmp/chat-pointer-workdir",
-		"runtime_id": runtimeID,
-	})
-	parentID := dbfx.Task(t, agentID, testutil.Cols{
-		"runtime_id":      runtimeID,
-		"chat_session_id": chatSessionID,
-		"status":          "failed",
-		"failure_reason":  "codex_semantic_inactivity",
-		"started_at":      testutil.Raw("now() - interval '20 minutes'"),
-		"completed_at":    testutil.Raw("now() - interval '1 minute'"),
-		"session_id":      "codex-stuck-chat-session",
-		"work_dir":        "/tmp/codex-stuck-chat-workdir",
-		"attempt":         1,
-		"max_attempts":    2,
-	})
-	createAutoRetryForTest(t, ctx, parentID)
-
-	task := claimTaskForRuntimeGuardWithCapabilities(t, runtimeID, daemonID, protocol.DaemonCapabilityCheckoutKeepsWorkV1)
-	if task.PriorWorkDir != "/tmp/codex-stuck-chat-workdir" {
-		t.Fatalf("PriorWorkDir = %q, want the failed parent's /tmp/codex-stuck-chat-workdir", task.PriorWorkDir)
-	}
-	if task.PriorSessionID != "" {
-		t.Fatalf("PriorSessionID = %q, want empty (the poisoned session must not resume)", task.PriorSessionID)
-	}
-	if !task.PriorSessionResumeUnavailable {
-		t.Fatal("chat auto-retry must disclose that the failed attempt's context did not come back")
-	}
-}
-
-// TestClaimTask_AutoRetryAfterRuntimeMoveStartsNewSession: the agent moved to
-// another runtime while the parent ran there, so the retry is created on the
-// agent's new runtime (#10717). Its claim there must not resume the session the
-// old runtime recorded; the workdir is still offered best-effort, as for any
-// cross-runtime prior (TestClaimTask_IssuePriorSessionRuntimeGuard).
-func TestClaimTask_AutoRetryAfterRuntimeMoveStartsNewSession(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-
-	agentID, runtimeID, daemonID := createRuntimeGuardAgent(t, ctx)
-	oldRuntimeID := createRuntimeGuardRuntime(t, ctx, "opencode")
-	issueID := dbfx.Issue(t, "auto-retry after runtime move fixture", testutil.Cols{"status": "in_progress"})
-	parentID := dbfx.Task(t, agentID, testutil.Cols{
-		"runtime_id":     oldRuntimeID,
-		"issue_id":       issueID,
-		"status":         "failed",
-		"failure_reason": "timeout",
-		"started_at":     testutil.Raw("now() - interval '20 minutes'"),
-		"completed_at":   testutil.Raw("now() - interval '1 minute'"),
-		"session_id":     "old-runtime-session",
-		"work_dir":       "/tmp/old-runtime-workdir",
-		"attempt":        1,
-		"max_attempts":   2,
-	})
-	createAutoRetryForTest(t, ctx, parentID)
-
-	task := claimTaskForRuntimeGuard(t, runtimeID, daemonID)
-	if task.PriorSessionID != "" {
-		t.Fatalf("PriorSessionID = %q, want empty (the old runtime's session cannot resume here)", task.PriorSessionID)
-	}
-	if task.PriorWorkDir != "/tmp/old-runtime-workdir" {
-		t.Fatalf("PriorWorkDir = %q, want the parent's /tmp/old-runtime-workdir offered best-effort", task.PriorWorkDir)
-	}
 }
 
 func TestClaimTask_ChatPriorSessionRuntimeGuard(t *testing.T) {
@@ -3838,9 +3345,13 @@ func TestClaimTask_ChatDeliversAllUnansweredUserMessages(t *testing.T) {
 	}
 }
 
-// TestClaimTask_ChatPopulatesInitiator verifies that a chat run acts on behalf
-// of its stored sender, not the chat session creator (the installer in a Lark
-// group). The originator and initiator_user_id are both the sender on this path.
+// TestClaimTask_ChatPopulatesInitiator verifies MUL-2645 for chat tasks: the
+// claim response surfaces the STORED task initiator (initiator_user_id captured
+// at enqueue), NOT chat_session.creator_id. This is the MUL-2645 review fix: for
+// Lark group chats the session creator is the installer, not the sender, so the
+// claim must read the stored sender. The test pins this by making the creator a
+// DIFFERENT user (the "installer") from the stored initiator (the sender) and
+// asserting the claim resolves the sender.
 func TestClaimTask_ChatPopulatesInitiator(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -3862,10 +3373,10 @@ func TestClaimTask_ChatPopulatesInitiator(t *testing.T) {
 	dbfx.Exec(t, `
 		INSERT INTO chat_message (chat_session_id, role, content) VALUES ($1, 'user', 'hi there')
 	`, sessionID)
-	// The real sender (testUserID) is distinct from the session creator.
+	// initiator_user_id = the real sender (testUserID), distinct from creator.
 	dbfx.Exec(t, `
-		INSERT INTO agent_task_queue (agent_id, runtime_id, chat_session_id, status, priority, initiator_user_id, originator_user_id, accountable_user_id, originator_source)
-		VALUES ($1, $2, $3, 'queued', 2, $4, $4, $4, 'direct_human')
+		INSERT INTO agent_task_queue (agent_id, runtime_id, chat_session_id, status, priority, initiator_user_id)
+		VALUES ($1, $2, $3, 'queued', 2, $4)
 	`, agentID, runtimeID, sessionID, testUserID)
 
 	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil, testWorkspaceID, daemonID)
@@ -3963,12 +3474,12 @@ func TestClaimTask_SourceContextQuickCreateBecomesTopLevelWhenSourceWasDeleted(t
 	`, contextID, testWorkspaceID, taskID, parentIssueID, uuid.NewString(), testUserID)
 	t.Cleanup(func() {
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue_source_context WHERE id = $1`, contextID)
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteTaskByID, taskID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 	})
 
 	// Direct deletion isolates the claim-time race: the immutable pending
 	// context intentionally has no FK to the live source and must survive.
-	dbfx.Exec(t, testutil.DeleteIssueByID, parentIssueID)
+	dbfx.Exec(t, `DELETE FROM issue WHERE id = $1`, parentIssueID)
 
 	task := claimTaskForRuntimeGuard(t, runtimeID, daemonID)
 	if task.ParentIssueID != "" {
@@ -4115,7 +3626,7 @@ func TestGetChatSessionGCCheck(t *testing.T) {
 	sessionID := dbfx.ChatSession(t, agentID, testutil.Cols{
 		"title": "gc-check fixture",
 	})
-	defer testPool.Exec(ctx, testutil.DeleteChatSessionByID, sessionID)
+	defer testPool.Exec(ctx, `DELETE FROM chat_session WHERE id = $1`, sessionID)
 
 	// Cross-workspace daemon token must 404 with no oracle.
 	req := newDaemonTokenRequest("GET", "/api/daemon/chat-sessions/"+sessionID+"/gc-check", nil,
@@ -4124,7 +3635,8 @@ func TestGetChatSessionGCCheck(t *testing.T) {
 	w := testutil.Call(t, testHandler.GetChatSessionGCCheck, req).Want(http.StatusNotFound)
 
 	// Same-workspace daemon token sees the live row.
-	req = newOwnerDaemonRequest("GET", "/api/daemon/chat-sessions/"+sessionID+"/gc-check", nil)
+	req = newDaemonTokenRequest("GET", "/api/daemon/chat-sessions/"+sessionID+"/gc-check", nil,
+		testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "sessionId", sessionID)
 	w = testutil.Call(t, testHandler.GetChatSessionGCCheck, req).Want(http.StatusOK)
 	var resp struct {
@@ -4141,8 +3653,9 @@ func TestGetChatSessionGCCheck(t *testing.T) {
 
 	// Hard-deleted session: 404 — exactly what the daemon needs to reclaim
 	// the workdir on the next GC pass after a user runs DeleteChatSession.
-	dbfx.Exec(t, testutil.DeleteChatSessionByID, sessionID)
-	req = newOwnerDaemonRequest("GET", "/api/daemon/chat-sessions/"+sessionID+"/gc-check", nil)
+	dbfx.Exec(t, `DELETE FROM chat_session WHERE id = $1`, sessionID)
+	req = newDaemonTokenRequest("GET", "/api/daemon/chat-sessions/"+sessionID+"/gc-check", nil,
+		testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "sessionId", sessionID)
 	w = testutil.Call(t, testHandler.GetChatSessionGCCheck, req).Want(http.StatusNotFound)
 }
@@ -4167,7 +3680,7 @@ func TestGetAutopilotRunGCCheck(t *testing.T) {
 		"created_by_type": "member",
 		"created_by_id":   testUserID,
 	})
-	defer testPool.Exec(ctx, testutil.DeleteAutopilotByID, autopilotID)
+	defer testPool.Exec(ctx, `DELETE FROM autopilot WHERE id = $1`, autopilotID)
 
 	runID := dbfx.Insert(t, "autopilot_run", testutil.Cols{
 		"autopilot_id": autopilotID,
@@ -4183,7 +3696,8 @@ func TestGetAutopilotRunGCCheck(t *testing.T) {
 	w := testutil.Call(t, testHandler.GetAutopilotRunGCCheck, req).Want(http.StatusNotFound)
 
 	// Same-workspace probe.
-	req = newOwnerDaemonRequest("GET", "/api/daemon/autopilot-runs/"+runID+"/gc-check", nil)
+	req = newDaemonTokenRequest("GET", "/api/daemon/autopilot-runs/"+runID+"/gc-check", nil,
+		testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "runId", runID)
 	w = testutil.Call(t, testHandler.GetAutopilotRunGCCheck, req).Want(http.StatusOK)
 	var resp struct {
@@ -4228,7 +3742,7 @@ func TestGetTaskGCCheck(t *testing.T) {
 		"context":      quickContext,
 		"completed_at": testutil.Raw("NOW()"),
 	})
-	defer testPool.Exec(ctx, testutil.DeleteTaskByID, taskID)
+	defer testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 
 	// Cross-workspace probe.
 	req := newDaemonTokenRequest("GET", "/api/daemon/tasks/"+taskID+"/gc-check", nil,
@@ -4237,7 +3751,8 @@ func TestGetTaskGCCheck(t *testing.T) {
 	w := testutil.Call(t, testHandler.GetTaskGCCheck, req).Want(http.StatusNotFound)
 
 	// Same-workspace probe — terminal task returns its status.
-	req = newOwnerDaemonRequest("GET", "/api/daemon/tasks/"+taskID+"/gc-check", nil)
+	req = newDaemonTokenRequest("GET", "/api/daemon/tasks/"+taskID+"/gc-check", nil,
+		testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "taskId", taskID)
 	w = testutil.Call(t, testHandler.GetTaskGCCheck, req).Want(http.StatusOK)
 	var resp struct {
@@ -4251,187 +3766,6 @@ func TestGetTaskGCCheck(t *testing.T) {
 	if resp.CompletedAt == "" {
 		t.Fatal("expected completed_at to be set for completed task")
 	}
-}
-
-// TestBatchWorkspaceGCCheck covers the workspace-batched chat session,
-// autopilot run, and task gc-check (MUL-11125). Every requested ID gets an
-// explicit result in request order, and the single-ID endpoints' 404 cases —
-// a missing row, a row in another workspace, a task that ran on a runtime the
-// caller is not bound to — all read as found=false.
-func TestBatchWorkspaceGCCheck(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	var agentID, runtimeID string
-	dbfx.QueryRow(t, `SELECT id, runtime_id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID, &runtimeID)
-
-	sessionID := dbfx.ChatSession(t, agentID, testutil.Cols{"title": "batch gc-check fixture", "status": "archived"})
-	autopilotID := dbfx.Insert(t, "autopilot", testutil.Cols{
-		"workspace_id":    testWorkspaceID,
-		"title":           "batch gc-check autopilot",
-		"assignee_id":     agentID,
-		"execution_mode":  "run_only",
-		"created_by_type": "member",
-		"created_by_id":   testUserID,
-	})
-	runID := dbfx.Insert(t, "autopilot_run", testutil.Cols{
-		"autopilot_id": autopilotID,
-		"source":       "manual",
-		"status":       "completed",
-		"completed_at": testutil.Raw("NOW()"),
-	})
-	quickContext, _ := json.Marshal(map[string]any{
-		"type":         "quick_create",
-		"prompt":       "fixture",
-		"requester_id": testUserID,
-		"workspace_id": testWorkspaceID,
-	})
-	taskID := dbfx.Task(t, agentID, testutil.Cols{"runtime_id": runtimeID, "status": "running", "context": quickContext})
-
-	// A task in this workspace that ran on another member's runtime.
-	otherOwnerID := createEphemeralUser(t, "batch-gc-runtime-owner")
-	otherRuntimeID := dbfx.Insert(t, "agent_runtime", testutil.Cols{
-		"workspace_id": testWorkspaceID,
-		"daemon_id":    nil,
-		"owner_id":     otherOwnerID,
-		"name":         "Other Member Runtime",
-		"runtime_mode": "cloud",
-		"provider":     "batch_gc_other_owner",
-		"status":       "online",
-		"device_info":  "Other member runtime",
-		"metadata":     testutil.Raw("'{}'::jsonb"),
-		"last_seen_at": testutil.Raw("now()"),
-	})
-	otherRuntimeTaskID := dbfx.Task(t, agentID, testutil.Cols{"runtime_id": otherRuntimeID, "status": "completed", "context": quickContext})
-
-	// Rows owned by another workspace.
-	foreignIssueID, foreignTaskID := setupForeignWorkspaceFixture(t)
-	var foreignWorkspaceID, foreignAgentID string
-	dbfx.QueryRow(t, `SELECT i.workspace_id, t.agent_id FROM issue i, agent_task_queue t WHERE i.id = $1 AND t.id = $2`,
-		foreignIssueID, foreignTaskID).Scan(&foreignWorkspaceID, &foreignAgentID)
-	foreignSessionID := dbfx.ChatSession(t, foreignAgentID, testutil.Cols{"workspace_id": foreignWorkspaceID})
-	foreignAutopilotID := dbfx.Insert(t, "autopilot", testutil.Cols{
-		"workspace_id":    foreignWorkspaceID,
-		"title":           "foreign batch gc-check autopilot",
-		"assignee_id":     foreignAgentID,
-		"execution_mode":  "run_only",
-		"created_by_type": "member",
-		"created_by_id":   testUserID,
-	})
-	foreignRunID := dbfx.Insert(t, "autopilot_run", testutil.Cols{"autopilot_id": foreignAutopilotID, "source": "manual", "status": "completed"})
-
-	missingID := "00000000-0000-0000-0000-000000000099"
-	body := map[string]any{
-		"chat_session_ids":  []string{sessionID, foreignSessionID, missingID},
-		"autopilot_run_ids": []string{missingID, runID, foreignRunID},
-		"task_ids":          []string{taskID, foreignTaskID, otherRuntimeTaskID},
-	}
-	req := newOwnerDaemonRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/gc-check", body)
-	req = withURLParam(req, "workspaceId", testWorkspaceID)
-	w := testutil.Call(t, testHandler.BatchWorkspaceGCCheck, req).Want(http.StatusOK)
-
-	type item struct {
-		ID          string `json:"id"`
-		Found       bool   `json:"found"`
-		Status      string `json:"status"`
-		UpdatedAt   string `json:"updated_at"`
-		CompletedAt string `json:"completed_at"`
-	}
-	var resp struct {
-		ChatSessions  []item `json:"chat_sessions"`
-		AutopilotRuns []item `json:"autopilot_runs"`
-		Tasks         []item `json:"tasks"`
-	}
-	w.JSON(&resp)
-	notFound := func(id string) item { return item{ID: id} }
-	assertItems := func(kind string, got []item, want []item) {
-		t.Helper()
-		if len(got) != len(want) {
-			t.Fatalf("%s: got %d results, want %d: %+v", kind, len(got), len(want), got)
-		}
-		for i := range want {
-			g, w := got[i], want[i]
-			// Timestamps are asserted for presence only.
-			if (g.UpdatedAt != "") != (w.UpdatedAt != "") || (g.CompletedAt != "") != (w.CompletedAt != "") {
-				t.Fatalf("%s[%d]: timestamps = %+v, want presence of %+v", kind, i, g, w)
-			}
-			g.UpdatedAt, g.CompletedAt, w.UpdatedAt, w.CompletedAt = "", "", "", ""
-			if g != w {
-				t.Fatalf("%s[%d] = %+v, want %+v", kind, i, g, w)
-			}
-		}
-	}
-	assertItems("chat_sessions", resp.ChatSessions, []item{
-		{ID: sessionID, Found: true, Status: "archived", UpdatedAt: "set"},
-		notFound(foreignSessionID),
-		notFound(missingID),
-	})
-	assertItems("autopilot_runs", resp.AutopilotRuns, []item{
-		notFound(missingID),
-		{ID: runID, Found: true, Status: "completed", CompletedAt: "set"},
-		notFound(foreignRunID),
-	})
-	assertItems("tasks", resp.Tasks, []item{
-		{ID: taskID, Found: true, Status: "running"},
-		notFound(foreignTaskID),
-		notFound(otherRuntimeTaskID),
-	})
-
-	// Timestamps keep full precision, like the single-ID endpoints and
-	// BatchIssueGCCheck.
-	assertSameTime := func(field, got, query, id string) {
-		t.Helper()
-		var want time.Time
-		dbfx.QueryRow(t, query, id).Scan(&want)
-		parsed, err := time.Parse(time.RFC3339Nano, got)
-		if err != nil || !parsed.Equal(want) {
-			t.Fatalf("%s = %q (err %v), want %s", field, got, err, want.Format(time.RFC3339Nano))
-		}
-	}
-	assertSameTime("chat session updated_at", resp.ChatSessions[0].UpdatedAt, `SELECT updated_at FROM chat_session WHERE id = $1`, sessionID)
-	assertSameTime("autopilot run completed_at", resp.AutopilotRuns[1].CompletedAt, `SELECT completed_at FROM autopilot_run WHERE id = $1`, runID)
-
-	// A daemon token sees a task that ran on its own runtime (bound to the
-	// token's daemon_id and owner), and not one on another daemon's runtime.
-	const boundDaemonID = "batch-gc-bound-daemon"
-	boundRuntimeID := dbfx.Insert(t, "agent_runtime", testutil.Cols{
-		"workspace_id": testWorkspaceID,
-		"daemon_id":    boundDaemonID,
-		"owner_id":     testUserID,
-		"name":         "Bound Daemon Runtime",
-		"runtime_mode": "local",
-		"provider":     "batch_gc_bound_daemon",
-		"status":       "online",
-		"device_info":  "Bound daemon runtime",
-		"metadata":     testutil.Raw("'{}'::jsonb"),
-		"last_seen_at": testutil.Raw("now()"),
-	})
-	boundTaskID := dbfx.Task(t, agentID, testutil.Cols{
-		"runtime_id":   boundRuntimeID,
-		"status":       "completed",
-		"context":      quickContext,
-		"completed_at": testutil.Raw("NOW()"),
-	})
-	req = newDaemonTokenRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/gc-check", map[string]any{
-		"task_ids": []string{boundTaskID, taskID},
-	}, testWorkspaceID, boundDaemonID)
-	req = withURLParam(req, "workspaceId", testWorkspaceID)
-	w = testutil.Call(t, testHandler.BatchWorkspaceGCCheck, req).Want(http.StatusOK)
-	var daemonResp struct {
-		Tasks []item `json:"tasks"`
-	}
-	w.JSON(&daemonResp)
-	assertItems("daemon token tasks", daemonResp.Tasks, []item{
-		{ID: boundTaskID, Found: true, Status: "completed", CompletedAt: "set"},
-		notFound(taskID),
-	})
-
-	// A token for another workspace is refused before any lookup.
-	req = newDaemonTokenRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/gc-check", body,
-		"00000000-0000-0000-0000-000000000000", "attacker-daemon")
-	req = withURLParam(req, "workspaceId", testWorkspaceID)
-	testutil.Call(t, testHandler.BatchWorkspaceGCCheck, req).Want(http.StatusNotFound)
 }
 
 // ---------------------------------------------------------------------------
@@ -4631,7 +3965,7 @@ func TestMembershipCache_InvalidatedOnDeleteWorkspace(t *testing.T) {
 	ctx := context.Background()
 
 	const slug = "membership-cache-delete-ws"
-	_, _ = testPool.Exec(ctx, testutil.DeleteWorkspaceBySlug, slug)
+	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
 	wsID := dbfx.Insert(t, "workspace", testutil.Cols{
 		"name":         "Membership Cache Delete WS",
 		"slug":         slug,
@@ -4686,19 +4020,12 @@ type claimCommentTaskResp struct {
 		TriggerCommentID string `json:"trigger_comment_id"`
 		NewCommentCount  int    `json:"new_comment_count"`
 		NewCommentsSince string `json:"new_comments_since"`
-		DeltaKnown       bool   `json:"new_comments_delta_known"`
-
-		IssueStateDeltaKnown bool     `json:"issue_state_delta_known"`
-		IssueChangedFields   []string `json:"issue_changed_fields"`
-		IssueStatus          string   `json:"issue_status"`
-		IssueAssigneeType    string   `json:"issue_assignee_type"`
-		IssueAssigneeID      string   `json:"issue_assignee_id"`
 	} `json:"task"`
 }
 
 func claimCommentTask(t *testing.T, runtimeID, daemonID string) claimCommentTaskResp {
 	t.Helper()
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil, testWorkspaceID, daemonID)
 	req = withURLParam(req, "runtimeId", runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 	var resp claimCommentTaskResp
@@ -4724,14 +4051,10 @@ func TestClaimTaskByRuntime_CommentTaskPopulatesNewCommentCount(t *testing.T) {
 	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Comment newcount agent")
 
 	// A prior run establishes the "since" anchor (its started_at, in the past).
-	// It must be RESUMABLE — the delta is measured from the run whose session
-	// the claim hands back, so a prior run with no session is a cold start and
-	// reports no delta at all (MUL-7344).
 	dbfx.Task(t, agentID, testutil.Cols{
 		"runtime_id":   runtimeID,
 		"issue_id":     issueID,
 		"status":       "completed",
-		"session_id":   "newcount-prior-session",
 		"started_at":   testutil.Raw("now() - interval '1 hour'"),
 		"completed_at": testutil.Raw("now() - interval '50 minutes'"),
 	})
@@ -4762,64 +4085,13 @@ func TestClaimTaskByRuntime_CommentTaskPopulatesNewCommentCount(t *testing.T) {
 	if resp.Task.NewCommentCount != 2 {
 		t.Errorf("new_comment_count = %d, want 2 (issue-wide: same-thread + unrelated thread)", resp.Task.NewCommentCount)
 	}
-	if !resp.Task.DeltaKnown {
-		t.Errorf("new_comments_delta_known must be true when the delta was computed")
-	}
 }
 
-// TestClaimTaskByRuntime_CommentTaskMarksComputedZeroDelta covers the state the
-// count fields cannot express on their own.
-//
-// A prior run exists and nothing was said on the issue since it started, so the
-// delta is a real, server-checked zero — but the response carries the same
-// new_comment_count: 0 as a failed anchor read, a failed count query, a cold
-// start, and an old server that never sends these fields. Only the checked zero
-// answers "has anything else been said here", and that is the only one allowed
-// to waive the daemon's mandatory comment scan, so the claim has to say which
-// zero this is (MUL-6984).
-func TestClaimTaskByRuntime_CommentTaskMarksComputedZeroDelta(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-	runtimeID := createClaimReclaimRuntime(t, ctx, "Zero delta runtime")
-	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Zero delta agent")
-
-	// A prior RESUMABLE run supplies the anchor, so the count query runs and
-	// returns 0. Without a session there would be nothing to resume, hence no
-	// delta to report (MUL-7344).
-	dbfx.Task(t, agentID, testutil.Cols{
-		"runtime_id":   runtimeID,
-		"issue_id":     issueID,
-		"status":       "completed",
-		"session_id":   "zero-delta-prior-session",
-		"started_at":   testutil.Raw("now() - interval '1 hour'"),
-		"completed_at": testutil.Raw("now() - interval '50 minutes'"),
-	})
-
-	// Only the trigger, which is injected into the prompt and never counted.
-	_, triggerID := createCommentTriggeredClaimTask(t, ctx, agentID, runtimeID, issueID, nil)
-
-	resp := claimCommentTask(t, runtimeID, "zero-delta-claim")
-	if resp.Task.TriggerCommentID != triggerID {
-		t.Fatalf("trigger_comment_id = %s, want %s", resp.Task.TriggerCommentID, triggerID)
-	}
-	if resp.Task.NewCommentCount != 0 {
-		t.Fatalf("new_comment_count = %d, want 0 for this fixture", resp.Task.NewCommentCount)
-	}
-	if !resp.Task.DeltaKnown {
-		t.Errorf("new_comments_delta_known must be true for a computed zero — without it the daemon cannot tell this from a failed read and must re-scan")
-	}
-	// The count fields stay suppressed at zero: there is no delta hint to render
-	// from a zero, and the anchor would only invite a read that returns nothing.
-	if resp.Task.NewCommentsSince != "" {
-		t.Errorf("new_comments_since = %q, want empty when the count is zero", resp.Task.NewCommentsSince)
-	}
-}
-
-// TestClaimTaskByRuntime_CommentTaskPopulatesInitiator verifies the common
-// member-comment path: the trigger author and authorization human are the same
-// member. The claim uses the originator for the existing initiator wire fields.
+// TestClaimTaskByRuntime_CommentTaskPopulatesInitiator verifies MUL-2645: the
+// claim response surfaces the triggering comment's member author as the task
+// initiator (type + id + name + email), so a workspace-visible agent learns who
+// actually asked rather than seeing the runtime owner. createCommentTriggeredClaimTask
+// authors the trigger comment as the fixture member (testUserID).
 func TestClaimTaskByRuntime_CommentTaskPopulatesInitiator(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -4828,9 +4100,8 @@ func TestClaimTaskByRuntime_CommentTaskPopulatesInitiator(t *testing.T) {
 	runtimeID := createClaimReclaimRuntime(t, ctx, "Comment initiator runtime")
 	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Comment initiator agent")
 	taskID, _ := createCommentTriggeredClaimTask(t, ctx, agentID, runtimeID, issueID, nil)
-	dbfx.Exec(t, `UPDATE agent_task_queue SET originator_user_id = $2, accountable_user_id = $2, originator_source = 'direct_human' WHERE id = $1`, taskID, testUserID)
 
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
+	req := newDaemonTokenRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil, testWorkspaceID, "comment-initiator-claim")
 	req = withURLParam(req, "runtimeId", runtimeID)
 	w := testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK)
 	var resp struct {
@@ -4857,171 +4128,6 @@ func TestClaimTaskByRuntime_CommentTaskPopulatesInitiator(t *testing.T) {
 	}
 	if resp.Task.InitiatorEmail != handlerTestEmail {
 		t.Errorf("initiator_email = %q, want %q", resp.Task.InitiatorEmail, handlerTestEmail)
-	}
-}
-
-// Assign-triggered runs have no comment author. The claim must still identify
-// the human whose authority the task uses through the existing flat fields.
-func TestClaimTaskByRuntime_AssignmentHydratesOriginator(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-	runtimeID := createClaimReclaimRuntime(t, ctx, "Assignment originator runtime")
-	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Assignment originator agent")
-	taskID := dbfx.Task(t, agentID, testutil.Cols{
-		"runtime_id":          runtimeID,
-		"issue_id":            issueID,
-		"originator_source":   "direct_human",
-		"originator_user_id":  testUserID,
-		"accountable_user_id": testUserID,
-	})
-
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
-	req = withURLParam(req, "runtimeId", runtimeID)
-	var resp struct {
-		Task *AgentTaskResponse `json:"task"`
-	}
-	testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK).JSON(&resp)
-	if resp.Task == nil || resp.Task.ID != taskID {
-		t.Fatalf("expected claimed task %s, got %+v", taskID, resp.Task)
-	}
-	if resp.Task.InitiatorType != "member" || resp.Task.InitiatorID != testUserID ||
-		resp.Task.InitiatorName != handlerTestName || resp.Task.InitiatorEmail != handlerTestEmail {
-		t.Fatalf("on-behalf-of = {%q %q %q %q}, want originator {%q %q %q}",
-			resp.Task.InitiatorType, resp.Task.InitiatorID, resp.Task.InitiatorName, resp.Task.InitiatorEmail,
-			testUserID, handlerTestName, handlerTestEmail)
-	}
-}
-
-// TestClaimTaskByRuntime_DelegatedRunHydratesOriginator covers GH-8674: the
-// agent-authored trigger remains in trigger_author_*, while the existing
-// initiator wire fields carry the human whose authority the run uses.
-func TestClaimTaskByRuntime_DelegatedRunHydratesOriginator(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-	targetRuntimeID := createClaimReclaimRuntime(t, ctx, "Delegated originator target runtime")
-	targetAgentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, targetRuntimeID, "Delegated originator target")
-	sourceRuntimeID := createClaimReclaimRuntime(t, ctx, "Delegated originator source runtime")
-	sourceAgentID := dbfx.Agent(t, "Delegating agent", sourceRuntimeID)
-	sourceTaskID := dbfx.Task(t, sourceAgentID, testutil.Cols{
-		"runtime_id":          sourceRuntimeID,
-		"issue_id":            issueID,
-		"status":              "completed",
-		"originator_source":   "direct_human",
-		"originator_user_id":  testUserID,
-		"accountable_user_id": testUserID,
-	})
-	triggerID := dbfx.Comment(t, issueID, "Please take over this investigation", testutil.Cols{
-		"author_type":    "agent",
-		"author_id":      sourceAgentID,
-		"source_task_id": sourceTaskID,
-	})
-	taskID := dbfx.Task(t, targetAgentID, testutil.Cols{
-		"runtime_id":             targetRuntimeID,
-		"issue_id":               issueID,
-		"trigger_comment_id":     triggerID,
-		"originator_source":      "delegation",
-		"originator_user_id":     testUserID,
-		"accountable_user_id":    testUserID,
-		"delegated_from_task_id": sourceTaskID,
-	})
-
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+targetRuntimeID+"/tasks/claim", nil)
-	req = withURLParam(req, "runtimeId", targetRuntimeID)
-	var resp struct {
-		Task *AgentTaskResponse `json:"task"`
-	}
-	testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK).JSON(&resp)
-	if resp.Task == nil || resp.Task.ID != taskID {
-		t.Fatalf("expected claimed task %s, got %+v", taskID, resp.Task)
-	}
-	if resp.Task.TriggerAuthorType != "agent" || resp.Task.TriggerAuthorName != "Delegating agent" {
-		t.Fatalf("trigger author = {%q %q}, want delegating agent", resp.Task.TriggerAuthorType, resp.Task.TriggerAuthorName)
-	}
-	if resp.Task.InitiatorType != "member" || resp.Task.InitiatorID != testUserID ||
-		resp.Task.InitiatorName != handlerTestName || resp.Task.InitiatorEmail != handlerTestEmail {
-		t.Fatalf("on-behalf-of = {%q %q %q %q}, want originator {%q %q %q}",
-			resp.Task.InitiatorType, resp.Task.InitiatorID, resp.Task.InitiatorName, resp.Task.InitiatorEmail,
-			testUserID, handlerTestName, handlerTestEmail)
-	}
-	if resp.Task.Attribution == nil || resp.Task.Attribution.Originator == nil {
-		t.Fatalf("delegated task lost originator attribution: %+v", resp.Task.Attribution)
-	}
-	if got := resp.Task.Attribution.Originator; got.ID != testUserID || got.Name != handlerTestName || got.Email != handlerTestEmail {
-		t.Fatalf("originator = {%q %q %q}, want {%q %q %q}",
-			got.ID, got.Name, got.Email, testUserID, handlerTestName, handlerTestEmail)
-	}
-}
-
-// A retained trigger comment can name someone other than the member who
-// manually reran the task. The claim identity must follow the latter.
-func TestClaimTaskByRuntime_CommentAuthorDiffersFromOriginator(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-	runtimeID := createClaimReclaimRuntime(t, ctx, "Rerun originator runtime")
-	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Rerun originator agent")
-	commentAuthorID, _ := createEphemeralMember(t, testWorkspaceID, "rerun-original-commenter", "member")
-	commentID := dbfx.Comment(t, issueID, "Original request", testutil.Cols{
-		"author_type": "member",
-		"author_id":   commentAuthorID,
-	})
-	taskID := dbfx.Task(t, agentID, testutil.Cols{
-		"runtime_id":          runtimeID,
-		"issue_id":            issueID,
-		"trigger_comment_id":  commentID,
-		"originator_source":   "direct_human",
-		"originator_user_id":  testUserID,
-		"accountable_user_id": testUserID,
-	})
-
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
-	req = withURLParam(req, "runtimeId", runtimeID)
-	var resp struct {
-		Task *AgentTaskResponse `json:"task"`
-	}
-	testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK).JSON(&resp)
-	if resp.Task == nil || resp.Task.ID != taskID {
-		t.Fatalf("expected claimed task %s, got %+v", taskID, resp.Task)
-	}
-	if resp.Task.TriggerAuthorType != "member" || resp.Task.TriggerAuthorName != "Membership Cache Test rerun-original-commenter" {
-		t.Fatalf("trigger author = {%q %q}, want original commenter", resp.Task.TriggerAuthorType, resp.Task.TriggerAuthorName)
-	}
-	if resp.Task.InitiatorType != "member" || resp.Task.InitiatorID != testUserID ||
-		resp.Task.InitiatorName != handlerTestName || resp.Task.InitiatorEmail != handlerTestEmail {
-		t.Fatalf("on-behalf-of = {%q %q %q %q}, want rerunning member {%q %q %q}",
-			resp.Task.InitiatorType, resp.Task.InitiatorID, resp.Task.InitiatorName, resp.Task.InitiatorEmail,
-			testUserID, handlerTestName, handlerTestEmail)
-	}
-}
-
-func TestClaimTaskByRuntime_CommentWithoutOriginatorOmitsOnBehalfOf(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-	runtimeID := createClaimReclaimRuntime(t, ctx, "Unattributed comment runtime")
-	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "Unattributed comment agent")
-	taskID, _ := createCommentTriggeredClaimTask(t, ctx, agentID, runtimeID, issueID, nil)
-
-	req := newOwnerDaemonRequest("POST", "/api/daemon/runtimes/"+runtimeID+"/tasks/claim", nil)
-	req = withURLParam(req, "runtimeId", runtimeID)
-	var resp struct {
-		Task *AgentTaskResponse `json:"task"`
-	}
-	testutil.Call(t, testHandler.ClaimTaskByRuntime, req).Want(http.StatusOK).JSON(&resp)
-	if resp.Task == nil || resp.Task.ID != taskID {
-		t.Fatalf("expected claimed task %s, got %+v", taskID, resp.Task)
-	}
-	if resp.Task.TriggerAuthorType != "member" || resp.Task.TriggerAuthorName != handlerTestName {
-		t.Fatalf("trigger author lost: {%q %q}", resp.Task.TriggerAuthorType, resp.Task.TriggerAuthorName)
-	}
-	if resp.Task.InitiatorType != "" || resp.Task.InitiatorID != "" || resp.Task.InitiatorName != "" || resp.Task.InitiatorEmail != "" {
-		t.Fatalf("unattributed run invented on-behalf-of identity: %+v", resp.Task)
 	}
 }
 
@@ -5118,7 +4224,7 @@ func TestAckTaskCancelled(t *testing.T) {
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM task_message WHERE task_id = $1`, taskID)
 		testPool.Exec(ctx, `DELETE FROM chat_message WHERE task_id = $1`, taskID)
-		testPool.Exec(ctx, testutil.DeleteTaskByID, taskID)
+		testPool.Exec(ctx, `DELETE FROM agent_task_queue WHERE id = $1`, taskID)
 	})
 	dbfx.Exec(t, `
 		INSERT INTO task_message (task_id, seq, type, content)
@@ -5139,7 +4245,8 @@ func TestAckTaskCancelled(t *testing.T) {
 	}
 
 	// Same-workspace token settles the deferred finalize.
-	req = newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/cancel-ack", nil)
+	req = newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/cancel-ack", nil,
+		testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "taskId", taskID)
 	testutil.Call(t, testHandler.AckTaskCancelled, req).Want(http.StatusOK)
 	dbfx.QueryRow(t, `
@@ -5157,7 +4264,8 @@ func TestAckTaskCancelled(t *testing.T) {
 	}
 
 	// Idempotent: a second ack is a no-op (no duplicate Stopped.).
-	req = newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+taskID+"/cancel-ack", nil)
+	req = newDaemonTokenRequest("POST", "/api/daemon/tasks/"+taskID+"/cancel-ack", nil,
+		testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "taskId", taskID)
 	testutil.Call(t, testHandler.AckTaskCancelled, req).Want(http.StatusOK)
 	dbfx.QueryRow(t, `
@@ -5168,22 +4276,21 @@ func TestAckTaskCancelled(t *testing.T) {
 	}
 }
 
-// The daemon GC decides whether a task workdir can be reclaimed from two fields
-// of the gc-check response, and the SERVER owns what goes in both.
+// The daemon GC decides whether a task workdir can be reclaimed by testing the
+// issue status against the terminal set — `gc.go:509` compares it to
+// "done"/"cancelled", and `isKnownIssueStatus` is a hardcoded switch over the 7
+// built-ins. Neither knows custom statuses exist, and it must stay that way: an
+// installed daemon has no database, and daemons predating MUL-6243 keep running
+// against upgraded servers.
 //
-//   - `category` is the real answer: the four-value lifecycle a current daemon
-//     tests for terminality (issueGCLifecycle in daemon/gc.go).
-//   - `status` is the legacy seven-value enum. Installed daemons match it
-//     literally against the built-ins and fail closed on anything else, so a
-//     custom status has to be projected back onto that vocabulary here.
-//
-// Handing back the raw stored key instead breaks both kinds of daemon:
+// So the normalization is the SERVER's job. Both gc-check endpoints resolve the
+// stored key to its category before answering. Without that:
 //
 //   - an issue parked on a `done`-category custom status is never terminal, so
 //     its workdir is retained forever, and
 //   - `isKnownIssueStatus` rejects the raw key, silently disabling the
-//     GCCompletedTaskTTL full-cleanup path for that issue (MUL-7364).
-func TestIssueGCChecksReportWireStatusNotRawCustomStatus(t *testing.T) {
+//     GCCompletedTaskTTL full-cleanup path for that issue.
+func TestIssueGCChecksReportCategoryNotRawCustomStatus(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
@@ -5199,77 +4306,52 @@ func TestIssueGCChecksReportWireStatusNotRawCustomStatus(t *testing.T) {
 		"status": humanReview.Key, "priority": "medium", "number": 92502,
 	})
 
-	// An installed daemon rejects anything outside the 7 built-in keys, so a
-	// status it cannot recognize disables full cleanup however correct it looks.
-	wantLegacyEnum := func(t *testing.T, status string) {
-		t.Helper()
-		for _, key := range issuestatus.Canonical() {
-			if status == key {
-				return
-			}
-		}
-		t.Errorf("status %q is outside the legacy seven-value enum — isKnownIssueStatus rejects it, silently disabling the GCCompletedTaskTTL full-cleanup path", status)
-	}
-
-	type wire struct{ status, category string }
-
 	t.Run("batch endpoint", func(t *testing.T) {
-		req := newOwnerDaemonRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/issues/gc-check",
-			map[string]any{"issue_ids": []string{doneID, openID}})
+		req := newDaemonTokenRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/issues/gc-check",
+			map[string]any{"issue_ids": []string{doneID, openID}}, testWorkspaceID, "legit-daemon")
 		req = withURLParam(req, "workspaceId", testWorkspaceID)
 
 		var resp struct {
 			Issues []struct {
-				ID       string `json:"id"`
-				Found    bool   `json:"found"`
-				Status   string `json:"status"`
-				Category string `json:"category"`
+				ID     string `json:"id"`
+				Found  bool   `json:"found"`
+				Status string `json:"status"`
 			} `json:"issues"`
 		}
 		testutil.Call(t, testHandler.BatchIssueGCCheck, req).Want(http.StatusOK).JSON(&resp)
 
-		byID := map[string]wire{}
+		byID := map[string]string{}
 		for _, issue := range resp.Issues {
 			if !issue.Found {
 				t.Fatalf("issue %s not found", issue.ID)
 			}
-			wantLegacyEnum(t, issue.Status)
-			byID[issue.ID] = wire{issue.Status, issue.Category}
+			byID[issue.ID] = issue.Status
 		}
-		if got, want := byID[doneID], (wire{issuestatus.Done, issuestatus.CategoryDone}); got != want {
-			t.Errorf("done-category custom status reported as %+v, want %+v — the daemon would keep this workdir forever", got, want)
+		// The category, never the stored key — the daemon's terminal test is a
+		// literal string comparison and has no way to resolve one.
+		if byID[doneID] != issuestatus.Done {
+			t.Errorf("done-category custom status reported as %q, want %q — the daemon would keep this workdir forever",
+				byID[doneID], issuestatus.Done)
 		}
-		if got, want := byID[openID], (wire{issuestatus.InProgress, issuestatus.CategoryStarted}); got != want {
-			t.Errorf("nonterminal custom status reported as %+v, want %+v", got, want)
+		if byID[openID] != issuestatus.InReview {
+			t.Errorf("in_review-category custom status reported as %q, want %q",
+				byID[openID], issuestatus.InReview)
 		}
 	})
 
 	// The per-issue endpoint is the fallback older daemons still call, so it
 	// carries the same obligation.
 	t.Run("legacy per-issue endpoint", func(t *testing.T) {
-		for _, tc := range []struct {
-			name    string
-			issueID string
-			want    wire
-		}{
-			{"terminal custom status", doneID, wire{issuestatus.Done, issuestatus.CategoryDone}},
-			{"nonterminal custom status", openID, wire{issuestatus.InProgress, issuestatus.CategoryStarted}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				req := newOwnerDaemonRequest("GET", "/api/daemon/issues/"+tc.issueID+"/gc-check", nil)
-				req = withURLParam(req, "issueId", tc.issueID)
+		req := newDaemonTokenRequest("GET", "/api/daemon/issues/"+doneID+"/gc-check", nil, testWorkspaceID, "legit-daemon")
+		req = withURLParam(req, "issueId", doneID)
 
-				var resp struct {
-					Status   string `json:"status"`
-					Category string `json:"category"`
-				}
-				testutil.Call(t, testHandler.GetIssueGCCheck, req).Want(http.StatusOK).JSON(&resp)
+		var resp struct {
+			Status string `json:"status"`
+		}
+		testutil.Call(t, testHandler.GetIssueGCCheck, req).Want(http.StatusOK).JSON(&resp)
 
-				wantLegacyEnum(t, resp.Status)
-				if got := (wire{resp.Status, resp.Category}); got != tc.want {
-					t.Errorf("status/category = %+v, want %+v", got, tc.want)
-				}
-			})
+		if resp.Status != issuestatus.Done {
+			t.Errorf("status = %q, want %q", resp.Status, issuestatus.Done)
 		}
 	})
 }
@@ -5302,16 +4384,15 @@ func TestBatchIssueGCCheckReadsCatalogOnceForManyCustomStatuses(t *testing.T) {
 	}
 
 	counter := withCountingCatalog(t)
-	req := newOwnerDaemonRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/issues/gc-check",
-		map[string]any{"issue_ids": ids})
+	req := newDaemonTokenRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/issues/gc-check",
+		map[string]any{"issue_ids": ids}, testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "workspaceId", testWorkspaceID)
 
 	var resp struct {
 		Issues []struct {
-			ID       string `json:"id"`
-			Found    bool   `json:"found"`
-			Status   string `json:"status"`
-			Category string `json:"category"`
+			ID     string `json:"id"`
+			Found  bool   `json:"found"`
+			Status string `json:"status"`
 		} `json:"issues"`
 	}
 	testutil.Call(t, testHandler.BatchIssueGCCheck, req).Want(http.StatusOK).JSON(&resp)
@@ -5320,16 +4401,16 @@ func TestBatchIssueGCCheckReadsCatalogOnceForManyCustomStatuses(t *testing.T) {
 	// also score zero on the counters below.
 	byID := map[string]string{}
 	for _, issue := range resp.Issues {
-		byID[issue.ID] = issue.Status + "/" + issue.Category
+		byID[issue.ID] = issue.Status
 	}
 	for _, id := range ids[:2] {
-		if want := issuestatus.Done + "/" + issuestatus.CategoryDone; byID[id] != want {
-			t.Fatalf("issue %s reported %q, want %q", id, byID[id], want)
+		if byID[id] != issuestatus.Done {
+			t.Fatalf("issue %s reported %q, want %q", id, byID[id], issuestatus.Done)
 		}
 	}
 	for _, id := range ids[2:4] {
-		if want := issuestatus.InProgress + "/" + issuestatus.CategoryStarted; byID[id] != want {
-			t.Fatalf("issue %s reported %q, want %q", id, byID[id], want)
+		if byID[id] != issuestatus.InReview {
+			t.Fatalf("issue %s reported %q, want %q", id, byID[id], issuestatus.InReview)
 		}
 	}
 
@@ -5354,35 +4435,13 @@ func TestBatchIssueGCCheckReadsNoCatalogForBuiltInStatuses(t *testing.T) {
 	}
 
 	counter := withCountingCatalog(t)
-	req := newOwnerDaemonRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/issues/gc-check",
-		map[string]any{"issue_ids": ids})
+	req := newDaemonTokenRequest("POST", "/api/daemon/workspaces/"+testWorkspaceID+"/issues/gc-check",
+		map[string]any{"issue_ids": ids}, testWorkspaceID, "legit-daemon")
 	req = withURLParam(req, "workspaceId", testWorkspaceID)
 	testutil.Call(t, testHandler.BatchIssueGCCheck, req).Want(http.StatusOK)
 
 	if counter.entryReads != 0 || counter.keyReads != 0 {
 		t.Fatalf("built-in batch read the catalog (%d entry, %d key), want 0 — a built-in key IS its own category",
 			counter.entryReads, counter.keyReads)
-	}
-}
-
-func TestDaemonRegister_ProfileUsesStoredRuntimeIdentity(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-	profileID := insertRuntimeProfileFixture(t, ctx, "Custom OMP", "pi", "wrapper")
-	if _, err := testPool.Exec(ctx, `UPDATE runtime_profile SET runtime_type = 'omp', daemon_id = 'test-omp-profile' WHERE id = $1`, profileID); err != nil {
-		t.Fatal(err)
-	}
-	req := newOwnerDaemonRequest("POST", "/api/daemon/register", map[string]any{
-		"workspace_id": testWorkspaceID, "daemon_id": "test-omp-profile", "device_name": "test-device",
-		"runtimes": []map[string]any{{"name": "Custom OMP", "type": "pi", "profile_id": profileID, "status": "online"}},
-	})
-	testutil.Call(t, testHandler.DaemonRegister, req).Want(http.StatusOK)
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteRuntimesWhere(`profile_id = $1`), profileID) })
-	var provider string
-	dbfx.QueryRow(t, `SELECT provider FROM agent_runtime WHERE profile_id = $1`, profileID).Scan(&provider)
-	if provider != "omp" {
-		t.Fatalf("provider = %q, want stored omp identity", provider)
 	}
 }

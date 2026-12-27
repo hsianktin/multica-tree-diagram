@@ -3,20 +3,22 @@
 import { useEffect, useRef } from "react";
 import {
   registerSystemNotificationClickHandler,
-  systemNotificationPath,
+  type SystemNotificationPayload,
 } from "@multica/core/platform";
+import { paths } from "@multica/core/paths";
 import { useNavigation } from "@multica/views/navigation";
 
 /**
- * Routes browser notification clicks to the source workspace's inbox or chat.
- * The web counterpart of the desktop `DesktopInboxBridge`:
+ * Routes browser notification clicks to the source workspace's inbox, focused
+ * on the clicked item. The web counterpart of the desktop `DesktopInboxBridge`:
  * desktop receives the click via Electron IPC, web wires it through the
  * Notification API's `onclick` (registered here into the core singleton).
  *
  * The route uses the `slug` the notification was emitted with — the SOURCE
- * workspace — not the active one, so a click always opens the right target even
+ * workspace — not the active one, so a click always opens the right inbox even
  * after the user switches workspaces (#3766). An empty slug (unresolved
- * source) is ignored. The destination handles its own mark-read behavior.
+ * source) is ignored. Marking the row read is handled by InboxPage's
+ * selected-item effect, which covers the `?issue=` URL-param path.
  */
 export function WebNotificationBridge() {
   const { push } = useNavigation();
@@ -29,9 +31,10 @@ export function WebNotificationBridge() {
 
   useEffect(() => {
     registerSystemNotificationClickHandler(
-      (payload) => {
-        const path = systemNotificationPath(payload);
-        if (path) pushRef.current(path);
+      ({ slug, issueKey }: SystemNotificationPayload) => {
+        if (!slug) return;
+        const inboxPath = `${paths.workspace(slug).inbox()}?issue=${encodeURIComponent(issueKey)}`;
+        pushRef.current(inboxPath);
       },
     );
     return () => registerSystemNotificationClickHandler(null);

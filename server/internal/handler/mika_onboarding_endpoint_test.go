@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -63,7 +62,7 @@ func countSessionTasks(t *testing.T, sessionID string) int {
 func cleanupSessionTasks(t *testing.T, sessionID string) {
 	t.Helper()
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteTasksWhere(`chat_session_id = $1`), sessionID)
+		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE chat_session_id = $1`, sessionID)
 	})
 }
 

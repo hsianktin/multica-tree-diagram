@@ -1,0 +1,1 @@
+DROP TABLE proposition_node_reference;

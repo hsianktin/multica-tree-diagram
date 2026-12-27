@@ -1,6 +1,11 @@
 import { test, expect } from "@playwright/test";
-import { createTestApi, loginAsDefault, waitForPageText } from "./helpers";
+import { createTestApi, waitForPageText } from "./helpers";
 import type { TestApiClient } from "./fixtures";
+
+if (process.env.PLAYWRIGHT_CHROMIUM_PATH) {
+  test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } });
+}
+test.use({ locale: "en-US" });
 
 test.describe("Comments", () => {
   let api: TestApiClient;
@@ -12,8 +17,19 @@ test.describe("Comments", () => {
     api = await createTestApi();
     issueTitle = "E2E Comment Test " + Date.now();
     const issue = await api.createIssue(issueTitle);
-    issueId = issue.id;
-    workspaceSlug = await loginAsDefault(page);
+    // The canonical route: opening by UUID redirects and remounts the composer.
+    issueId = issue.identifier;
+    const workspace = (await api.getWorkspaces()).find((item) => item.id === issue.workspace_id);
+    expect(workspace).toBeDefined();
+    workspaceSlug = workspace!.slug;
+    // The mobile Issues list has different controls. Navigate directly to
+    // the fixture issue rather than waiting for the desktop list's toolbar.
+    const token = api.getToken();
+    expect(token).toBeTruthy();
+    await page.addInitScript((value) => {
+      if (value) localStorage.setItem("multica_token", value);
+      localStorage.setItem("multica:chat:isOpen", "false");
+    }, token);
   });
 
   test.afterEach(async () => {
@@ -37,8 +53,11 @@ test.describe("Comments", () => {
 
     // Type a comment
     const commentText = "E2E comment " + Date.now();
-    const editor = page.locator('[data-mc="comment-composer"] [contenteditable="true"]');
+    const editor = page
+      .locator('.ProseMirror[data-placeholder="Leave a comment..."], .ProseMirror:has([data-placeholder="Leave a comment..."])')
+      .first();
     await expect(editor).toBeVisible();
+    await editor.click({ force: true });
     await editor.fill(commentText);
 
     await page.keyboard.press("ControlOrMeta+Enter");
@@ -49,35 +68,36 @@ test.describe("Comments", () => {
     });
   });
 
-  test("inline code keeps the paragraph rhythm and wrapped borders apart", async ({ page }) => {
-    const lines = ["First line", "Second line", "Read `config.json`", "Run `pnpm test`", "Last line"];
-    const path = "long_directory_name/".repeat(12) + "config.json";
-    const comment = await api.createComment(issueId, `${lines.join("  \n")}\n\n\`${path}\``);
-    await page.goto(`/${workspaceSlug}/issues/${issueId}`);
-    const body = page.locator(`[data-comment-content="${comment.id}"]`);
-    const wrapped = body.locator("code").filter({ hasText: path });
-    await expect(wrapped).toBeVisible();
+  for (const layout of [
+    { name: "desktop", width: 1200, hasTouch: false, expectedSize: "14px" },
+    { name: "narrow", width: 390, hasTouch: false, expectedSize: "16px" },
+    { name: "touch tablet", width: 1024, hasTouch: true, expectedSize: "16px" },
+  ]) {
+    test.describe(layout.name, () => {
+      test.use({ viewport: { width: layout.width, height: 844 }, hasTouch: layout.hasTouch });
 
-    const steps = await body.evaluate(async (el) => {
-      await document.fonts.ready;
-      // Each break uses the same prose font, so their offsets track the baselines.
-      const tops = Array.from(el.querySelectorAll("br"), (br) => br.getBoundingClientRect().top);
-      return tops.slice(1).map((top, i) => top - tops[i]!);
+      test("placeholder typography stays stable while activating the comment editor", async ({ page }) => {
+        await page.goto(`/${workspaceSlug}/issues/${issueId}`, { waitUntil: "domcontentloaded" });
+        const shell = page.getByTestId("comment-composer-shell");
+        const placeholder = shell.locator("p");
+        await expect(placeholder).toHaveText("Leave a comment...");
+
+        const before = await placeholder.evaluate((element) => {
+          const style = getComputedStyle(element);
+          return { fontSize: style.fontSize, lineHeight: style.lineHeight, fontWeight: style.fontWeight };
+        });
+        await shell.click();
+        const empty = page.getByTestId("issue-comment-composer").locator(".ProseMirror .is-editor-empty").first();
+        await expect(empty).toBeVisible();
+        const after = await empty.evaluate((element) => {
+          const style = getComputedStyle(element, "::before");
+          return { fontSize: style.fontSize, lineHeight: style.lineHeight, fontWeight: style.fontWeight };
+        });
+        expect(before.fontSize).toBe(layout.expectedSize);
+        expect(after).toEqual(before);
+      });
     });
-    expect(steps).toHaveLength(3);
-    for (const step of steps.slice(1)) expect(Math.abs(step - steps[0]!)).toBeLessThanOrEqual(1);
-
-    // Default, smallest compact text, and a theme that adds vertical padding.
-    for (const style of ["", "--content-scale: calc(12 / 14); --content-leading: 1.5", "--code-padding: 2px 6px"]) {
-      const gaps = await wrapped.evaluate((code, style) => {
-        code.closest<HTMLElement>(".rich-text-editor")!.style.cssText = style;
-        const rects = Array.from(code.getClientRects());
-        return rects.slice(1).map((rect, i) => rect.top - rects[i]!.bottom);
-      }, style);
-      expect(gaps.length).toBeGreaterThan(0);
-      expect(Math.min(...gaps), style).toBeGreaterThan(0);
-    }
-  });
+  }
 
   test("comment submit button is disabled when empty", async ({ page }) => {
     await page.goto(`/${workspaceSlug}/issues/${issueId}`, { waitUntil: "domcontentloaded" });
@@ -90,7 +110,8 @@ test.describe("Comments", () => {
     // hold in shell form too, no activation needed.
     const shell = page.getByTestId("comment-composer-shell");
     await expect(shell).toBeVisible();
-    const composer = page.locator('[data-mc="comment-composer"]');
-    await expect(composer.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    const composer = shell.locator("xpath=ancestor::div[contains(@class, 'rounded-lg')][1]");
+    const submitBtn = composer.locator("button:has(svg.lucide-arrow-up)").last();
+    await expect(submitBtn).toBeDisabled();
   });
 });

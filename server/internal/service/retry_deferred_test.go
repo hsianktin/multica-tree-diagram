@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,8 +10,120 @@ import (
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
-	"github.com/multica-ai/multica/server/pkg/protocol"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
+
+func TestStep5UnavailableSchedule(t *testing.T) {
+	const reason = string(taskfailure.ReasonAgentProviderServerError)
+	for i, seconds := range []time.Duration{30, 60, 120, 240, 480, 960, 1200, 1200} {
+		if got := retryDelayForAttempt(reason, int32(i+1)); got != seconds*time.Second {
+			t.Errorf("after attempt %d: got %v, want %ds", i+1, got, seconds)
+		}
+	}
+	for _, message := range []string{"503: upstream unavailable", "HTTP 503", "OpenAI API error (503): service unavailable"} {
+		if !retryCandidate(taskfailure.Classify(message).String(), message) {
+			t.Errorf("missed provider response %q", message)
+		}
+	}
+	for _, message := range []string{"500: service unavailable", "5030", "trace_id=503", "upstream timeout after 503 ms"} {
+		if retryCandidate(reason, message) {
+			t.Errorf("treated %q as HTTP 503", message)
+		}
+	}
+}
+
+func TestStep5UnavailableRetry(t *testing.T) {
+	pool := newResolveOriginatorPool(t)
+	ctx := context.Background()
+	ws, user, _, issue := seedAttributionFixture(t, pool)
+	fx := testutil.New(pool, ws, user)
+	runtimeID := fx.Runtime(t, "pi", testutil.Cols{"provider": "pi"})
+	agentID := fx.Agent(t, "worker", runtimeID, testutil.Cols{"model": "stepfun/step-5"})
+	q := db.New(pool)
+	svc := NewTaskService(q, pool, nil, events.New())
+	const unavailable = `503: {"message":"Upstream service unavailable","type":"server_error"}`
+	const reason = string(taskfailure.ReasonAgentProviderServerError)
+	newTask := func(t *testing.T, attempt, budget int32) pgtype.UUID {
+		id := fx.Task(t, agentID, testutil.Cols{
+			"runtime_id": runtimeID, "issue_id": issue, "status": "running",
+			"attempt": attempt, "max_attempts": budget,
+		})
+		fx.Cleanup(t, "DELETE FROM agent_task_queue WHERE parent_task_id=$1", id)
+		return util.MustParseUUID(id)
+	}
+
+	t.Run("deferred until due and resumes once", func(t *testing.T) {
+		parent := newTask(t, 1, 2)
+		start := time.Now().Truncate(time.Microsecond)
+		if _, err := svc.FailTask(ctx, parent, unavailable, "sess", "/work", "", "", false, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		var id pgtype.UUID
+		fx.QueryRow(t, "SELECT id FROM agent_task_queue WHERE parent_task_id=$1", parent).Scan(&id)
+		child, err := q.GetAgentTask(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if child.Status != "deferred" || child.Attempt != 2 || child.MaxAttempts != 8 ||
+			!child.FireAt.Valid || child.FireAt.Time.Before(start.Add(30*time.Second)) ||
+			child.FireAt.Time.After(time.Now().Add(30*time.Second)) {
+			t.Fatalf("retry %s %d/%d at %v", child.Status, child.Attempt, child.MaxAttempts, child.FireAt)
+		}
+		if child.SessionID.String != "sess" || child.WorkDir.String != "/work" || child.ForceFreshSession {
+			t.Fatal("retry lost session or work directory")
+		}
+		runtime := util.MustParseUUID(runtimeID)
+		if early, err := svc.ClaimTaskForRuntime(ctx, runtime, false); err != nil || early != nil {
+			t.Fatalf("early claim = %v, %v", early, err)
+		}
+		fx.Exec(t, "UPDATE agent_task_queue SET fire_at=now()-interval '1 second' WHERE id=$1", id)
+		claimed, err := svc.ClaimTaskForRuntime(ctx, runtime, false)
+		if err != nil || claimed == nil || claimed.ID != id {
+			t.Fatalf("due claim = %v, %v", claimed, err)
+		}
+		if _, err := svc.StartTask(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.CompleteTask(ctx, id, []byte(`{}`), "sess", "/work", "", false, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if fx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE parent_task_id=$1", id) != 0 {
+			t.Fatal("unexpected retry after success")
+		}
+	})
+
+	for _, tc := range []struct {
+		name, model, message string
+		attempt, budget      int32
+		want                 time.Duration
+	}{
+		{"second failure", "stepfun/step-5", "HTTP 503 Service Unavailable", 2, 8, time.Minute},
+		{"last retry", "stepfun/step-5", unavailable, 7, 8, 20 * time.Minute},
+		{"exhausted", "stepfun/step-5", unavailable, 8, 8, 0},
+		{"disabled", "stepfun/step-5", unavailable, 1, 1, 0},
+		{"other model", "stepfun/step-5-mini", unavailable, 1, 2, 0},
+		{"other status", "stepfun/step-5", "500: request lasted 1503ms", 1, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx.Exec(t, "UPDATE agent SET model=$1 WHERE id=$2", tc.model, agentID)
+			id := newTask(t, tc.attempt, tc.budget)
+			fx.Exec(t, "UPDATE agent_task_queue SET status='failed', failure_reason=$1, error=$2 WHERE id=$3", reason, tc.message, id)
+			parent, err := q.GetAgentTask(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now().Truncate(time.Microsecond)
+			child, err := svc.MaybeRetryFailedTask(ctx, parent)
+			if err != nil || (child != nil) != (tc.want > 0) {
+				t.Fatalf("retry created=%t, want delay=%v, err=%v", child != nil, tc.want, err)
+			}
+			if child != nil && (!child.FireAt.Valid || child.FireAt.Time.Before(start.Add(tc.want)) ||
+				child.FireAt.Time.After(time.Now().Add(tc.want))) {
+				t.Fatalf("fire_at=%v, want delay=%v", child.FireAt, tc.want)
+			}
+		})
+	}
+}
 
 // TestCreateRetryTaskFireAtControlsDeferral locks in the SQL half of the
 // three-tier provider_network schedule (MUL-4910): CreateRetryTask inserts a
@@ -43,7 +154,7 @@ func TestCreateRetryTaskFireAtControlsDeferral(t *testing.T) {
 		t.Fatalf("insert parent task: %v", err)
 	}
 	t.Cleanup(func() {
-		pool.Exec(context.Background(), testutil.DeleteTasksWhere(`parent_task_id = $1 OR id = $1`), parentID)
+		pool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE parent_task_id = $1 OR id = $1`, parentID)
 	})
 
 	cases := []struct {
@@ -66,7 +177,7 @@ func TestCreateRetryTaskFireAtControlsDeferral(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateRetryTask: %v", err)
 			}
-			t.Cleanup(func() { pool.Exec(context.Background(), testutil.DeleteTaskByID, child.ID) })
+			t.Cleanup(func() { pool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id = $1`, child.ID) })
 
 			if child.Status != tc.wantStatus {
 				t.Errorf("status = %q, want %q", child.Status, tc.wantStatus)
@@ -96,10 +207,7 @@ func TestCreateRetryTaskFireAtControlsDeferral(t *testing.T) {
 // promote or claim it even after fire_at is due, and a fresh online heartbeat
 // releases that exact child without consuming another retry.
 func TestRuntimeOfflineRetryWaitsForHealthyRuntime(t *testing.T) {
-	sharedPool := newResolveOriginatorPool(t)
-	// Other packages sweep offline runtimes across all workspaces. Keep this
-	// deliberately stale fixture isolated until its own failure creates a retry.
-	pool := testutil.IsolatedDB(t, sharedPool.Config().ConnString())
+	pool := newResolveOriginatorPool(t)
 	ctx := context.Background()
 	q := db.New(pool)
 	_, _, agentID, issueID := seedAttributionFixture(t, pool)
@@ -124,7 +232,7 @@ func TestRuntimeOfflineRetryWaitsForHealthyRuntime(t *testing.T) {
 		t.Fatalf("insert parent task: %v", err)
 	}
 	t.Cleanup(func() {
-		pool.Exec(context.Background(), testutil.DeleteTasksWhere(`parent_task_id = $1 OR id = $1`), parentID)
+		pool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE parent_task_id = $1 OR id = $1`, parentID)
 	})
 
 	svc := NewTaskService(q, pool, nil, events.New())
@@ -147,7 +255,7 @@ func TestRuntimeOfflineRetryWaitsForHealthyRuntime(t *testing.T) {
 		t.Fatalf("make retry due: %v", err)
 	}
 
-	claimed, err := svc.ClaimTaskForRuntime(ctx, util.MustParseUUID(runtimeID))
+	claimed, err := svc.ClaimTaskForRuntime(ctx, util.MustParseUUID(runtimeID), false)
 	if err != nil {
 		t.Fatalf("claim while offline: %v", err)
 	}
@@ -164,7 +272,7 @@ func TestRuntimeOfflineRetryWaitsForHealthyRuntime(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE agent_runtime SET status='online', last_seen_at=now() WHERE id=$1`, runtimeID); err != nil {
 		t.Fatalf("restore runtime heartbeat: %v", err)
 	}
-	claimed, err = svc.ClaimTaskForRuntime(ctx, util.MustParseUUID(runtimeID))
+	claimed, err = svc.ClaimTaskForRuntime(ctx, util.MustParseUUID(runtimeID), false)
 	if err != nil {
 		t.Fatalf("claim after reconnect: %v", err)
 	}
@@ -317,7 +425,7 @@ func TestFailTaskProviderNetworkBudget(t *testing.T) {
 				t.Fatalf("insert parent task: %v", err)
 			}
 			t.Cleanup(func() {
-				pool.Exec(context.Background(), testutil.DeleteTasksWhere(`parent_task_id = $1 OR id = $1`), parentID)
+				pool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE parent_task_id = $1 OR id = $1`, parentID)
 			})
 
 			if _, err := svc.FailTask(ctx, parentID, "API Error: Connection closed mid-response.", "src-session", "/tmp/src-workdir", "", "agent_error.provider_network", false, "", ""); err != nil {
@@ -351,48 +459,6 @@ func TestFailTaskProviderNetworkBudget(t *testing.T) {
 			gotDeferred := childStatus == "deferred"
 			if gotDeferred != tc.wantDeferred {
 				t.Errorf("child status = %q, want deferred=%v", childStatus, tc.wantDeferred)
-			}
-		})
-	}
-}
-
-func TestFailTaskTraeDisconnectNeedsToolHistory(t *testing.T) {
-	const disconnect = `traecli session/prompt failed: session/prompt: Internal error (code=-32603, data={"message":"stream disconnected before completion: llm response empty stream","trae_stream_errors":[{"trae_error_info":{"response_stream_disconnected":{"http_status_code":null}}}]})`
-	pool := newResolveOriginatorPool(t)
-	ws, user, agentID, _ := seedAttributionFixture(t, pool)
-	fx := testutil.New(pool, ws, user)
-	svc := NewTaskService(db.New(pool), pool, nil, events.New())
-	var runtimeID string
-	fx.QueryRow(t, `SELECT runtime_id FROM agent WHERE id = $1`, agentID).Scan(&runtimeID)
-	// Filtering this one eats the rest of the JSON after "SECRET=", so it only
-	// reads as a Trae disconnect before that.
-	withSecret := strings.Replace(disconnect, `data={`, `data={"hint":"SECRET=abc",`, 1)
-	for _, tc := range []struct {
-		name, reason       string
-		diagnostic         string
-		noToolCallsStarted bool
-		wantChildren       int
-	}{
-		{"missing history from an older daemon", "agent_error.provider_server_error", disconnect, false, 0},
-		{"network classification alone", "agent_error.provider_network", disconnect, false, 0},
-		{"diagnostic holding a credential", "agent_error.provider_network", withSecret, false, 0},
-		{"verified tool-free turn", "agent_error.provider_network", disconnect, true, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issue := fx.Issue(t, tc.name)
-			id := fx.Task(t, agentID, testutil.Cols{"runtime_id": runtimeID, "issue_id": issue, "status": "running", "max_attempts": 2})
-			t.Cleanup(func() { fx.Exec(t, testutil.DeleteTasksWhere(`parent_task_id = $1`), id) })
-			failed, _, err := svc.FailTaskWithTransition(context.Background(), util.MustParseUUID(id), protocol.TaskFailRequest{
-				Error: tc.diagnostic, SessionID: "test-session", FailureReason: tc.reason, NoToolCallsStarted: tc.noToolCallsStarted,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if failed.Status != "failed" || failed.FailureReason.String != "agent_error.provider_network" {
-				t.Fatalf("parent = %s / %s", failed.Status, failed.FailureReason.String)
-			}
-			if got := fx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE parent_task_id = $1`, id); got != tc.wantChildren {
-				t.Fatalf("retry children = %d, want %d", got, tc.wantChildren)
 			}
 		})
 	}

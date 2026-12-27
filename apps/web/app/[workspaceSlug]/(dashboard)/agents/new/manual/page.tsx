@@ -1,4 +1,4 @@
-import { ManualCreateAgentPage } from "@multica/views/agents/manual-create-agent-page";
+import { ManualCreateAgentPage } from "@multica/views/agents";
 
 export default function NewAgentManualRoute() {
   return <ManualCreateAgentPage />;

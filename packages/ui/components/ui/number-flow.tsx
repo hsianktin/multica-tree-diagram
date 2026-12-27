@@ -1,29 +1,23 @@
 "use client"
 
 import NumberFlowPrimitive, {
-  continuous,
   NumberFlowGroup,
   type NumberFlowProps,
 } from "@number-flow/react"
 
-import { useUIReducedMotion } from "../../lib/reduced-motion"
 import { cn } from "../../lib/utils"
 
 function NumberFlow({
   className,
   isolate = true,
   respectMotionPreference = true,
-  animated,
   ...props
 }: NumberFlowProps) {
-  const reducedMotion = useUIReducedMotion()
-  const effectiveAnimated = animated === undefined ? !reducedMotion : animated && !reducedMotion
   return (
     <NumberFlowPrimitive
       className={cn("tabular-nums", className)}
       isolate={isolate}
       respectMotionPreference={respectMotionPreference}
-      animated={effectiveAnimated}
       {...props}
     />
   )
@@ -162,7 +156,6 @@ function CappedNumberFlow({
 export {
   CappedNumberFlow,
   CompactNumberFlow,
-  continuous,
   CurrencyNumberFlow,
   NumberFlow,
   NumberFlowGroup,

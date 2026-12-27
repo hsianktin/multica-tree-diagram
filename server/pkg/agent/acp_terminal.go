@@ -146,7 +146,6 @@ func (c *hermesClient) acpTerminalCreate(params json.RawMessage) (map[string]any
 		}
 		env = append(env, item.Name+"="+item.Value)
 	}
-	env = withOwnerRunScope(c.terminalOwner, env)
 
 	var cmd *exec.Cmd
 	if len(p.Args) > 0 {
@@ -171,7 +170,6 @@ func (c *hermesClient) acpTerminalCreate(params json.RawMessage) (map[string]any
 	if err := startOwnedProcessTree(cmd, c.cfg.Logger); err != nil {
 		return nil, fmt.Errorf("terminal/create start: %w", err)
 	}
-	joinRunScope(c.terminalOwner, cmd)
 
 	id := c.nextACPTerminalID()
 	c.terminalMu.Lock()

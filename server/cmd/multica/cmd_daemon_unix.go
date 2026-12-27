@@ -26,6 +26,16 @@ func daemonSysProcAttr(_ bool) *syscall.SysProcAttr {
 // no-op on Unix.
 func isAccessDeniedSpawnErr(_ error) bool { return false }
 
+// replaceDaemonProcess swaps the running foreground daemon for the updated
+// binary without changing its PID. Keeping the PID is essential for process
+// supervisors such as systemd: spawning a successor and returning makes the
+// supervisor observe the original main process exit, then start a competing
+// daemon while the untracked successor still owns the health port.
+func replaceDaemonProcess(path string, args []string) (bool, error) {
+	argv := append([]string{path}, args...)
+	return true, syscall.Exec(path, argv, os.Environ())
+}
+
 func notifyShutdownContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
 }

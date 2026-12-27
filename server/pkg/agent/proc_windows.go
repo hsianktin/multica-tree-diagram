@@ -104,8 +104,7 @@ func startOwnedProcessTree(cmd *exec.Cmd, logger *slog.Logger) error {
 	cmd.SysProcAttr.CreationFlags |= createSuspended
 
 	if err := cmd.Start(); err != nil {
-		// An over-long command line is reported as ErrArgvLimitExceeded.
-		return wrapArgvLimitError(err)
+		return err
 	}
 
 	if err := ownProcessTree(cmd); err != nil && logger != nil {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@testing-library/react";
 import {
   EMPTY_AGENT_DRAFT,
   toStoredAgentDraft,
@@ -21,12 +21,11 @@ function seedStoredDraft(owner: string, name: string) {
   });
 }
 
-async function mountSync(duplicateId: string | null, draft: AgentDraft) {
+function mountSync(duplicateId: string | null, draft: AgentDraft) {
   const setDraft = vi.fn();
   const view = renderHook(() =>
     useManualDraftSync({ duplicateId, draft, setDraft, ready: true }),
   );
-  await act(async () => {});
   return { setDraft, view };
 }
 
@@ -36,26 +35,10 @@ afterEach(() => {
 });
 
 describe("useManualDraftSync", () => {
-  it("waits for workspace rehydration on a cold load", async () => {
-    const defaultAvatarUrl = "/api/agent-avatars/v1/42.png";
-    queueMicrotask(() => {
-      useManualAgentDraftStore.getState().setDraft({
-        byOwner: {
-          blank: {
-            runtimeId: "rt",
-            draft: toStoredAgentDraft({ ...EMPTY_AGENT_DRAFT, name: "Atlas", defaultAvatarUrl }, null),
-          },
-        },
-      });
-    });
-    const { setDraft } = await mountSync(null, EMPTY_AGENT_DRAFT);
-    expect(setDraft).toHaveBeenCalledWith(expect.objectContaining({ name: "Atlas", defaultAvatarUrl }));
-  });
-
-  it("restores the draft belonging to this flow", async () => {
+  it("restores the draft belonging to this flow", () => {
     seedStoredDraft("duplicate:agent-A", "Half-finished copy of A");
 
-    const { setDraft } = await mountSync("agent-A", EMPTY_AGENT_DRAFT);
+    const { setDraft } = mountSync("agent-A", EMPTY_AGENT_DRAFT);
 
     expect(setDraft).toHaveBeenCalledTimes(1);
     expect(setDraft.mock.calls[0]?.[0]).toMatchObject({
@@ -66,10 +49,10 @@ describe("useManualDraftSync", () => {
 
   // The regression: opening a second flow used to write its own blank form over
   // the first one's slot, destroying it before the user typed anything.
-  it("does not touch another flow's draft when it opens", async () => {
+  it("does not touch another flow's draft when it opens", () => {
     seedStoredDraft("duplicate:agent-A", "Half-finished copy of A");
 
-    const { setDraft } = await mountSync(null, EMPTY_AGENT_DRAFT);
+    const { setDraft } = mountSync(null, EMPTY_AGENT_DRAFT);
 
     expect(setDraft).not.toHaveBeenCalled();
     expect(
@@ -78,10 +61,10 @@ describe("useManualDraftSync", () => {
     ).toBe("Half-finished copy of A");
   });
 
-  it("does not adopt another flow's draft either", async () => {
+  it("does not adopt another flow's draft either", () => {
     seedStoredDraft("duplicate:agent-A", "Half-finished copy of A");
 
-    const { setDraft } = await mountSync("agent-B", EMPTY_AGENT_DRAFT);
+    const { setDraft } = mountSync("agent-B", EMPTY_AGENT_DRAFT);
 
     expect(setDraft).not.toHaveBeenCalled();
     expect(
@@ -90,10 +73,10 @@ describe("useManualDraftSync", () => {
     ).toBe("Half-finished copy of A");
   });
 
-  it("stores this flow's own edits beside the others", async () => {
+  it("stores this flow's own edits beside the others", () => {
     seedStoredDraft("duplicate:agent-A", "Half-finished copy of A");
 
-    await mountSync(null, { ...EMPTY_AGENT_DRAFT, name: "A blank one" });
+    mountSync(null, { ...EMPTY_AGENT_DRAFT, name: "A blank one" });
 
     const byOwner = useManualAgentDraftStore.getState().draft.byOwner;
     expect(byOwner.blank?.draft.name).toBe("A blank one");

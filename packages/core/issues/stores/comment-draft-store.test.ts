@@ -52,6 +52,38 @@ describe("comment draft store — attachments in the draft", () => {
     useCommentDraftStore.setState({ drafts: {} });
   });
 
+  it("keeps a reply with its draft and uploads until explicitly cancelled", () => {
+    const { setDraft, setReply, setAttachments, getAttachments, getDraft } = useCommentDraftStore.getState();
+    const key = "new:issue-1";
+    const target = { parentId: "comment-1", author: "Ada", text: "selected", isExcerpt: true };
+    setReply(key, target);
+    setDraft(key, "draft");
+    setAttachments(key, [makeAttachment("att-1")]);
+    expect(useCommentDraftStore.getState().drafts[key]?.reply).toEqual(target);
+    setReply(key);
+    expect(useCommentDraftStore.getState().drafts[key]?.reply).toBeUndefined();
+    expect(getAttachments(key)).toHaveLength(1);
+    expect(getDraft(key)).toBe("draft");
+  });
+
+  it("recovers a previous inline reply only when the main composer is free", () => {
+    const { setDraft, setReply, setAttachments, getAttachments, getDraft, clearDraft } = useCommentDraftStore.getState();
+    const key = "new:issue-1";
+    const old = "reply:issue-1:comment-1";
+    const target = { parentId: "comment-1", author: "Ada", text: "selected", isExcerpt: true };
+    setDraft(old, "previous answer");
+    setAttachments(old, [makeAttachment("att-1")]);
+    setDraft(key, "current draft");
+    expect(setReply(key, target)).toBeUndefined();
+    expect(getDraft(key)).toBe("current draft");
+    expect(getDraft(old)).toBe("previous answer");
+    clearDraft(key);
+    expect(setReply(key, target)).toBe("previous answer");
+    expect(getDraft(old)).toBeUndefined();
+    expect(getAttachments(key)).toHaveLength(1);
+    expect(getDraft(key)).toBe("previous answer");
+  });
+
   it("persists attachments alongside content under the same key", () => {
     const { setDraft, setAttachments, getDraft, getAttachments } =
       useCommentDraftStore.getState();
@@ -327,155 +359,4 @@ describe("comment draft store — upload lifecycle", () => {
     const second = useCommentDraftStore.getState().getAttachments(KEY);
     expect(first).toBe(second);
   });
-});
-
-describe("reply annotations", () => {
-  const key = "reply:issue-1:root" as const;
-  const annotation = { id: "a", sourceCommentId: "nested-agent", sourceActorName: "Emacs", quote: "Selected text", note: "A note", start: 0, prefix: "", suffix: "" };
-  beforeEach(async () => {
-    setCurrentWorkspace("annotation-tests", "ws_annotations");
-    await flush();
-    useCommentDraftStore.setState({ drafts: {} });
-  });
-  afterEach(() => setCurrentWorkspace(null, null));
-
-  it("keeps annotation-only drafts through text/upload changes and preserves the first exact reply target", () => {
-    const store = useCommentDraftStore.getState();
-    store.addAnnotation(key, annotation);
-    store.setDraft(key, "");
-    store.setAttachments(key, [makeAttachment("att")]);
-    store.appendToDraftContent(key, "uploaded link");
-    store.setAttachments(key, []);
-    store.setDraft(key, "");
-    store.addAnnotation(key, { ...annotation, id: "b", sourceCommentId: "another-agent" });
-    store.removeAnnotation(key, "a");
-    expect(store.getAnnotations(key)).toHaveLength(1);
-    expect(useCommentDraftStore.getState().drafts[key]?.replyTarget?.commentId).toBe("nested-agent");
-    store.removeAnnotation(key, "b");
-    expect(store.getDraft(key)).toBeUndefined();
-  });
-
-  it("rejects blank notes and removes cleared notes without losing the reply body", () => {
-    const store = useCommentDraftStore.getState();
-    expect(store.addAnnotation(key, { ...annotation, note: "  " })).toBeUndefined();
-    expect(useCommentDraftStore.getState().drafts[key]).toBeUndefined();
-    store.setDraft(key, "Keep reply");
-    store.addAnnotation(key, annotation);
-    store.updateAnnotation(key, annotation.id, " ");
-    expect(store.getAnnotations(key)).toHaveLength(0);
-    expect(store.getDraft(key)).toBe("Keep reply");
-    expect(useCommentDraftStore.getState().drafts[key]?.replyTarget).toBeUndefined();
-  });
-
-  it("drops legacy empty annotations and their target when restoring a draft", async () => {
-    const store = useCommentDraftStore.getState();
-    store.setDraft(key, "Keep reply");
-    store.addAnnotation(key, annotation);
-    await flush();
-    const saved = JSON.parse(localStorage.getItem("multica_comment_drafts:annotation-tests")!);
-    saved.state.drafts[key].annotations[0].note = " ";
-    localStorage.setItem("multica_comment_drafts:annotation-tests", JSON.stringify(saved));
-    useCommentDraftStore.getState().drafts = {};
-    await useCommentDraftStore.persist.rehydrate();
-    expect(store.getAnnotations(key)).toHaveLength(0);
-    expect(store.getDraft(key)).toBe("Keep reply");
-    expect(useCommentDraftStore.getState().drafts[key]?.replyTarget).toBeUndefined();
-  });
-
-  it("persists description annotations with the new comment draft without a reply target", async () => {
-    const store = useCommentDraftStore.getState();
-    store.setDraft("new:issue", "Existing draft");
-    store.addAnnotation("new:issue", { ...annotation, sourceCommentId: "description:issue" });
-    store.updateAnnotation("new:issue", annotation.id, "Description note");
-    await flush();
-    useCommentDraftStore.getState().drafts = {};
-    await useCommentDraftStore.persist.rehydrate();
-    expect(useCommentDraftStore.getState().getDraft("new:issue")).toBe("Existing draft");
-    expect(useCommentDraftStore.getState().getAnnotations("new:issue")[0]?.note).toBe("Description note");
-    expect(useCommentDraftStore.getState().drafts["new:issue"]?.replyTarget).toBeUndefined();
-    expect(useCommentDraftStore.getState().addAnnotation("edit:issue:comment", annotation)).toBeUndefined();
-  });
-
-  it("keeps chat annotation drafts without text or a reply target", () => {
-    const store = useCommentDraftStore.getState();
-    expect(store.addAnnotation("chat:session-1", { ...annotation, sourceCommentId: "message-1" })).toBe("a");
-    expect(store.getAnnotations("chat:session-1")[0]?.sourceCommentId).toBe("message-1");
-    expect(useCommentDraftStore.getState().drafts["chat:session-1"]?.replyTarget).toBeUndefined();
-    store.removeAnnotation("chat:session-1", "a");
-    expect(useCommentDraftStore.getState().drafts["chat:session-1"]).toBeUndefined();
-  });
-
-  it("reopens duplicate ranges, bounds collection, and changes identity only on actual edits", () => {
-    const store = useCommentDraftStore.getState();
-    expect(store.addAnnotation(key, annotation)).toBe("a");
-    const snapshot = useCommentDraftStore.getState().drafts[key];
-    expect(store.addAnnotation(key, { ...annotation, id: "duplicate" })).toBe("a");
-    store.updateAnnotation(key, "a", "A note");
-    store.setDraft(key, "");
-    expect(useCommentDraftStore.getState().drafts[key]).toBe(snapshot);
-    store.updateAnnotation(key, "a", "New intent");
-    expect(useCommentDraftStore.getState().drafts[key]).not.toBe(snapshot);
-    for (let i = 1; i < 20; i++) store.addAnnotation(key, { ...annotation, id: `a${i}`, start: i });
-    expect(store.addAnnotation(key, { ...annotation, id: "overflow", start: 21 })).toBeUndefined();
-    expect(store.addAnnotation("reply:other:root", { ...annotation, quote: "x".repeat(4001) })).toBeUndefined();
-    expect(store.getAnnotations(key)).toHaveLength(20);
-    expect(store.getAnnotations("reply:other:root")).toHaveLength(0);
-  });
-
-  it("restores annotation-only drafts and targets across rehydration", async () => {
-    const store = useCommentDraftStore.getState();
-    store.addAnnotation(key, annotation);
-    store.updateAnnotation(key, "a", "Saved note");
-    await flush();
-    useCommentDraftStore.getState().drafts = {};
-    await useCommentDraftStore.persist.rehydrate();
-    expect(useCommentDraftStore.getState().getAnnotations(key)[0]?.note).toBe("Saved note");
-    expect(useCommentDraftStore.getState().drafts[key]?.replyTarget?.commentId).toBe("nested-agent");
-  });
-  it("isolates annotations by workspace, expires old entries, and clears them on logout", async () => {
-    const { resetAllRegisteredDrafts } = await import("../../drafts/cleanup-registry");
-    setCurrentWorkspace("annotations-a", "ws_a");
-    await flush();
-    useCommentDraftStore.getState().addAnnotation(key, annotation);
-    setCurrentWorkspace("annotations-b", "ws_b");
-    await flush();
-    expect(useCommentDraftStore.getState().getAnnotations(key)).toHaveLength(0);
-    setCurrentWorkspace("annotations-a", "ws_a");
-    await flush();
-    expect(useCommentDraftStore.getState().getAnnotations(key)).toHaveLength(1);
-    const saved = JSON.parse(localStorage.getItem("multica_comment_drafts:annotations-a")!);
-    saved.state.drafts[key].updatedAt = Date.now() - 31 * DAY_MS;
-    localStorage.setItem("multica_comment_drafts:annotations-a", JSON.stringify(saved));
-    await useCommentDraftStore.persist.rehydrate();
-    expect(useCommentDraftStore.getState().getAnnotations(key)).toHaveLength(0);
-    useCommentDraftStore.getState().addAnnotation(key, annotation);
-    resetAllRegisteredDrafts();
-    expect(useCommentDraftStore.getState().getAnnotations(key)).toHaveLength(0);
-    setCurrentWorkspace(null, null);
-  });
-
-  it("persists an in-progress pending annotation across rehydration and clears it on dismiss or clearDraft", async () => {
-    const store = useCommentDraftStore.getState();
-    store.setPendingAnnotation(key, { annotation, existing: false });
-    expect(store.getAnnotations(key)).toHaveLength(0);
-    expect(useCommentDraftStore.getState().drafts[key]?.replyTarget).toBeUndefined();
-    expect(store.getPendingAnnotation(key)).toEqual({ annotation, existing: false });
-
-    const before = useCommentDraftStore.getState().drafts[key];
-    store.setPendingAnnotation(key, { annotation: { ...annotation }, existing: false });
-    expect(useCommentDraftStore.getState().drafts[key]).toBe(before);
-
-    await flush();
-    useCommentDraftStore.getState().drafts = {};
-    await useCommentDraftStore.persist.rehydrate();
-    expect(useCommentDraftStore.getState().getPendingAnnotation(key)).toEqual({ annotation, existing: false });
-
-    useCommentDraftStore.getState().clearPendingAnnotation(key);
-    expect(useCommentDraftStore.getState().drafts[key]).toBeUndefined();
-
-    useCommentDraftStore.getState().setPendingAnnotation(key, { annotation, existing: false });
-    useCommentDraftStore.getState().clearDraft(key);
-    expect(useCommentDraftStore.getState().getPendingAnnotation(key)).toBeUndefined();
-  });
-
 });

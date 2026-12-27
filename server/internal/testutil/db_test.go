@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 var (
@@ -21,46 +23,50 @@ const (
 )
 
 // TestMain builds the workspace the fixture builders hang off, in the same
-// shape internal/handler's TestMain builds it. Without a database the suite
-// exits green rather than red: the same contract every other DB-backed package
-// here follows, so a laptop without Postgres still runs the rest of the tree.
+// shape internal/handler's TestMain builds it. Without DATABASE_URL a missing
+// database only skips the fixture tests; with it, the package fails.
 func TestMain(m *testing.M) {
 	ctx := context.Background()
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://multica:multica@localhost:5432/multica?sslmode=disable"
-	}
+	dbURL := testdb.URL()
 
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		fmt.Printf("Skipping DB fixture tests: could not connect: %v\n", err)
-		os.Exit(m.Run())
+		os.Exit(runWithoutDatabase(m))
 	}
 	if err := pool.Ping(ctx); err != nil {
 		fmt.Printf("Skipping DB fixture tests: database not reachable: %v\n", err)
 		pool.Close()
-		os.Exit(m.Run())
+		os.Exit(runWithoutDatabase(m))
 	}
 
 	if err := seedFixtureWorkspace(ctx, pool); err != nil {
 		fmt.Printf("Skipping DB fixture tests: seed failed: %v\n", err)
 		pool.Close()
-		os.Exit(m.Run())
+		os.Exit(runWithoutDatabase(m))
 	}
 	testPool = pool
 
 	code := m.Run()
-	_, _ = pool.Exec(ctx, DeleteWorkspaceBySlug, fixtureSlug)
-	_, _ = pool.Exec(ctx, DeleteUserByEmail, fixtureEmail)
+	_, _ = pool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, fixtureSlug)
+	_, _ = pool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, fixtureEmail)
 	pool.Close()
 	os.Exit(code)
 }
 
+func runWithoutDatabase(m *testing.M) int {
+	code := m.Run()
+	if os.Getenv("DATABASE_URL") != "" {
+		return 1
+	}
+	return code
+}
+
 func seedFixtureWorkspace(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, DeleteWorkspaceBySlug, fixtureSlug); err != nil {
+	if _, err := pool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, fixtureSlug); err != nil {
 		return err
 	}
-	if _, err := pool.Exec(ctx, DeleteUserByEmail, fixtureEmail); err != nil {
+	if _, err := pool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, fixtureEmail); err != nil {
 		return err
 	}
 	if err := pool.QueryRow(ctx, `INSERT INTO "user" (name, email) VALUES ($1, $2) RETURNING id`,

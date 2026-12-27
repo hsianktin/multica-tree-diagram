@@ -1,1 +1,1 @@
-export { composioKeys, composioToolkitsOptions } from "./queries";
+export { composioKeys, composioToolkitsOptions, composioConnectionsOptions } from "./queries";

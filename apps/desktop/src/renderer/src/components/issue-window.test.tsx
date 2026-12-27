@@ -1,16 +1,5 @@
-import { act, fireEvent, render as rtlRender, screen } from "@testing-library/react";
-import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider } from "@multica/core/i18n/react";
-import { RESOURCES } from "@multica/views/locales";
-
-function render(ui: ReactElement) {
-  return rtlRender(
-    <I18nProvider locale="en" resources={RESOURCES}>
-      {ui}
-    </I18nProvider>,
-  );
-}
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   workspaces: [] as { id: string; slug: string }[],
@@ -57,27 +46,8 @@ vi.mock("@multica/views/layout", () => ({
   WorkspacePresencePrefetch: () => null,
 }));
 
-vi.mock("./document-title-sync", () => ({
-  DocumentTitleSync: () => null,
-}));
-
-vi.mock("@multica/views/voice", () => ({
-  VoiceWorkspaceWords: () => null,
-}));
-
 vi.mock("@multica/views/platform", () => ({
-  DragStrip: () => <div data-testid="drag-strip" />,
-  WindowTitleBarProvider: ({
-    value,
-    children,
-  }: {
-    value: { leadingInset: number } | null;
-    children: React.ReactNode;
-  }) => (
-    <div data-testid="title-bar-scope" data-leading-inset={value?.leadingInset ?? ""}>
-      {children}
-    </div>
-  ),
+  DragStrip: () => null,
 }));
 
 vi.mock("../pages/issue-detail-page", () => ({
@@ -98,8 +68,8 @@ vi.mock("../pages/auth-recovery", () => ({
   ),
 }));
 
-vi.mock("../platform/entity-window-navigation", () => ({
-  EntityWindowNavigationProvider: ({ children }: { children: React.ReactNode }) => (
+vi.mock("../platform/issue-window-navigation", () => ({
+  IssueWindowNavigationProvider: ({ children }: { children: React.ReactNode }) => (
     <>{children}</>
   ),
 }));
@@ -122,18 +92,12 @@ beforeEach(() => {
   state.refetch.mockReset();
 });
 
-afterEach(() => {
-  delete (window as unknown as { desktopAPI?: unknown }).desktopAPI;
-});
-
 describe("IssueWindow", () => {
-  it("keeps the drag strip while waiting for the workspace list", async () => {
+  it("keeps loading after an initial workspace-list failure", async () => {
     render(<IssueWindow context={context} />);
 
     expect(await screen.findByTestId("workspace-loading")).toBeInTheDocument();
     expect(screen.queryByText("Issue unavailable")).toBeNull();
-    expect(screen.getByTestId("drag-strip")).toBeInTheDocument();
-    expect(screen.getByTestId("title-bar-scope")).toHaveAttribute("data-leading-inset", "");
   });
 
   it("shows unavailable only after an authoritative list omits the workspace", async () => {
@@ -156,90 +120,5 @@ describe("IssueWindow", () => {
     fireEvent.click(retry);
     expect(state.refetch).toHaveBeenCalledOnce();
     expect(screen.queryByTestId("workspace-loading")).toBeNull();
-  });
-
-  it("lets the issue header be the title bar instead of stacking a drag strip over it", async () => {
-    state.ready = true;
-    state.workspaces = [{ id: "ws-1", slug: "acme" }];
-
-    render(<IssueWindow context={context} />);
-
-    expect(await screen.findByTestId("issue-detail")).toBeInTheDocument();
-    expect(screen.queryByTestId("drag-strip")).toBeNull();
-    expect(screen.getByTestId("title-bar-scope")).toHaveAttribute("data-leading-inset", "88");
-  });
-
-  it("drops the 88px inset in macOS fullscreen and on Linux", async () => {
-    let onFullScreen: ((fullScreen: boolean) => void) | null = null;
-    Object.defineProperty(window, "desktopAPI", {
-      configurable: true,
-      value: {
-        appInfo: { version: "0.14.1", os: "macos" },
-        isFullScreen: () => false,
-        onFullScreenChanged: (cb: (fullScreen: boolean) => void) => {
-          onFullScreen = cb;
-          return () => {
-            onFullScreen = null;
-          };
-        },
-      },
-    });
-    state.ready = true;
-    state.workspaces = [{ id: "ws-1", slug: "acme" }];
-
-    const { unmount } = render(<IssueWindow context={context} />);
-    expect(await screen.findByTestId("issue-detail")).toBeInTheDocument();
-    expect(screen.getByTestId("title-bar-scope")).toHaveAttribute("data-leading-inset", "88");
-
-    act(() => onFullScreen?.(true));
-    expect(screen.getByTestId("title-bar-scope")).toHaveAttribute("data-leading-inset", "");
-    unmount();
-
-    Object.defineProperty(window, "desktopAPI", {
-      configurable: true,
-      value: {
-        appInfo: { version: "0.14.1", os: "linux" },
-        isFullScreen: () => false,
-        onFullScreenChanged: () => () => {},
-      },
-    });
-    state.ready = false;
-    render(<IssueWindow context={context} />);
-    expect(await screen.findByTestId("workspace-loading")).toBeInTheDocument();
-    expect(screen.queryByTestId("drag-strip")).toBeNull();
-    expect(screen.getByTestId("title-bar-scope")).toHaveAttribute("data-leading-inset", "");
-  });
-
-  it("keeps a full-width drag strip on Windows so titleBarOverlay never overlaps the right sidebar header", async () => {
-    let onFullScreen: ((fullScreen: boolean) => void) | null = null;
-    Object.defineProperty(window, "desktopAPI", {
-      configurable: true,
-      value: {
-        appInfo: { version: "0.14.1", os: "windows" },
-        isFullScreen: () => false,
-        onFullScreenChanged: (cb: (fullScreen: boolean) => void) => {
-          onFullScreen = cb;
-          return () => {
-            onFullScreen = null;
-          };
-        },
-      },
-    });
-    state.ready = true;
-    state.workspaces = [{ id: "ws-1", slug: "acme" }];
-
-    render(<IssueWindow context={context} />);
-    expect(await screen.findByTestId("issue-detail")).toBeInTheDocument();
-    expect(
-      document.querySelector('[data-dedicated-issue-window="true"]'),
-    ).toHaveAttribute("data-titlebar-overlay", "true");
-    expect(screen.getByTestId("drag-strip")).toBeInTheDocument();
-    expect(screen.getByTestId("title-bar-scope")).toHaveAttribute("data-leading-inset", "");
-
-    act(() => onFullScreen?.(true));
-    expect(
-      document.querySelector('[data-dedicated-issue-window="true"]'),
-    ).not.toHaveAttribute("data-titlebar-overlay");
-    expect(screen.queryByTestId("drag-strip")).toBeNull();
   });
 });

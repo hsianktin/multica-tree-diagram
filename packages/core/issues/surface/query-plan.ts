@@ -14,9 +14,9 @@ import {
  * this plan only carries what that channel does not cover:
  *
  * - `scopeKey`: the surface's cache/persistence identity.
- * - `queryFilter`: the scope as legacy list-API params, consumed solely by
- *   the Gantt projection (whose scheduled-only window is not expressible in
- *   the Table spec).
+ * - `queryFilter`: the scope as legacy list-API params, consumed by the Gantt
+ *   projection and by Graph's local actor-kind projection (neither complete
+ *   project membership nor scheduled-only membership is a Table window).
  * - `createDefaults`: what a new issue created on this surface inherits.
  */
 export interface IssueSurfaceQueryPlan {
@@ -42,7 +42,7 @@ function buildMyRelationPlan(
     case "created":
       return {
         scopeKey,
-        queryFilter: { created_by_user_id: scope.userId },
+        queryFilter: { creator_id: scope.userId },
         createDefaults: {},
       };
     case "involved":

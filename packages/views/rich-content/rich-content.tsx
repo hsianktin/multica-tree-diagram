@@ -20,13 +20,13 @@
  *
  *   density — CSS only. Never switches parser, plugins, components map or the
  *             semantic DOM; `compact` and `document` produce the same blocks.
- *   phase   — streaming lifecycle. Closed rich fences always render as live
- *             previews; open rich fences render in the quiet generating
- *             DynamicBlock frame while `streaming` and fall back to source
- *             once `settled` (see streaming-fence.ts).
+ *   phase   — lifecycle only. Does NOT decide whether a fence upgrades; that is
+ *             the fence's real closed state (see streaming-fence.ts), so a
+ *             settled-but-malformed fence still renders as source.
  */
 
-import { createContext, isValidElement, memo, useContext, useMemo, useRef, type ReactElement } from "react";
+import { createContext, isValidElement, memo, useContext, useMemo, useRef } from "react";
+import { ArrowUpRight, CornerDownRight, Link2, Mail, Paperclip } from "lucide-react";
 import ReactMarkdown, {
   type Components,
   type ExtraProps,
@@ -41,17 +41,17 @@ import remarkMath from "remark-math";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import { cn } from "@multica/ui/lib/utils";
-import { useWorkspaceSlug } from "@multica/core/paths";
+import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import { useConfigStore } from "@multica/core/config";
+import { registerDraftCleanup } from "@multica/core/drafts/cleanup-registry";
 import type { Attachment } from "@multica/core/types";
-// Subpath imports, not the @multica/ui/markdown barrel: the barrel also
-// exports the shiki-based CodeBlock, which would pull shiki into the chunk.
-import { isAllowedFileCardHref } from "@multica/ui/markdown/file-cards";
-import { isIssueIdentifier } from "@multica/ui/markdown/issue-identifiers";
 import {
+  isAllowedFileCardHref,
+  isIssueIdentifier,
+  parseResearchReferenceHref,
   markdownSanitizeSchema,
   markdownUrlTransform,
-} from "@multica/ui/markdown/sanitize";
+} from "@multica/ui/markdown";
 import {
   resolveClickIntent,
   useAppOrigin,
@@ -60,45 +60,33 @@ import {
 import { IssueMentionCard } from "../issues/components/issue-mention-card";
 import { useResolveIssueIdentifier } from "../issues/hooks";
 import { ProjectMentionCard } from "../projects/components/project-mention-card";
-import { DocMentionCard } from "../docs/components/doc-mention-card";
+import { ResearchReferenceLink } from "../projects/components/research-reference-link";
+import { RunOutputLink } from "../common/task-transcript/run-output-link";
 import { useLinkHover, LinkHoverCard } from "../editor/link-hover-card";
 import {
+  commentNavigationHref,
   openLink,
+  parseCommentHighlightHash,
+  toSameOriginPath,
   isMentionHref,
   parseWorkspaceEntityLink,
   type WorkspaceEntityRef,
 } from "../editor/utils/link-handler";
+import { INLINE_REFERENCE } from "../common/inline-chip";
+import { useCurrentIssueRenderContext } from "../issues/current-issue-render-context";
 import { preprocessMarkdown } from "../editor/utils/preprocess";
 import { highlightToHtml } from "../editor/utils/highlight-markdown";
-import { RICH_LINK_TARGET_ATTRIBUTE, RichLinkContext } from "./link-context";
-import { rehypeHeadingSlugs } from "./heading-slugs";
 import { AttachmentDownloadProvider } from "../editor/attachment-download-context";
-import { useOpenAttachmentLink } from "../editor/use-open-attachment-link";
 import { Attachment as AttachmentRenderer } from "../editor/attachment";
-import {
-  computeFences,
-  trimTrailingPendingFenceOpener,
-  type FenceInfo,
-} from "./streaming-fence";
-import { splitMarkdownBlocks } from "./streaming-blocks";
+import { computeClosedFenceOffsets } from "./streaming-fence";
 import { remarkRepairCjkStrongTrailingWhitespace } from "./cjk-emphasis";
 import {
   CodeBlockShell,
   RichFenceBlock,
   StaticCodeBody,
-  extractFenceLanguage,
   isRichFenceLanguage,
-  resolveRichFenceMode,
+  shouldUpgradeFence,
 } from "./rich-code-block";
-import { RichTable, RichTableSourceContext } from "./rich-table";
-import { getTextContent } from "./rich-table-model";
-import { rendersAsPlainText } from "./markdown-limit";
-import { downloadBlob } from "../editor/utils/mermaid-export";
-import { useT } from "../i18n";
-import { Download, ChevronRight } from "@multica/ui/icons";
-import { CALLOUT_TONE_ICONS } from "../editor/extensions/callout";
-import { isCalloutTone, type CalloutTone } from "../editor/schema/callout";
-import { remarkCallout } from "./remark-callout";
 import "katex/dist/katex.min.css";
 import "../editor/styles/index.css";
 import "./rich-content.css";
@@ -106,7 +94,9 @@ import "./rich-content.css";
 export type RichContentDensity = "compact" | "document";
 export type RichContentPhase = "streaming" | "settled";
 
+// ---------------------------------------------------------------------------
 // Fence gate context
+// ---------------------------------------------------------------------------
 //
 // The closed-fence offsets travel by context rather than by rebuilding the
 // components map. The map must stay referentially stable: react-markdown
@@ -114,33 +104,19 @@ export type RichContentPhase = "streaming" | "settled";
 // every highlighted <code>'s innerHTML and collapses an active text selection
 // inside a code block (MUL-3621).
 
-interface FenceGateContextValue {
-  fences: ReadonlyMap<number, FenceInfo>;
-  phase: RichContentPhase;
-}
+const ClosedFenceContext = createContext<ReadonlySet<number>>(new Set<number>());
+const RUN_OUTPUT_LINK = /^mention:\/\/run\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/;
 
-const EMPTY_FENCE_GATE: FenceGateContextValue = {
-  fences: new Map<number, FenceInfo>(),
-  phase: "settled",
-};
-
-const FenceGateContext = createContext<FenceGateContextValue>(EMPTY_FENCE_GATE);
-
-/** The fence state at this source offset plus the surrounding streaming phase. */
-function useFenceGate(offset: number | undefined): {
-  fence: FenceInfo | undefined;
-  phase: RichContentPhase;
-} {
-  const { fences, phase } = useContext(FenceGateContext);
+function useIsFenceClosed(offset: number | undefined): boolean {
+  const closed = useContext(ClosedFenceContext);
   // An offset-less node cannot be matched to a source fence; refusing to
   // upgrade is the safe direction (source instead of a possibly partial block).
-  return {
-    fence: offset == null ? undefined : fences.get(offset),
-    phase,
-  };
+  return offset != null && closed.has(offset);
 }
 
+// ---------------------------------------------------------------------------
 // Mention / link renderers
+// ---------------------------------------------------------------------------
 
 /**
  * Issue mention chip. Navigation — plain click, modifier click, and the
@@ -148,18 +124,10 @@ function useFenceGate(offset: number | undefined): {
  * IssueMentionCard; the wrapper only shields surrounding click handlers
  * (e.g. collapsed-comment expanders) from mention clicks.
  */
-function IssueMentionLink({
-  issueId,
-  label,
-  anchorKey,
-}: {
-  issueId: string;
-  label?: string;
-  anchorKey?: string;
-}) {
+function IssueMentionLink({ issueId, label }: { issueId: string; label?: string }) {
   return (
     <span className="inline align-middle" onClick={(e) => e.stopPropagation()}>
-      <IssueMentionCard issueId={issueId} fallbackLabel={label} anchorKey={anchorKey} />
+      <IssueMentionCard issueId={issueId} fallbackLabel={label} />
     </span>
   );
 }
@@ -183,17 +151,13 @@ function IssueMentionLink({
 function IdentifierIssueMentionLink({
   identifier,
   fallback,
-  anchorKey,
 }: {
   identifier: string;
   fallback: ReactNode;
-  anchorKey?: string;
 }) {
   const issue = useResolveIssueIdentifier(identifier);
-  // Marked so that a list can wait for the chip, which is wider than the text.
-  if (issue === undefined) return <span data-awaiting-size>{fallback}</span>;
   if (!issue) return <>{fallback}</>;
-  return <IssueMentionLink issueId={issue.id} label={identifier} anchorKey={anchorKey} />;
+  return <IssueMentionLink issueId={issue.id} label={identifier} />;
 }
 
 /**
@@ -210,13 +174,10 @@ function ProjectMentionLink({ projectId, label }: { projectId: string; label?: s
   );
 }
 
-/** Doc mention chip; same click shielding as the issue and project chips. */
-function DocMentionLink({ docId, label }: { docId: string; label?: string }) {
-  return (
-    <span className="inline align-middle" onClick={(e) => e.stopPropagation()}>
-      <DocMentionCard docId={docId} fallbackLabel={label} />
-    </span>
-  );
+/** The "@" of a mention sent to a conversation, kept beside the object's chip. */
+function AddressedMention({ label, render }: { label?: string; render: (label?: string) => ReactNode }) {
+  if (!label?.startsWith("@")) return <>{render(label)}</>;
+  return <><span className="mention">@</span>{render(label.slice(1))}</>;
 }
 
 function childrenToLabel(children: ReactNode): string | undefined {
@@ -259,59 +220,46 @@ function unfurlableEntityLink(
   return entity;
 }
 
-function RichLink({ href, children, node }: { href?: string; children?: ReactNode } & ExtraProps) {
+function referenceIcon(href: string, origin: string | null) {
+  if (/^mailto:/i.test(href)) return Mail;
+  const path = toSameOriginPath(href, origin);
+  if (!path) return ArrowUpRight;
+  const fragment = path.indexOf("#");
+  if (fragment !== -1 && parseCommentHighlightHash(path.slice(fragment))) return CornerDownRight;
+  if (/^\/(api\/attachments|uploads)\//.test(path)) return Paperclip;
+  return Link2;
+}
+
+function RichLink({ href: source, children }: { href?: string; children?: ReactNode }) {
   const slug = useWorkspaceSlug();
+  const issue = useCurrentIssueRenderContext();
+  const commentId = source && parseCommentHighlightHash(source);
+  // A copied link or modified click should reach the owning issue even if
+  // this conversation is embedded in the inbox or a project.
+  const href = issue && slug && commentId
+    ? paths.workspace(slug).issueDetail(issue.identifier) + source
+    : source;
   const appOrigin = useAppOrigin();
-  const attachmentLink = useOpenAttachmentLink();
-  const offset = nodeStartOffset(node);
-  const anchorKey = offset != null ? String(offset) : undefined;
   // Platform probe only: `openInNewTab` present means desktop, where native
   // anchor behavior is a dead end and every click must be intercepted. Absent
   // (web), modified clicks are left to the browser — the only way to get a
   // real background tab.
   const desktopTabs = !!useOptionalNavigation()?.openInNewTab;
-  const resolveRichLink = useContext(RichLinkContext);
-  const onActivate = href ? resolveRichLink?.(href) : null;
-  if (onActivate) {
-    return (
-      <a
-        role="link"
-        tabIndex={0}
-        {...{ [RICH_LINK_TARGET_ATTRIBUTE]: href }}
-        className="cursor-pointer"
-        onClick={(event) => {
-          event.preventDefault();
-          if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onActivate();
-        }}
-        onAuxClick={(event) => event.preventDefault()}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            onActivate();
-          }
-        }}
-      >
-        {children}
-      </a>
-    );
-  }
-  if (href?.startsWith("slash://skill/")) {
-    const rawLabel = (childrenToLabel(children) ?? "").replace(/^[/$]/, "");
-    return <span className="slash-command">${rawLabel || "?"}</span>;
-  }
 
-  // A link to one of this deployment's attachments — the stable download URL
-  // `buildMarkdownURL` persists, or a raw storage URL on the CDN. A bare
-  // navigation there either cannot authenticate (the API host's session
-  // cookie is host-locked and SameSite=Strict; Desktop/mobile carry a bearer
-  // token no <a> can send) or lands on the CDN's native media page in a tab
-  // with no way back into the app. The file opens in the app's viewer
-  // instead, and one the viewer cannot show downloads through the
-  // credentialed download hook.
-  const isAttachmentLink = href ? !!attachmentLink.resolve(href) : false;
+  if (href?.startsWith("slash://skill/")) {
+    return <span className="slash-command">{children}</span>;
+  }
 
   if (isMentionHref(href)) {
-    const match = href.match(/^mention:\/\/(member|agent|squad|issue|project|doc|all)\/(.+)$/);
+    const run = href?.match(RUN_OUTPUT_LINK);
+    if (run?.[1] && run[2]) {
+      return <RunOutputLink issueId={run[1]} taskId={run[2]}>{children}</RunOutputLink>;
+    }
+    // Plain-text consensus/report references (from the autolink preprocessor)
+    // resolve inside the owning project; a miss stays the author's text.
+    const reference = parseResearchReferenceHref(href);
+    if (reference) return <ResearchReferenceLink reference={reference} label={children} />;
+    const match = href.match(/^mention:\/\/(member|agent|issue|project|all)\/(.+)$/);
     if (match?.[1] === "issue" && match[2]) {
       // A bare identifier (from the autolink preprocessor) is carried as the id
       // segment; a real mention carries a UUID. Dispatch on the id shape.
@@ -320,17 +268,17 @@ function RichLink({ href, children, node }: { href?: string; children?: ReactNod
           <IdentifierIssueMentionLink
             identifier={match[2]}
             fallback={match[2]}
-            anchorKey={anchorKey}
           />
         );
       }
-      return <IssueMentionLink issueId={match[2]} label={childrenToLabel(children)} anchorKey={anchorKey} />;
+      const issueId = match[2];
+      return <AddressedMention label={childrenToLabel(children)}
+        render={(label) => <IssueMentionLink issueId={issueId} label={label} />} />;
     }
     if (match?.[1] === "project" && match[2]) {
-      return <ProjectMentionLink projectId={match[2]} label={childrenToLabel(children)} />;
-    }
-    if (match?.[1] === "doc" && match[2]) {
-      return <DocMentionLink docId={match[2]} label={childrenToLabel(children)} />;
+      const projectId = match[2];
+      return <AddressedMention label={childrenToLabel(children)}
+        render={(label) => <ProjectMentionLink projectId={projectId} label={label} />} />;
     }
     // Member / agent / all mentions
     return <span className="mention">{children}</span>;
@@ -340,26 +288,26 @@ function RichLink({ href, children, node }: { href?: string; children?: ReactNod
   // deployment routes in-app rather than out to the browser. Built first
   // because it is also what an unfurl falls back to when the entity behind the
   // URL cannot be resolved.
+  // Image-only links keep the original image dimensions and lightbox.
+  const Icon = href && getTextContent(children).trim() ? referenceIcon(href, appOrigin) : null;
   const plainLink = (
     <a
       href={href}
+      className={Icon ? INLINE_REFERENCE : undefined}
       onClick={(e) => {
         if (!href) {
           e.preventDefault();
           return;
         }
-        // Modified clicks on web stay native — the browser owns "open in
-        // background tab" and the raw URL remains the durable reference.
-        // Desktop has no such tab to give, so every click opens in the app.
-        const modified = e.metaKey || e.ctrlKey || e.shiftKey;
-        if (isAttachmentLink && (desktopTabs || !modified)) {
-          e.preventDefault();
-          attachmentLink.open(href);
+        if (!desktopTabs && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
+        e.preventDefault();
+        const intent = resolveClickIntent(e);
+        if (issue?.onJumpToComment && commentId && intent === "push") {
+          issue.onJumpToComment(commentId);
           return;
         }
-        if (!desktopTabs && modified) return;
-        e.preventDefault();
-        openLink(href, slug, appOrigin, resolveClickIntent(e));
+        const target = commentNavigationHref(href, slug, appOrigin, issue?.cachedIdentifier);
+        openLink(target, slug, appOrigin, intent);
       }}
       onAuxClick={(e) => {
         if (e.button !== 1 || !href) return;
@@ -368,24 +316,17 @@ function RichLink({ href, children, node }: { href?: string; children?: ReactNod
         // (denied, then dropped by the http/https allowlist), so route it.
         if (!desktopTabs) return;
         e.preventDefault();
-        if (attachmentLink.open(href)) return;
         openLink(href, slug, appOrigin, "background-tab");
       }}
     >
-      {children}
+      {Icon ? (
+        <>
+          <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 truncate text-foreground">{children}</span>
+        </>
+      ) : children}
     </a>
   );
-
-  // The viewer renders beside the anchor, not in it: React events bubble
-  // through portals, so clicks inside the viewer would reach the anchor.
-  if (isAttachmentLink) {
-    return (
-      <>
-        {plainLink}
-        {attachmentLink.modal}
-      </>
-    );
-  }
 
   // A bare in-app entity URL renders as the chip its mention form would.
   const entity = href
@@ -395,22 +336,31 @@ function RichLink({ href, children, node }: { href?: string; children?: ReactNod
     // `MUL-123` is the shape "Copy link" produces, so it is the shape most
     // pasted issue URLs carry; it needs a lookup, and keeps the link on a miss.
     return isIssueIdentifier(entity.id) ? (
-      <IdentifierIssueMentionLink identifier={entity.id} fallback={plainLink} anchorKey={anchorKey} />
+      <IdentifierIssueMentionLink identifier={entity.id} fallback={plainLink} />
     ) : (
-      <IssueMentionLink issueId={entity.id} anchorKey={anchorKey} />
+      <IssueMentionLink issueId={entity.id} />
     );
   }
   if (entity?.kind === "project") {
     return <ProjectMentionLink projectId={entity.id} />;
   }
-  if (entity?.kind === "doc") {
-    return <DocMentionLink docId={entity.id} />;
-  }
 
   return plainLink;
 }
 
+// ---------------------------------------------------------------------------
 // Fenced code
+// ---------------------------------------------------------------------------
+
+function getTextContent(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(getTextContent).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return getTextContent(node.props.children);
+  }
+  return "";
+}
 
 // Props react-markdown actually passes to a component override: the intrinsic
 // element's own props plus the source hast node (`ExtraProps`). Deriving them
@@ -444,13 +394,6 @@ function isMultiLineNode(node: ExtraProps["node"]): boolean {
   return position != null && position.start.line !== position.end.line;
 }
 
-/** Normalize a react-markdown `<code>` child into plain text (`undefined` → `""`). */
-function codeChildrenToText(children: ReactNode): string {
-  if (children == null || typeof children === "boolean") return "";
-  if (Array.isArray(children)) return children.map(codeChildrenToText).join("");
-  return String(children);
-}
-
 /**
  * `code` renderer. Returns the rich leaf directly for an upgraded fence and
  * relies on the `pre` renderer below to unwrap it — react-markdown otherwise
@@ -458,22 +401,16 @@ function codeChildrenToText(children: ReactNode): string {
  * diagram or preview iframe.
  */
 function RichCode({ className, children, node, ...props }: RichCodeProps) {
-  const language = extractFenceLanguage(className);
-  const { fence, phase } = useFenceGate(nodeStartOffset(node));
-  // CommonMark `code` nodes exist in `fences` even for an empty just-opened
-  // fence (` ```html\n `), whereas inline code never enters `fences`.
-  const isBlock = isMultiLineNode(node) || fence != null;
-  const mode = isBlock ? resolveRichFenceMode(language, fence, phase) : "code";
+  const language = /language-(\w+)/.exec(className || "")?.[1];
+  const isBlock = isMultiLineNode(node);
+  const isFenceClosed = useIsFenceClosed(nodeStartOffset(node));
 
-  if (mode !== "code" && isRichFenceLanguage(language)) {
-    return (
-      <RichFenceBlock
-        language={language}
-        body={codeChildrenToText(children).replace(/\n$/, "")}
-        title={fence?.title}
-        generating={mode === "generating"}
-      />
-    );
+  if (isBlock && shouldUpgradeFence(language, isFenceClosed)) {
+    // isRichFenceLanguage is re-checked for the type narrow; shouldUpgradeFence
+    // already required it.
+    if (isRichFenceLanguage(language)) {
+      return <RichFenceBlock language={language} body={String(children).replace(/\n$/, "")} />;
+    }
   }
 
   if (!isBlock && !language) {
@@ -481,13 +418,7 @@ function RichCode({ className, children, node, ...props }: RichCodeProps) {
     return <code {...props}>{children}</code>;
   }
 
-  return (
-    <StaticCodeBody
-      language={language}
-      body={codeChildrenToText(children)}
-      cacheHighlight={!(phase === "streaming" && !fence?.closed)}
-    />
-  );
+  return <StaticCodeBody language={language} body={String(children)} />;
 }
 
 /**
@@ -502,7 +433,8 @@ function readFencedCodeChild(children: ReactNode): {
   const child = Array.isArray(children) ? children[0] : children;
   if (!isValidElement<{ className?: string } & ExtraProps>(child)) return {};
   return {
-    language: extractFenceLanguage(child.props.className),
+    // Whole class token only: `language-htmlbars` must not read as `html`.
+    language: /(?:^|\s)language-(\w+)(?:\s|$)/.exec(child.props.className ?? "")?.[1],
     offset: nodeStartOffset(child.props.node),
   };
 }
@@ -516,13 +448,12 @@ function readFencedCodeChild(children: ReactNode): {
  */
 function RichPre({ children }: RichPreProps) {
   const { language, offset } = readFencedCodeChild(children);
-  const { fence, phase } = useFenceGate(offset);
+  const isFenceClosed = useIsFenceClosed(offset);
 
-  // Closed rich fences and still-streaming open rich fences both escape the
-  // <pre><code> envelope to render inside the shared DynamicBlock frame.
-  // Ordinary languages and settled-but-unclosed fences fall through to the
-  // normal code shell.
-  if (resolveRichFenceMode(language, fence, phase) !== "code") {
+  // Upgraded fences escape the <pre><code> envelope entirely. An OPEN
+  // mermaid/html fence deliberately falls through to the normal code shell, so
+  // a half-streamed diagram reads as ordinary source with copy chrome.
+  if (shouldUpgradeFence(language, isFenceClosed)) {
     return <>{children}</>;
   }
 
@@ -536,117 +467,11 @@ function RichPre({ children }: RichPreProps) {
   );
 }
 
-function RichSummary({
-  children,
-  node: _node,
-  ...props
-}: ComponentPropsWithoutRef<"summary"> & ExtraProps) {
-  return (
-    <summary {...props} className="toggle-readonly-summary">
-      <span className="toggle-readonly-chevron-wrap" aria-hidden="true">
-        <ChevronRight className="toggle-chevron size-3.5" />
-      </span>
-      <span className="min-w-0 flex-1">{children}</span>
-    </summary>
-  );
-}
-
-function RichDetails({
-  children,
-  node: _node,
-  ...props
-}: ComponentPropsWithoutRef<"details"> & ExtraProps) {
-  const childArray = Array.isArray(children) ? children : [children];
-  const summaryChildren: ReactNode[] = [];
-  const bodyChildren: ReactNode[] = [];
-  for (const child of childArray) {
-    if (isValidElement(child) && (child.type === RichSummary || child.type === "summary")) {
-      summaryChildren.push(child);
-    } else if (child !== "\n" && child !== null && child !== undefined) {
-      bodyChildren.push(child);
-    }
-  }
-  return (
-    <details {...props} className="toggle-readonly">
-      {summaryChildren}
-      {bodyChildren.length > 0 && (
-        <div className="toggle-readonly-body">{bodyChildren}</div>
-      )}
-    </details>
-  );
-}
-
-type HastChild = NonNullable<ExtraProps["node"]>["children"][number];
-
-/**
- * True when a remark-gfm `li.task-list-item` starts (after its checkbox input
- * and whitespace) with an issue mention link AND has non-whitespace inline
- * content following it (ignoring nested lists). Matches the editor's
- * `TaskPrefixChipExtension` rule so readonly and editable renders stay aligned.
- */
-function hasLeadingTaskIssuePrefix(node: ExtraProps["node"]): boolean {
-  if (!node?.children?.length) return false;
-  const firstEl = node.children.find(
-    (c): c is Extract<HastChild, { type: "element" }> => c.type === "element",
-  );
-  // Loose task items wrap their inline content in a leading `<p>`.
-  const inlineChildren: HastChild[] =
-    firstEl?.tagName === "p" ? firstEl.children : node.children;
-
-  let sawLeadingIssue = false;
-  for (const child of inlineChildren) {
-    if (child.type === "element" && child.tagName === "input") continue;
-    if (child.type === "element" && (child.tagName === "ul" || child.tagName === "ol")) {
-      break;
-    }
-    if (!sawLeadingIssue) {
-      if (child.type === "text" && !child.value.trim()) continue;
-      if (
-        child.type === "element" &&
-        child.tagName === "a" &&
-        typeof child.properties?.href === "string" &&
-        child.properties.href.startsWith("mention://issue/")
-      ) {
-        sawLeadingIssue = true;
-        continue;
-      }
-      return false;
-    }
-    if (child.type === "text") {
-      if (child.value.trim().length > 0) return true;
-    } else if (child.type === "element") {
-      return true;
-    }
-  }
-  return false;
-}
-
-function RichListItem({
-  node,
-  className,
-  children,
-  ...props
-}: ComponentPropsWithoutRef<"li"> & ExtraProps) {
-  const isTaskItem =
-    typeof className === "string" && className.split(/\s+/).includes("task-list-item");
-  const hasPrefixChip = isTaskItem && hasLeadingTaskIssuePrefix(node);
-  return (
-    <li
-      {...props}
-      className={className}
-      data-task-prefix-chip={hasPrefixChip ? "true" : undefined}
-    >
-      {children}
-    </li>
-  );
-}
-
 // The components map is module-level and static: it never depends on density,
 // phase or the fence gate, so its identity is stable for the lifetime of the
 // app and react-markdown can bail out of unchanged subtrees.
 const COMPONENTS: Partial<Components> = {
   a: RichLink,
-  li: RichListItem,
 
   // Images — unified through <Attachment>. The resolver context provided by
   // AttachmentDownloadProvider turns a CDN URL into a full record when
@@ -654,33 +479,20 @@ const COMPONENTS: Partial<Components> = {
   // -modal. forceKind is mandatory: markdown `![]()` carries no content-type
   // and alt is commonly empty, so without it images fall through to file-card
   // chrome.
-  img: ({ src, alt, title, width }) => {
-    const parsedWidth =
-      typeof width === "number"
-        ? width
-        : typeof width === "string"
-          ? parseInt(width, 10)
-          : NaN;
-    const displayWidth =
-      Number.isFinite(parsedWidth) && parsedWidth > 0 ? parsedWidth : undefined;
-    return (
-      <AttachmentRenderer
-        attachment={{
-          kind: "url",
-          url: typeof src === "string" ? src : "",
-          filename: alt ?? "",
-          displayWidth,
-          caption: typeof title === "string" && title.trim() ? title : undefined,
-          forceKind: "image",
-        }}
-      />
-    );
-  },
+  img: ({ src, alt }) => (
+    <AttachmentRenderer
+      attachment={{
+        kind: "url",
+        url: typeof src === "string" ? src : "",
+        filename: alt ?? "",
+        forceKind: "image",
+      }}
+    />
+  ),
 
-  // FileCard & Callout — intercept <div data-type="...">
+  // FileCard — intercept <div data-type="fileCard"> from preprocessMarkdown
   div: ({ node, children, ...props }) => {
-    const dataType = stringProperty(node, "dataType");
-    if (dataType === "fileCard") {
+    if (stringProperty(node, "dataType") === "fileCard") {
       const rawHref = stringProperty(node, "dataHref");
       const href = isAllowedFileCardHref(rawHref) ? rawHref : "";
       return (
@@ -693,31 +505,15 @@ const COMPONENTS: Partial<Components> = {
         />
       );
     }
-    if (dataType === "callout") {
-      const rawTone = stringProperty(node, "dataTone");
-      const tone: CalloutTone = isCalloutTone(rawTone) ? rawTone : "note";
-      const Icon = CALLOUT_TONE_ICONS[tone];
-      return (
-        <div className="callout-node" data-type="callout" data-tone={tone}>
-          <span className="callout-icon-slot" aria-hidden="true">
-            <span className="callout-icon-static">
-              <Icon className="size-4" />
-            </span>
-          </span>
-          <div className="callout-content">{children}</div>
-        </div>
-      );
-    }
     return <div {...props}>{children}</div>;
   },
 
-  // Toggle (<details> / <summary>) — mirrors the editor's frameless disclosure.
-  details: RichDetails,
-  summary: RichSummary,
-
-  // Tables keep Tiptap's tableWrapper (border/radius/scroll) and add column
-  // resizing, an expanded view and copy.
-  table: RichTable,
+  // Tables — wrap in tableWrapper div for border/radius/scroll (matches Tiptap)
+  table: ({ children }) => (
+    <div className="tableWrapper">
+      <table>{children}</table>
+    </div>
+  ),
 
   code: RichCode,
   pre: RichPre,
@@ -727,8 +523,7 @@ const COMPONENTS: Partial<Components> = {
 // react-markdown's own option types, so a bad plugin tuple fails here instead of
 // being silenced.
 const REMARK_PLUGINS = [
-  [remarkMath, { singleDollarTextMath: false }],
-  remarkCallout,
+  [remarkMath, { singleDollarTextMath: true }],
   remarkBreaks,
   [remarkGfm, { singleTilde: false }],
   remarkCjkFriendly,
@@ -738,74 +533,65 @@ const REMARK_PLUGINS = [
 const REHYPE_PLUGINS = [
   rehypeRaw,
   [rehypeSanitize, markdownSanitizeSchema],
-  rehypeHeadingSlugs,
   rehypeKatex,
 ] satisfies NonNullable<ReactMarkdownOptions["rehypePlugins"]>;
 
-/**
- * Rendered Markdown by source text. A comment mounts again whenever it scrolls
- * back into a virtualized timeline or its issue is reopened, and parsing it
- * (remark, rehype, sanitize, KaTeX) and building its element tree is most of
- * that mount. Plugins, components and the URL transform are module constants,
- * so the tree is a pure function of the processed source and React can reuse
- * the elements across mounts. Settled content only: streaming text changes on
- * every token and would only churn the cache (MUL-9538).
- */
-interface RenderedMarkdown {
-  processed: string;
-  fences: ReturnType<typeof computeFences>;
-  element: ReactElement;
-}
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
 
-const RENDERED_MARKDOWN_LIMIT = 150;
-const renderedMarkdown = new Map<string, RenderedMarkdown>();
-
-function renderMarkdown(
-  content: string,
-  cdnDomain: string,
-  streaming = false,
-): RenderedMarkdown {
-  const visibleContent = streaming
-    ? trimTrailingPendingFenceOpener(content)
-    : content;
+function parseMarkdown(content: string, cdnDomain: string, appOrigin: string | null): ReactNode {
   const processed = highlightToHtml(
-    preprocessMarkdown(visibleContent, { cdnDomain, autolinkIssueIdentifiers: true }),
+    preprocessMarkdown(content, { cdnDomain, appOrigin, autolinkIssueIdentifiers: true }),
   );
-  return {
-    processed,
+  return (
     // Derived from the SAME string handed to ReactMarkdown, so offsets line up
     // with the hast node positions the `code`/`pre` renderers observe. Computing
     // it from the raw pre-preprocess text would mis-match every rewritten node.
-    fences: computeFences(processed),
-    // react-markdown's synchronous renderer is a plain function of its options.
-    element: ReactMarkdown({
-      children: processed,
-      remarkPlugins: REMARK_PLUGINS,
-      rehypePlugins: REHYPE_PLUGINS,
-      urlTransform: markdownUrlTransform,
-      components: COMPONENTS,
-    }),
-  };
+    <ClosedFenceContext.Provider value={computeClosedFenceOffsets(processed)}>
+      {/* Called, not rendered: it has no hooks, and the elements it returns can
+          then be mounted again without parsing the source again. */}
+      {ReactMarkdown({
+        remarkPlugins: REMARK_PLUGINS,
+        rehypePlugins: REHYPE_PLUGINS,
+        urlTransform: markdownUrlTransform,
+        components: COMPONENTS,
+        children: processed,
+      })}
+    </ClosedFenceContext.Provider>
+  );
 }
 
-function cachedRenderMarkdown(content: string, cdnDomain: string): RenderedMarkdown {
-  const key = `${cdnDomain}\u0000${content}`;
-  const hit = renderedMarkdown.get(key);
-  if (hit) {
-    // Least recently used goes first.
-    renderedMarkdown.delete(key);
-    renderedMarkdown.set(key, hit);
-    return hit;
-  }
-  const rendered = renderMarkdown(content, cdnDomain);
-  renderedMarkdown.set(key, rendered);
-  if (renderedMarkdown.size > RENDERED_MARKDOWN_LIMIT) {
-    renderedMarkdown.delete(renderedMarkdown.keys().next().value!);
-  }
-  return rendered;
+/** Enough for the conversations a reader moves between. */
+const MAX_PARSED = 300;
+const parsed = new Map<string, ReactNode>();
+
+// The source text is workspace content, so it goes with the session.
+registerDraftCleanup({
+  storageKey: "multica_parsed_markdown",
+  workspaceScoped: false,
+  resetInMemory: () => parsed.clear(),
+});
+
+/**
+ * Parsing is a pure function of its inputs and the slowest part of opening a
+ * long conversation, which unmounts and mounts every message again on each
+ * visit. Elements only describe the tree: every mount still gets its own
+ * component state and DOM. Growing content is not kept, as each of its
+ * versions is shown once.
+ */
+function parsedMarkdown(content: string, cdnDomain: string, appOrigin: string | null): ReactNode {
+  const key = JSON.stringify([cdnDomain, appOrigin, content]);
+  const markdown = parsed.get(key) ?? parseMarkdown(content, cdnDomain, appOrigin);
+  parsed.delete(key);
+  parsed.set(key, markdown);
+  if (parsed.size > MAX_PARSED) parsed.delete(parsed.keys().next().value!);
+  return markdown;
 }
 
+// ---------------------------------------------------------------------------
 // Component
+// ---------------------------------------------------------------------------
 
 export interface RichContentProps {
   content: string;
@@ -819,8 +605,6 @@ export interface RichContentProps {
    * render busts the memo.
    */
   attachments?: Attachment[];
-  /** True while the caller's attachment inventory is still being fetched. */
-  attachmentsLoading?: boolean;
   /** CSS density only — never changes the semantic DOM. */
   density?: RichContentDensity;
   /**
@@ -831,90 +615,13 @@ export interface RichContentProps {
   className?: string;
 }
 
-export const RichContent = memo(function RichContent(props: RichContentProps) {
-  return rendersAsPlainText(props.content) ? <PlainTextContent {...props} /> : <MarkdownContent {...props} />;
-});
-
-/** The wrapper both renderings share: density, phase and the readonly styles. */
-function contentWrapperProps({ density = "document", phase = "settled", className }: RichContentProps) {
-  return {
-    "data-rich-content": "",
-    "data-mc": "content",
-    "data-density": density,
-    "data-phase": phase,
-    className: cn(
-      "rich-text-editor readonly text-body",
-      density === "compact" && "rich-content-compact",
-      className,
-    ),
-  };
-}
-
-/**
- * A body too long to format (see `./markdown-limit`), shown as its raw text in
- * a bounded, scrollable code block so it neither freezes the page nor makes it
- * thousands of screens tall.
- */
-function PlainTextContent(props: RichContentProps) {
-  const { content } = props;
-  const { t } = useT("editor");
-  return (
-    <div {...contentWrapperProps(props)}>
-      <div
-        data-find-ignore
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground"
-      >
-        <span>{t(($) => $.plain_text.notice)}</span>
-        <button
-          type="button"
-          onClick={() => downloadBlob(new Blob([content], { type: "text/plain;charset=utf-8" }), "content.txt")}
-          className="flex items-center gap-1 transition-colors hover:text-foreground"
-        >
-          <Download className="size-3 shrink-0" />
-          {t(($) => $.plain_text.download)}
-        </button>
-      </div>
-      <pre data-testid="rich-content-plain-text" className="max-h-[60vh] overflow-y-auto [overflow-wrap:anywhere]">
-        <code>{content}</code>
-      </pre>
-    </div>
-  );
-}
-
-const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
+export const RichContent = memo(function RichContent({
   content,
-  cdnDomain,
-  phase,
-}: {
-  content: string;
-  cdnDomain: string;
-  phase: RichContentPhase;
-}) {
-  const settled = phase === "settled";
-  const { processed, fences, element } = useMemo(
-    () =>
-      settled
-        ? cachedRenderMarkdown(content, cdnDomain)
-        : renderMarkdown(content, cdnDomain, true),
-    [content, cdnDomain, settled],
-  );
-  const tableSource = useMemo(() => ({ source: content, rendered: processed }), [content, processed]);
-  const fenceGate = useMemo<FenceGateContextValue>(() => ({ fences, phase }), [fences, phase]);
-
-  return useMemo(
-    () => (
-      <FenceGateContext.Provider value={fenceGate}>
-        <RichTableSourceContext.Provider value={tableSource}>
-          {element}
-        </RichTableSourceContext.Provider>
-      </FenceGateContext.Provider>
-    ),
-    [element, fenceGate, tableSource],
-  );
-});
-
-function MarkdownContent(props: RichContentProps) {
-  const { content, attachments, attachmentsLoading = false, phase = "settled" } = props;
+  attachments,
+  density = "document",
+  phase = "settled",
+  className,
+}: RichContentProps) {
   // Subscribed, not read once. The CDN config is fetched asynchronously after
   // auth, so content that renders first would otherwise keep its legacy CDN
   // links as plain anchors permanently — the preprocess step that turns them
@@ -922,39 +629,7 @@ function MarkdownContent(props: RichContentProps) {
   // re-run it. Subscribing puts the value in the memo dependencies below, so a
   // late config arrival reprocesses exactly once.
   const cdnDomain = useConfigStore((s) => s.cdnDomain);
-
-  // Latch whether this mounted instance ever streamed. While streaming we
-  // split into independent top-level blocks so completed prefix blocks stay
-  // frozen (O(1) per token instead of O(N^2)). When the same mounted instance
-  // transitions from streaming → settled, keep the block tree intact so
-  // prefix DOM nodes and active text selections never tear down on completion.
-  const hasStreamedRef = useRef(phase === "streaming");
-  if (phase === "streaming") hasStreamedRef.current = true;
-  const useBlockMode = hasStreamedRef.current;
-
-  const blocks = useMemo(
-    () => (useBlockMode ? splitMarkdownBlocks(content) : null),
-    [content, useBlockMode],
-  );
-
-  const settled = phase === "settled";
-  const singlePass = useMemo(
-    () =>
-      useBlockMode
-        ? null
-        : settled
-          ? cachedRenderMarkdown(content, cdnDomain)
-          : renderMarkdown(content, cdnDomain, true),
-    [content, cdnDomain, settled, useBlockMode],
-  );
-  const tableSource = useMemo(
-    () => (singlePass ? { source: content, rendered: singlePass.processed } : null),
-    [content, singlePass],
-  );
-  const fenceGate = useMemo<FenceGateContextValue | null>(
-    () => (singlePass ? { fences: singlePass.fences, phase } : null),
-    [singlePass, phase],
-  );
+  const appOrigin = useAppOrigin();
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const hover = useLinkHover(wrapperRef);
@@ -966,36 +641,27 @@ function MarkdownContent(props: RichContentProps) {
   // highlighted innerHTML even though the string is byte-identical, tearing
   // down every hljs <span> and collapsing any active text selection inside a
   // code block (MUL-3621). A stable element reference lets React bail out.
-  const markdown = useMemo(() => {
-    if (blocks) {
-      return blocks.map((block, index) => {
-        const isTail = index === blocks.length - 1;
-        return (
-          <MemoizedMarkdownBlock
-            key={index}
-            content={block}
-            cdnDomain={cdnDomain}
-            phase={isTail ? phase : "settled"}
-          />
-        );
-      });
-    }
-    if (!singlePass || !fenceGate || !tableSource) return null;
-    return (
-      <FenceGateContext.Provider value={fenceGate}>
-        <RichTableSourceContext.Provider value={tableSource}>
-          {singlePass.element}
-        </RichTableSourceContext.Provider>
-      </FenceGateContext.Provider>
-    );
-  }, [blocks, cdnDomain, fenceGate, phase, singlePass, tableSource]);
+  const markdown = useMemo(
+    () => (phase === "settled" ? parsedMarkdown : parseMarkdown)(content, cdnDomain, appOrigin),
+    [content, cdnDomain, appOrigin, phase],
+  );
 
   return (
-    <AttachmentDownloadProvider attachments={attachments} loading={attachmentsLoading}>
-      <div ref={wrapperRef} {...contentWrapperProps(props)}>
+    <AttachmentDownloadProvider attachments={attachments}>
+      <div
+        ref={wrapperRef}
+        data-rich-content=""
+        data-density={density}
+        data-phase={phase}
+        className={cn(
+          "rich-text-editor readonly text-body",
+          density === "compact" && "rich-content-compact",
+          className,
+        )}
+      >
         {markdown}
         <LinkHoverCard {...hover} />
       </div>
     </AttachmentDownloadProvider>
   );
-}
+});

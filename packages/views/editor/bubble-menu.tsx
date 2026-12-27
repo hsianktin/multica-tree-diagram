@@ -19,8 +19,7 @@
  *   inside the menu from stealing focus from the editor.
  */
 
-import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
-import { useReducedMotion } from "@multica/core/appearance";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import {
   computePosition,
   offset,
@@ -37,10 +36,8 @@ import { toast } from "sonner";
 import { useCreateIssue } from "@multica/core/issues/mutations";
 import { useT } from "../i18n";
 import { createShortcutChord, type ShortcutChord } from "@multica/core/shortcuts";
-import { isImeComposing } from "@multica/core/utils";
 import { ShortcutKeycaps } from "../common/shortcut-keycaps";
-import { contextMenuOrigin } from "@multica/ui/lib/context-menu-origin";
-import { Toggle, toggleVariants } from "@multica/ui/components/ui/toggle";
+import { Toggle } from "@multica/ui/components/ui/toggle";
 import { Separator } from "@multica/ui/components/ui/separator";
 import {
   Tooltip,
@@ -54,7 +51,7 @@ import {
   PopoverContent,
 } from "@multica/ui/components/ui/popover";
 import { Input } from "@multica/ui/components/ui/input";
-import { IconButton } from "@multica/ui/components/common/icon-button";
+import { Button } from "@multica/ui/components/ui/button";
 import {
   Bold,
   Italic,
@@ -76,13 +73,13 @@ import {
   Heading3,
   FilePlus,
   Loader2,
-  MessageSquarePlus,
-  SquarePlus,
-} from "@multica/ui/icons";
+} from "lucide-react";
 
+// ---------------------------------------------------------------------------
 // Helpers
+// ---------------------------------------------------------------------------
 
-function shouldShowBubbleMenu(editor: Editor, hasSelectionAction = false): boolean {
+function shouldShowBubbleMenu(editor: Editor): boolean {
   if (!editor.isEditable) return false;
   const { selection } = editor.state;
   if (selection.empty) return false;
@@ -90,11 +87,13 @@ function shouldShowBubbleMenu(editor: Editor, hasSelectionAction = false): boole
   if (!editor.state.doc.textBetween(from, to).trim().length) return false;
   if (selection instanceof NodeSelection) return false;
   const $from = editor.state.doc.resolve(from);
-  if ($from.parent.type.name === "codeBlock" && !hasSelectionAction) return false;
+  if ($from.parent.type.name === "codeBlock") return false;
   return true;
 }
 
+// ---------------------------------------------------------------------------
 // Mark Toggle Button
+// ---------------------------------------------------------------------------
 
 type InlineMark = "bold" | "italic" | "strike" | "code" | "highlight";
 
@@ -144,7 +143,9 @@ function MarkButton({
   );
 }
 
+// ---------------------------------------------------------------------------
 // URL normalisation
+// ---------------------------------------------------------------------------
 
 /** Protocols that can execute code in the browser — the only ones we block. */
 const DANGEROUS_PROTOCOL_RE = /^(javascript|data|vbscript):/i;
@@ -172,7 +173,9 @@ function normalizeUrl(input: string): string {
   return `https://${trimmed}`;
 }
 
+// ---------------------------------------------------------------------------
 // Link Edit Bar
+// ---------------------------------------------------------------------------
 
 function LinkEditBar({
   editor,
@@ -216,45 +219,46 @@ function LinkEditBar({
         aria-label={t(($) => $.bubble_menu.url_aria_label)}
         className="h-7 flex-1 text-caption"
         onKeyDown={(e) => {
-          if (isImeComposing(e)) return;
           if (e.key === "Enter") { e.preventDefault(); apply(); }
           if (e.key === "Escape") { e.preventDefault(); onClose(); editor.commands.focus(); }
         }}
       />
-      <IconButton
+      <Button
         size="icon-xs"
         variant="ghost"
-        label={t(($) => $.bubble_menu.link_edit.apply)}
+        aria-label={t(($) => $.bubble_menu.link_edit.apply)}
         onClick={apply}
         onMouseDown={(e) => e.preventDefault()}
       >
         <Check className="size-3.5" />
-      </IconButton>
+      </Button>
       {existingHref && (
-        <IconButton
+        <Button
           size="icon-xs"
           variant="ghost"
-          label={t(($) => $.bubble_menu.link_edit.remove)}
+          aria-label={t(($) => $.bubble_menu.link_edit.remove)}
           onClick={remove}
           onMouseDown={(e) => e.preventDefault()}
         >
           <Unlink className="size-3.5" />
-        </IconButton>
+        </Button>
       )}
-      <IconButton
+      <Button
         size="icon-xs"
         variant="ghost"
-        label={t(($) => $.bubble_menu.link_edit.close)}
+        aria-label={t(($) => $.bubble_menu.link_edit.close)}
         onClick={() => { onClose(); editor.commands.focus(); }}
         onMouseDown={(e) => e.preventDefault()}
       >
         <X className="size-3.5" />
-      </IconButton>
+      </Button>
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
 // Heading Dropdown
+// ---------------------------------------------------------------------------
 
 function HeadingDropdown({ editor, onOpenChange, activeLevel }: { editor: Editor; onOpenChange: (open: boolean) => void; activeLevel: number | undefined }) {
   const { t } = useT("editor");
@@ -310,7 +314,9 @@ function HeadingDropdown({ editor, onOpenChange, activeLevel }: { editor: Editor
   );
 }
 
+// ---------------------------------------------------------------------------
 // List Dropdown
+// ---------------------------------------------------------------------------
 
 function ListDropdown({ editor, onOpenChange, isBullet, isOrdered, isTask }: { editor: Editor; onOpenChange: (open: boolean) => void; isBullet: boolean; isOrdered: boolean; isTask: boolean }) {
   const { t } = useT("editor");
@@ -386,7 +392,9 @@ function ListDropdown({ editor, onOpenChange, isBullet, isOrdered, isTask }: { e
   );
 }
 
+// ---------------------------------------------------------------------------
 // Create Sub-Issue Button
+// ---------------------------------------------------------------------------
 
 /**
  * Turns the current selection into a sub-issue of `parentIssueId` and replaces
@@ -467,7 +475,7 @@ function CreateSubIssueButton({
         }
       >
         {pending ? (
-          <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
+          <Loader2 className="size-3.5 animate-spin" />
         ) : (
           <FilePlus className="size-3.5" />
         )}
@@ -479,25 +487,21 @@ function CreateSubIssueButton({
   );
 }
 
+// ---------------------------------------------------------------------------
 // Main Bubble Menu — @floating-ui/dom + portal to body
+// ---------------------------------------------------------------------------
 
 function EditorBubbleMenu({
   editor,
   currentIssueId,
-  selectionAction,
-  onCreateIssueFromSelection,
 }: {
   editor: Editor;
   currentIssueId?: string;
-  selectionAction?: { label: string; onSelect: () => boolean | void };
-  /** Docs surface: opens the shared InlineCreateIssuePopover for the current text selection. */
-  onCreateIssueFromSelection?: () => void;
 }) {
   const { t } = useT("editor");
   const [visible, setVisible] = useState(false);
   const [mode, setMode] = useState<"toolbar" | "link-edit">("toolbar");
   const floatingRef = useRef<HTMLDivElement>(null);
-  const hasSelectionAction = !!selectionAction;
 
   // Precise subscription to formatting state — only re-renders when these
   // values actually change, not on every transaction.
@@ -508,7 +512,6 @@ function EditorBubbleMenu({
       italic: e.isActive("italic"),
       strike: e.isActive("strike"),
       code: e.isActive("code"),
-      codeBlock: e.isActive("codeBlock"),
       highlight: e.isActive("highlight"),
       link: e.isActive("link"),
       blockquote: e.isActive("blockquote"),
@@ -543,11 +546,11 @@ function EditorBubbleMenu({
   useEffect(() => {
     const onTransaction = () => {
       if (!editor.isInitialized) return;
-      setVisible(shouldShowBubbleMenu(editor, hasSelectionAction));
+      setVisible(shouldShowBubbleMenu(editor));
     };
     editor.on("transaction", onTransaction);
     return () => { editor.off("transaction", onTransaction); };
-  }, [editor, hasSelectionAction]);
+  }, [editor]);
 
   // Hide on blur — debounced to allow focus to settle (e.g. clicking menu)
   useEffect(() => {
@@ -555,9 +558,8 @@ function EditorBubbleMenu({
       setTimeout(() => {
         if (editor.isDestroyed) return;
         const el = floatingRef.current;
-        const active = contextMenuOrigin(document.activeElement);
-        if (el && el.contains(active)) return;
-        if (editor.view.hasFocus() || editor.view.dom.contains(active)) return;
+        if (el && el.contains(document.activeElement)) return;
+        if (editor.view.hasFocus()) return;
         setVisible(false);
       }, 0);
     };
@@ -565,23 +567,19 @@ function EditorBubbleMenu({
     return () => { editor.off("blur", onBlur); };
   }, [editor]);
 
-  // Position the floating element with autoUpdate when visible.
-  // A layout effect, so cleanup runs in the same commit that hides the toolbar;
-  // `active` drops a computePosition result that resolves after that.
-  useLayoutEffect(() => {
+  // Position the floating element with autoUpdate when visible
+  useEffect(() => {
     const el = floatingRef.current;
     if (!visible || !el || !editor.isInitialized) return;
 
-    let active = true;
     const updatePosition = () => {
       computePosition(virtualRef, el, {
         strategy: "fixed",
         placement: "top",
         middleware: [offset(8), flip(), shift({ padding: 8 }), hide()],
       }).then(({ x, y, middlewareData }) => {
-        if (!active || !el.isConnected) return;
+        if (!el.isConnected) return;
         const hidden = middlewareData.hide?.referenceHidden;
-        el.dataset.state = hidden ? "closed" : "open";
         el.style.visibility = hidden ? "hidden" : "visible";
         el.style.left = `${x}px`;
         el.style.top = `${y}px`;
@@ -591,17 +589,14 @@ function EditorBubbleMenu({
     // autoUpdate monitors all scroll ancestors (via contextElement),
     // resize, and animation frames — no manual scroll listener needed.
     const cleanup = autoUpdate(virtualRef, el, updatePosition);
-    return () => {
-      active = false;
-      cleanup();
-    };
+    return cleanup;
   }, [visible, editor, virtualRef]);
 
   // Close on outside click
   useEffect(() => {
     if (!visible) return;
     const handle = (e: MouseEvent) => {
-      const target = contextMenuOrigin(e.target) as HTMLElement;
+      const target = e.target as HTMLElement;
       if (editor.view.dom.contains(target)) return;
       if (floatingRef.current?.contains(target)) return;
       setVisible(false);
@@ -623,41 +618,22 @@ function EditorBubbleMenu({
     [editor],
   );
 
-  const reduceMotion = useReducedMotion();
-  const prevModeRef = useRef(mode);
-  const modeChanged = prevModeRef.current !== mode;
-  useEffect(() => {
-    prevModeRef.current = mode;
-  }, [mode]);
-
   return (
     <div
       ref={floatingRef}
-      data-mc="editor-toolbar"
-      data-mode={mode === "link-edit" ? "link" : "format"}
-      data-state={visible ? "open" : "closed"}
       style={{
         position: "fixed",
-        zIndex: "var(--z-popover)",
+        zIndex: 50,
         width: "max-content",
         visibility: visible ? "visible" : "hidden",
       }}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <div
-        key={mode}
-        className={
-          modeChanged && !reduceMotion
-            ? "animate-in fade-in duration-150 ease-ui-out motion-reduce:animate-none"
-            : undefined
-        }
-      >
       {mode === "link-edit" ? (
         <LinkEditBar editor={editor} onClose={() => { setMode("toolbar"); editor.commands.focus(); }} />
       ) : (
         <TooltipProvider delay={300}>
           <div className="bubble-menu">
-            {!fmt.codeBlock && <>
             <MarkButton editor={editor} mark="bold" icon={Bold} label={t(($) => $.bubble_menu.bold)} shortcut={createShortcutChord("B", { primary: true })} isActive={fmt.bold} />
             <MarkButton editor={editor} mark="italic" icon={Italic} label={t(($) => $.bubble_menu.italic)} shortcut={createShortcutChord("I", { primary: true })} isActive={fmt.italic} />
             <MarkButton editor={editor} mark="strike" icon={Strikethrough} label={t(($) => $.bubble_menu.strikethrough)} shortcut={createShortcutChord("S", { primary: true, shift: true })} isActive={fmt.strike} />
@@ -720,59 +696,9 @@ function EditorBubbleMenu({
                 <CreateSubIssueButton editor={editor} parentIssueId={currentIssueId} />
               </>
             )}
-            </>}
-            {(onCreateIssueFromSelection && !fmt.codeBlock || selectionAction) && (
-              <>
-                {!fmt.codeBlock && <Separator orientation="vertical" className="mx-0.5 h-5" />}
-                {onCreateIssueFromSelection && !fmt.codeBlock && (
-                  <Tooltip>
-                    <TooltipTrigger render={
-                      <button
-                        type="button"
-                        className={toggleVariants({ size: "sm" })}
-                        aria-label={t(($) => $.inline_create_issue.trigger)}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          onCreateIssueFromSelection();
-                          // Collapse the native selection (matching the adjacent
-                          // comment button) so remote Yjs transactions cannot
-                          // reopen the formatting toolbar over the inline popover.
-                          editor.commands.setTextSelection(editor.state.selection.to);
-                          setVisible(false);
-                        }}
-                      />
-                    }>
-                      <SquarePlus className="size-3.5" />
-                    </TooltipTrigger>
-                    <TooltipContent side="top" sideOffset={8}>
-                      {t(($) => $.inline_create_issue.trigger)}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-                {selectionAction && (
-                  <Tooltip>
-                    <TooltipTrigger render={
-                      <button type="button" className={toggleVariants({ size: "sm" })}
-                        aria-label={selectionAction.label}
-                        onClick={() => {
-                          if (selectionAction.onSelect() === false) return;
-                          // Keep later editor transactions from reopening the formatting
-                          // toolbar over the annotation's note field. The text is untouched.
-                          editor.commands.setTextSelection(editor.state.selection.to);
-                          setVisible(false);
-                        }} />
-                    }>
-                      <MessageSquarePlus className="size-3.5" />
-                    </TooltipTrigger>
-                    <TooltipContent side="top" sideOffset={8}>{selectionAction.label}</TooltipContent>
-                  </Tooltip>
-                )}
-              </>
-            )}
           </div>
         </TooltipProvider>
       )}
-      </div>
     </div>
   );
 }

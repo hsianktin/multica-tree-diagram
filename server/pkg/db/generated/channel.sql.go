@@ -11,87 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const acquireChannelReplyDelivery = `-- name: AcquireChannelReplyDelivery :one
-INSERT INTO channel_reply_delivery (
-    turn_id, task_id, attempt_depth, binding_id, installation_id, channel_type, chat_id,
-    phase, send_state, owner_token, owner_expires_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7,
-    $8, 'none', $9, now() + make_interval(secs => $10::double precision)
-)
-ON CONFLICT (turn_id) DO UPDATE
-SET task_id = EXCLUDED.task_id,
-    attempt_depth = EXCLUDED.attempt_depth,
-    phase = CASE WHEN EXCLUDED.phase = 'terminal' THEN 'terminal' ELSE channel_reply_delivery.phase END,
-    owner_token = EXCLUDED.owner_token,
-    owner_expires_at = EXCLUDED.owner_expires_at,
-    updated_at = now()
-WHERE channel_reply_delivery.phase <> 'settled'
-  AND (channel_reply_delivery.owner_token IS NULL OR channel_reply_delivery.owner_expires_at <= now())
-  AND NOT (EXCLUDED.phase = 'streaming' AND channel_reply_delivery.phase = 'terminal')
-  -- An attempt the retry chain has already moved past may not take the turn
-  -- back: its late frames would rewrite what the user is reading with content
-  -- from a run that was superseded.
-  AND EXCLUDED.attempt_depth >= channel_reply_delivery.attempt_depth
-RETURNING turn_id, task_id, binding_id, installation_id, channel_type, chat_id, phase, send_state, message_id, chunks_sent, owner_token, owner_expires_at, settled_reason, created_at, updated_at, attempt_depth
-`
-
-type AcquireChannelReplyDeliveryParams struct {
-	TurnID         pgtype.UUID `json:"turn_id"`
-	TaskID         pgtype.UUID `json:"task_id"`
-	AttemptDepth   int32       `json:"attempt_depth"`
-	BindingID      pgtype.UUID `json:"binding_id"`
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ChannelType    string      `json:"channel_type"`
-	ChatID         string      `json:"chat_id"`
-	Phase          string      `json:"phase"`
-	OwnerToken     pgtype.UUID `json:"owner_token"`
-	LeaseSeconds   float64     `json:"lease_seconds"`
-}
-
-// Take the turn's delivery lease, creating the row on first use. Returns no
-// row when the turn is settled, when a live owner holds it, or when a
-// streaming path asks for a reply the final answer has taken over — the three
-// cases where this caller must not touch the provider.
-//
-// An expired lease is a process that died mid-delivery. Its successor gets the
-// turn, but never a clean slate: send_state survives, so an outstanding send
-// stays outstanding rather than being silently retried.
-func (q *Queries) AcquireChannelReplyDelivery(ctx context.Context, arg AcquireChannelReplyDeliveryParams) (ChannelReplyDelivery, error) {
-	row := q.db.QueryRow(ctx, acquireChannelReplyDelivery,
-		arg.TurnID,
-		arg.TaskID,
-		arg.AttemptDepth,
-		arg.BindingID,
-		arg.InstallationID,
-		arg.ChannelType,
-		arg.ChatID,
-		arg.Phase,
-		arg.OwnerToken,
-		arg.LeaseSeconds,
-	)
-	var i ChannelReplyDelivery
-	err := row.Scan(
-		&i.TurnID,
-		&i.TaskID,
-		&i.BindingID,
-		&i.InstallationID,
-		&i.ChannelType,
-		&i.ChatID,
-		&i.Phase,
-		&i.SendState,
-		&i.MessageID,
-		&i.ChunksSent,
-		&i.OwnerToken,
-		&i.OwnerExpiresAt,
-		&i.SettledReason,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.AttemptDepth,
-	)
-	return i, err
-}
-
 const acquireChannelWSLease = `-- name: AcquireChannelWSLease :one
 UPDATE channel_installation
 SET ws_lease_token       = $1,
@@ -158,9 +77,9 @@ WITH closed AS (
            NOT $4::boolean,
            TRUE
     FROM advanced
-    RETURNING chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at, last_message_id, last_thread_id, last_sender_id
+    RETURNING chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at
 )
-SELECT chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at, last_message_id, last_thread_id, last_sender_id FROM opened
+SELECT chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at FROM opened
 `
 
 type AdvanceChannelChatContextGenerationParams struct {
@@ -179,9 +98,6 @@ type AdvanceChannelChatContextGenerationRow struct {
 	PendingFresh           bool               `json:"pending_fresh"`
 	InitiatorUserID        pgtype.UUID        `json:"initiator_user_id"`
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
-	LastMessageID          pgtype.Text        `json:"last_message_id"`
-	LastThreadID           pgtype.Text        `json:"last_thread_id"`
-	LastSenderID           pgtype.Text        `json:"last_sender_id"`
 }
 
 // Opens a new agent-visible context while retaining the same Multica Chat.
@@ -204,9 +120,6 @@ func (q *Queries) AdvanceChannelChatContextGeneration(ctx context.Context, arg A
 		&i.PendingFresh,
 		&i.InitiatorUserID,
 		&i.CreatedAt,
-		&i.LastMessageID,
-		&i.LastThreadID,
-		&i.LastSenderID,
 	)
 	return i, err
 }
@@ -336,7 +249,12 @@ func (q *Queries) ClaimChannelMediaPendingObjectsForBind(ctx context.Context, ar
 }
 
 const claimNextChannelMediaPendingObjectForReconcile = `-- name: ClaimNextChannelMediaPendingObjectForReconcile :one
-WITH due AS MATERIALIZED (
+UPDATE channel_media_pending_object AS obj
+SET state = CASE WHEN obj.state = 'tombstoned' THEN 'tombstoned' ELSE 'deleting' END,
+    lease_token = $1,
+    lease_expires_at = now() + $2::interval,
+    attempt = obj.attempt + 1
+FROM (
     SELECT cand.storage_key FROM channel_media_pending_object AS cand
     WHERE cand.next_attempt_at <= now()
       AND (
@@ -347,13 +265,7 @@ WITH due AS MATERIALIZED (
     ORDER BY cand.next_attempt_at
     LIMIT 1
     FOR UPDATE SKIP LOCKED
-)
-UPDATE channel_media_pending_object AS obj
-SET state = CASE WHEN obj.state = 'tombstoned' THEN 'tombstoned' ELSE 'deleting' END,
-    lease_token = $1,
-    lease_expires_at = now() + $2::interval,
-    attempt = obj.attempt + 1
-FROM due
+) AS due
 WHERE obj.storage_key = due.storage_key
 RETURNING obj.storage_key, obj.workspace_id, obj.chat_message_id, obj.storage_url, obj.installation_id, obj.state, obj.lease_token, obj.lease_expires_at, obj.attempt, obj.next_attempt_at, obj.last_error, obj.tombstone_pass, obj.created_at
 `
@@ -370,8 +282,6 @@ type ClaimNextChannelMediaPendingObjectForReconcileParams struct {
 // while earlier rows ran, and could expire and be reclaimed before its own
 // DELETE was ever tried, inflating attempt/backoff for work that never
 // happened. One row per claim means attempt counts attempts.
-// MATERIALIZED pins the bounded candidate set so a nested-loop rescan cannot
-// move the LIMIT window to another row after an update.
 //
 // Due means (a) 'pending' rows older than the settle delay — an operational
 // buffer only; correctness comes from the state flip, after which a bind can
@@ -420,6 +330,17 @@ func (q *Queries) ClearChannelChatContextPendingFresh(ctx context.Context, arg C
 	return err
 }
 
+const clearChannelChatSessionPendingFresh = `-- name: ClearChannelChatSessionPendingFresh :exec
+UPDATE channel_chat_session_binding
+SET pending_fresh = FALSE
+WHERE chat_session_id = $1
+`
+
+func (q *Queries) ClearChannelChatSessionPendingFresh(ctx context.Context, chatSessionID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, clearChannelChatSessionPendingFresh, chatSessionID)
+	return err
+}
+
 const clearChannelChatSessionPendingFreshForRevision = `-- name: ClearChannelChatSessionPendingFreshForRevision :exec
 UPDATE channel_chat_session_binding
 SET pending_fresh = FALSE
@@ -435,233 +356,6 @@ type ClearChannelChatSessionPendingFreshForRevisionParams struct {
 func (q *Queries) ClearChannelChatSessionPendingFreshForRevision(ctx context.Context, arg ClearChannelChatSessionPendingFreshForRevisionParams) error {
 	_, err := q.db.Exec(ctx, clearChannelChatSessionPendingFreshForRevision, arg.ChatSessionID, arg.Revision)
 	return err
-}
-
-const clearChannelInstallationBotScopedRows = `-- name: ClearChannelInstallationBotScopedRows :one
-WITH cleared_chat_sessions AS (
-    DELETE FROM channel_chat_session_binding AS binding
-    WHERE binding.installation_id = $1
-    RETURNING binding.chat_session_id
-),
-cleared_outbound_cards AS (
-    DELETE FROM channel_outbound_card_message AS card
-    WHERE card.chat_session_id IN (SELECT chat_session_id FROM cleared_chat_sessions)
-    RETURNING card.id
-),
-cleared_task_deliveries AS (
-    DELETE FROM channel_task_delivery AS delivery
-    WHERE delivery.installation_id = $1
-    RETURNING delivery.task_id
-),
-cleared_outbound_messages AS (
-    DELETE FROM channel_outbound_message AS outbound
-    WHERE outbound.installation_id = $1
-    RETURNING outbound.channel_message_id
-),
-cleared_binding_tokens AS (
-    DELETE FROM channel_binding_token AS token
-    WHERE token.installation_id = $1
-    RETURNING token.token_hash
-),
-cleared_inbound_dedup AS (
-    DELETE FROM channel_inbound_message_dedup AS dedup
-    WHERE dedup.installation_id = $1
-    RETURNING dedup.message_id
-),
-cleared_user_bindings AS (
-    DELETE FROM channel_user_binding AS user_binding
-    WHERE user_binding.installation_id = $1
-    RETURNING user_binding.id
-)
-SELECT
-    (SELECT count(*) FROM cleared_user_bindings)::bigint AS user_bindings,
-    (SELECT count(*) FROM cleared_chat_sessions)::bigint AS chat_session_bindings,
-    (SELECT count(*) FROM cleared_task_deliveries)::bigint AS task_deliveries,
-    (SELECT count(*) FROM cleared_outbound_messages)::bigint AS outbound_messages
-`
-
-type ClearChannelInstallationBotScopedRowsRow struct {
-	UserBindings        int64 `json:"user_bindings"`
-	ChatSessionBindings int64 `json:"chat_session_bindings"`
-	TaskDeliveries      int64 `json:"task_deliveries"`
-	OutboundMessages    int64 `json:"outbound_messages"`
-}
-
-// Bot-swap cleanup. Pointing an existing installation at a DIFFERENT bot keeps
-// the installation row and its id — UpsertChannelInstallation conflicts on
-// (workspace_id, agent_id, channel_type) and only rewrites config — so every
-// dependent row keyed on installation_id survives into a bot it does not belong
-// to. This clears the ones that are scoped to the OLD bot (#6547).
-//
-// Why they are invalid rather than merely stale: a WeCom aibot userid is
-// anonymized per (bot, user), so a carried-over channel_user_binding addresses
-// the new bot with an id from a namespace it does not share — Outbound's inbox
-// push resolves the sender by installation_id (reused, hence the LIVE new bot)
-// and then sends to the OLD bot's userid. The same reasoning covers a p2p chat
-// binding, whose channel_chat_id IS that userid, and every queued outbound row
-// carrying one.
-//
-// The installation itself, and the audit trail beneath it, deliberately stay:
-// the row is the same connection under new credentials, and a channel_inbound_
-// audit row still records something an operator can act on. Reclaim DETACHes
-// audit only because the installation is going away, which here it is not.
-//
-// chat_session is likewise NOT touched. Deleting the binding detaches the WeCom
-// route from the Chat, the same shape a disconnect leaves behind; the Chat and
-// its history are the user's work product and outlive whichever bot carried
-// them. channel_outbound_card_message has no installation_id and no FK, so it
-// is reached through the just-removed bindings — the only link back — and goes
-// because the platform message ids on it belong to the old bot.
-//
-// Returns what it removed. A queued channel_task_delivery is a RUNNING task's
-// answer: processEvent finds no row and returns nil, so the answer is dropped
-// with no counter and no log line of its own. Deleting it is still right — the
-// address on it is the old bot's userid and unreachable either way — but
-// whoever is waiting for that answer deserves one line saying where it went.
-// channel_outbound_message is counted for the same reason and not because it is
-// expected to be non-zero: a dropped queued send is a reply that never arrives,
-// and a count nobody has to read costs nothing next to guessing later.
-func (q *Queries) ClearChannelInstallationBotScopedRows(ctx context.Context, installationID pgtype.UUID) (ClearChannelInstallationBotScopedRowsRow, error) {
-	row := q.db.QueryRow(ctx, clearChannelInstallationBotScopedRows, installationID)
-	var i ClearChannelInstallationBotScopedRowsRow
-	err := row.Scan(
-		&i.UserBindings,
-		&i.ChatSessionBindings,
-		&i.TaskDeliveries,
-		&i.OutboundMessages,
-	)
-	return i, err
-}
-
-const clearPreviousBotMessageState = `-- name: ClearPreviousBotMessageState :exec
-WITH previous AS (
-    SELECT installation.id
-    FROM channel_installation AS installation
-    WHERE installation.workspace_id = $1
-      AND installation.agent_id = $2
-      AND installation.channel_type = $3
-      AND installation.config ->> 'app_id' IS DISTINCT FROM $4::text
-),
-cleared_inbound_dedup AS (
-    DELETE FROM channel_inbound_message_dedup AS dedup
-    WHERE dedup.installation_id IN (SELECT id FROM previous)
-),
-cleared_task_deliveries AS (
-    DELETE FROM channel_task_delivery AS delivery
-    WHERE delivery.installation_id IN (SELECT id FROM previous)
-)
-UPDATE channel_reply_delivery AS reply
-SET phase = 'settled',
-    settled_reason = 'bot_swapped',
-    owner_token = NULL,
-    owner_expires_at = NULL,
-    updated_at = now()
-WHERE reply.installation_id IN (SELECT id FROM previous)
-  AND reply.phase <> 'settled'
-`
-
-type ClearPreviousBotMessageStateParams struct {
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	AgentID     pgtype.UUID `json:"agent_id"`
-	ChannelType string      `json:"channel_type"`
-	NewAppID    string      `json:"new_app_id"`
-}
-
-// Bot-swap cleanup for a platform whose message ids are numbered per bot
-// (Telegram private chats and basic groups). Connecting a different bot to an
-// agent keeps the installation row, so every row holding one of the previous
-// bot's message ids would be read as if the new bot had sent or received it:
-// processed messages would make the new bot's look like duplicates, and an
-// unfinished reply would edit or reply to a message number that means
-// something else, or nothing, to the new bot. Run it before the upsert: it
-// compares the stored app_id with the new one, and does nothing when the same
-// bot is connected again.
-//
-// An unfinished reply is settled rather than deleted, so a process still
-// holding its lease sees the turn is over and stops; the answer stays in the
-// Multica chat. A queued task delivery is deleted, as on the other channels'
-// bot swap. User and chat bindings stay, because Telegram user and chat ids are
-// the same for every bot.
-func (q *Queries) ClearPreviousBotMessageState(ctx context.Context, arg ClearPreviousBotMessageStateParams) error {
-	_, err := q.db.Exec(ctx, clearPreviousBotMessageState,
-		arg.WorkspaceID,
-		arg.AgentID,
-		arg.ChannelType,
-		arg.NewAppID,
-	)
-	return err
-}
-
-const closeChannelReplyDeliveryTurn = `-- name: CloseChannelReplyDeliveryTurn :one
-INSERT INTO channel_reply_delivery (
-    turn_id, task_id, attempt_depth, binding_id, installation_id, channel_type, chat_id,
-    phase, send_state, settled_reason
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7,
-    'settled', 'none', $8
-)
-ON CONFLICT (turn_id) DO UPDATE
-SET phase = 'settled',
-    settled_reason = $8,
-    owner_token = NULL,
-    owner_expires_at = NULL,
-    updated_at = now()
-WHERE channel_reply_delivery.phase <> 'settled'
-  AND (channel_reply_delivery.owner_token IS NULL OR channel_reply_delivery.owner_expires_at <= now())
-  -- Same one-way rule the claim follows. A cancellation or empty completion
-  -- belonging to an attempt the retry chain has moved past must not end the
-  -- turn: the attempt that superseded it is still delivering, and its answer
-  -- would be dropped as "already settled".
-  AND EXCLUDED.attempt_depth >= channel_reply_delivery.attempt_depth
-RETURNING turn_id, task_id, binding_id, installation_id, channel_type, chat_id, phase, send_state, message_id, chunks_sent, owner_token, owner_expires_at, settled_reason, created_at, updated_at, attempt_depth
-`
-
-type CloseChannelReplyDeliveryTurnParams struct {
-	TurnID         pgtype.UUID `json:"turn_id"`
-	TaskID         pgtype.UUID `json:"task_id"`
-	AttemptDepth   int32       `json:"attempt_depth"`
-	BindingID      pgtype.UUID `json:"binding_id"`
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ChannelType    string      `json:"channel_type"`
-	ChatID         string      `json:"chat_id"`
-	SettledReason  string      `json:"settled_reason"`
-}
-
-// End a turn that has no answer to deliver — cancelled, or completed empty —
-// creating the row when the turn never reached the provider at all. Without
-// the insert, a first text frame arriving after the cancellation would find
-// nothing, open a placeholder, and leave it there forever.
-func (q *Queries) CloseChannelReplyDeliveryTurn(ctx context.Context, arg CloseChannelReplyDeliveryTurnParams) (ChannelReplyDelivery, error) {
-	row := q.db.QueryRow(ctx, closeChannelReplyDeliveryTurn,
-		arg.TurnID,
-		arg.TaskID,
-		arg.AttemptDepth,
-		arg.BindingID,
-		arg.InstallationID,
-		arg.ChannelType,
-		arg.ChatID,
-		arg.SettledReason,
-	)
-	var i ChannelReplyDelivery
-	err := row.Scan(
-		&i.TurnID,
-		&i.TaskID,
-		&i.BindingID,
-		&i.InstallationID,
-		&i.ChannelType,
-		&i.ChatID,
-		&i.Phase,
-		&i.SendState,
-		&i.MessageID,
-		&i.ChunksSent,
-		&i.OwnerToken,
-		&i.OwnerExpiresAt,
-		&i.SettledReason,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.AttemptDepth,
-	)
-	return i, err
 }
 
 const consumeChannelBindingToken = `-- name: ConsumeChannelBindingToken :one
@@ -694,11 +388,11 @@ func (q *Queries) ConsumeChannelBindingToken(ctx context.Context, tokenHash stri
 const copyChannelTaskDelivery = `-- name: CopyChannelTaskDelivery :exec
 INSERT INTO channel_task_delivery (
     task_id, binding_id, installation_id, channel_type, channel_chat_id, chat_type,
-    channel_message_id, channel_thread_id, channel_sender_id, route_revision, config
+    channel_message_id, channel_thread_id, route_revision, config
 )
 SELECT
     $1, delivery.binding_id, delivery.installation_id, delivery.channel_type, delivery.channel_chat_id, delivery.chat_type,
-    delivery.channel_message_id, delivery.channel_thread_id, delivery.channel_sender_id, delivery.route_revision, delivery.config
+    delivery.channel_message_id, delivery.channel_thread_id, delivery.route_revision, delivery.config
 FROM channel_task_delivery AS delivery
 WHERE delivery.task_id = $2
 `
@@ -711,6 +405,28 @@ type CopyChannelTaskDeliveryParams struct {
 func (q *Queries) CopyChannelTaskDelivery(ctx context.Context, arg CopyChannelTaskDeliveryParams) error {
 	_, err := q.db.Exec(ctx, copyChannelTaskDelivery, arg.ChildTaskID, arg.ParentTaskID)
 	return err
+}
+
+const countChannelMediaPendingObjects = `-- name: CountChannelMediaPendingObjects :one
+SELECT
+    count(*) FILTER (WHERE state <> 'tombstoned') AS pending_objects,
+    count(*) FILTER (WHERE state = 'tombstoned') AS tombstoned_objects
+FROM channel_media_pending_object
+`
+
+type CountChannelMediaPendingObjectsRow struct {
+	PendingObjects    int64 `json:"pending_objects"`
+	TombstonedObjects int64 `json:"tombstoned_objects"`
+}
+
+// Ledger backlog gauge for the reconciler's observability. Tombstones are
+// reported separately: they are bounded bookkeeping for already-deleted
+// objects, not a backlog of objects awaiting reclaim.
+func (q *Queries) CountChannelMediaPendingObjects(ctx context.Context) (CountChannelMediaPendingObjectsRow, error) {
+	row := q.db.QueryRow(ctx, countChannelMediaPendingObjects)
+	var i CountChannelMediaPendingObjectsRow
+	err := row.Scan(&i.PendingObjects, &i.TombstonedObjects)
+	return i, err
 }
 
 const createChannelBindingToken = `-- name: CreateChannelBindingToken :one
@@ -766,6 +482,7 @@ func (q *Queries) CreateChannelBindingToken(ctx context.Context, arg CreateChann
 }
 
 const createChannelChatSessionBinding = `-- name: CreateChannelChatSessionBinding :one
+
 WITH next_route AS (
     SELECT COALESCE(MAX(route_revision) + 1, 1)::bigint AS route_revision
     FROM channel_chat_session_binding AS existing
@@ -814,6 +531,9 @@ type CreateChannelChatSessionBindingRow struct {
 	HistoryBoundaryPending bool               `json:"history_boundary_pending"`
 }
 
+// =====================
+// channel_chat_session_binding
+// =====================
 // channel_chat_id is the session-isolation key (one chat_session per
 // (installation_id, channel_chat_id)): Feishu passes the chat id; Slack passes
 // a stable key that, for channels, includes the thread root so each @bot thread
@@ -948,6 +668,7 @@ func (q *Queries) CreateChannelChatSessionBindingGeneration(ctx context.Context,
 }
 
 const createChannelOutboundCardMessage = `-- name: CreateChannelOutboundCardMessage :one
+
 INSERT INTO channel_outbound_card_message (
     chat_session_id, task_id, channel_type, channel_chat_id,
     channel_card_message_id, status
@@ -966,6 +687,9 @@ type CreateChannelOutboundCardMessageParams struct {
 	TaskID               pgtype.UUID `json:"task_id"`
 }
 
+// =====================
+// channel_outbound_card_message
+// =====================
 func (q *Queries) CreateChannelOutboundCardMessage(ctx context.Context, arg CreateChannelOutboundCardMessageParams) (ChannelOutboundCardMessage, error) {
 	row := q.db.QueryRow(ctx, createChannelOutboundCardMessage,
 		arg.ChatSessionID,
@@ -991,78 +715,30 @@ func (q *Queries) CreateChannelOutboundCardMessage(ctx context.Context, arg Crea
 }
 
 const createChannelTaskDeliveryFromSession = `-- name: CreateChannelTaskDeliveryFromSession :one
+
 INSERT INTO channel_task_delivery (
     task_id, binding_id, installation_id, channel_type, channel_chat_id, chat_type,
-    channel_message_id, channel_thread_id, channel_sender_id, route_revision, config
+    channel_message_id, channel_thread_id, route_revision, config
 )
 SELECT
     $1, binding.id, binding.installation_id, binding.channel_type,
-    binding.channel_chat_id, binding.chat_type,
-    generation.last_message_id,
-    CASE
-        -- This generation recorded a trigger, so its thread is authoritative —
-        -- including when it is legitimately empty, which is how a Slack DM
-        -- answered at top level is distinguished from one answered inside a
-        -- thread.
-        WHEN generation.last_message_id IS NOT NULL THEN generation.last_thread_id
-        -- No trigger: pre-migration, or a generation whose only messages were
-        -- channel commands. Recover the thread ONLY for a thread-isolated
-        -- binding, where it is a stable property of the session rather than a
-        -- moving cursor. Such a binding is exactly the one whose key is the
-        -- composite "chat:thread", which is why it carries the real chat id in
-        -- its config — the marker every adapter writes (larkSessionRouting,
-        -- slackSessionRouting, telegramSessionRouting). Without this, a
-        -- recovered pre-migration run in a Slack channel thread or a Telegram
-        -- forum topic would answer in the parent conversation.
-        WHEN COALESCE(binding.config ->> 'chat_id', binding.config ->> 'channel_id', '')
-             NOT IN ('', binding.channel_chat_id) THEN binding.last_thread_id
-        -- A non-isolated binding's cursor names whichever thread spoke last,
-        -- which is not this run's. Nothing we can justify.
-        ELSE NULL
-    END,
-    generation.last_sender_id,
+    binding.channel_chat_id, binding.chat_type, binding.last_message_id, binding.last_thread_id,
     binding.route_revision, binding.config
 FROM channel_chat_session_binding AS binding
-JOIN channel_chat_context_generation AS generation
-  ON generation.chat_session_id = binding.chat_session_id
- AND generation.revision = $2
-WHERE binding.chat_session_id = $3
-RETURNING task_id, binding_id, installation_id, channel_type, channel_chat_id, chat_type, channel_message_id, channel_thread_id, route_revision, config, created_at, channel_sender_id
+WHERE binding.chat_session_id = $2
+RETURNING task_id, binding_id, installation_id, channel_type, channel_chat_id, chat_type, channel_message_id, channel_thread_id, route_revision, config, created_at
 `
 
 type CreateChannelTaskDeliveryFromSessionParams struct {
-	TaskID          pgtype.UUID `json:"task_id"`
-	ContextRevision int64       `json:"context_revision"`
-	ChatSessionID   pgtype.UUID `json:"chat_session_id"`
+	TaskID        pgtype.UUID `json:"task_id"`
+	ChatSessionID pgtype.UUID `json:"chat_session_id"`
 }
 
-// Freezes one task's outbound delivery, from two different sources on purpose.
-//
-// ROUTE — chat, type, config, revision — comes from the session binding. It is
-// a property of the session and does not vary by generation.
-//
-// TRIGGER — the message an answer quotes, the thread it replies into, and the
-// account it @-mentions — comes from the generation this task answers, NOT
-// from the binding's latest-trigger cursor, which a newer generation may
-// already have advanced past.
-//
-// The thread sits with the trigger rather than the route deliberately. For a
-// thread-isolated session (Lark topic, Slack channel thread) the two coincide,
-// so it is easy to mistake the thread for route data — but Slack DMs keep ONE
-// binding per channel while replying into whichever thread the member used
-// (slackSessionRouting), so the binding cursor there names the latest thread,
-// not this run's. Taking it from the generation is correct for both shapes.
-//
-// The one exception is the CASE below: when a generation recorded no trigger
-// at all, a thread-isolated binding can still say which thread the session
-// lives in, and must, or the answer surfaces in the parent channel.
-//
-// A NULL trigger means "we cannot attribute this run": callers reply without a
-// quote or mention rather than inventing one. INNER JOIN on the generation: a
-// task whose generation row is missing entirely has no context to deliver
-// against at all.
+// =====================
+// channel_task_delivery
+// =====================
 func (q *Queries) CreateChannelTaskDeliveryFromSession(ctx context.Context, arg CreateChannelTaskDeliveryFromSessionParams) (ChannelTaskDelivery, error) {
-	row := q.db.QueryRow(ctx, createChannelTaskDeliveryFromSession, arg.TaskID, arg.ContextRevision, arg.ChatSessionID)
+	row := q.db.QueryRow(ctx, createChannelTaskDeliveryFromSession, arg.TaskID, arg.ChatSessionID)
 	var i ChannelTaskDelivery
 	err := row.Scan(
 		&i.TaskID,
@@ -1076,7 +752,6 @@ func (q *Queries) CreateChannelTaskDeliveryFromSession(ctx context.Context, arg 
 		&i.RouteRevision,
 		&i.Config,
 		&i.CreatedAt,
-		&i.ChannelSenderID,
 	)
 	return i, err
 }
@@ -1143,6 +818,22 @@ func (q *Queries) CreateChannelUserBinding(ctx context.Context, arg CreateChanne
 	return i, err
 }
 
+const deleteChannelBindingTokensByInstallation = `-- name: DeleteChannelBindingTokensByInstallation :exec
+DELETE FROM channel_binding_token
+WHERE installation_id = $1
+`
+
+// Application-layer integrity (schema has no FK/cascade, MUL-3515 §4): drop
+// every pending binding token for an installation that is being hard-deleted.
+// A token stays redeemable for up to 15 min; without this a user who clicks a
+// still-unexpired bind link right after the bot was rebound to another agent
+// would consume the token and get a "bound" result written against a deleted
+// installation — a link that never actually reaches the live bot.
+func (q *Queries) DeleteChannelBindingTokensByInstallation(ctx context.Context, installationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteChannelBindingTokensByInstallation, installationID)
+	return err
+}
+
 const deleteChannelChatSessionBindingBySession = `-- name: DeleteChannelChatSessionBindingBySession :exec
 WITH target AS (
     SELECT binding.id FROM channel_chat_session_binding AS binding
@@ -1151,8 +842,6 @@ WITH target AS (
     DELETE FROM channel_task_delivery AS delivery WHERE delivery.binding_id IN (SELECT id FROM target)
 ), cleared_outbound AS (
     DELETE FROM channel_outbound_message AS outbound WHERE outbound.binding_id IN (SELECT id FROM target)
-), cleared_reply_deliveries AS (
-    DELETE FROM channel_reply_delivery AS reply WHERE reply.binding_id IN (SELECT id FROM target)
 ), deleted_binding AS (
     DELETE FROM channel_chat_session_binding AS binding WHERE binding.id IN (SELECT id FROM target)
 )
@@ -1165,6 +854,40 @@ WHERE generation.chat_session_id = $1
 // and the Chat's context generations.
 func (q *Queries) DeleteChannelChatSessionBindingBySession(ctx context.Context, chatSessionID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deleteChannelChatSessionBindingBySession, chatSessionID)
+	return err
+}
+
+const deleteChannelChatSessionBindingsByInstallation = `-- name: DeleteChannelChatSessionBindingsByInstallation :exec
+WITH cleared_deliveries AS (
+    DELETE FROM channel_task_delivery AS delivery
+    WHERE delivery.installation_id = $1
+      AND delivery.channel_type = $2
+), cleared_outbound AS (
+    DELETE FROM channel_outbound_message AS outbound
+    WHERE outbound.installation_id = $1
+      AND outbound.channel_type = $2
+)
+DELETE FROM channel_chat_session_binding AS binding
+WHERE binding.installation_id = $1
+  AND binding.channel_type = $2
+`
+
+type DeleteChannelChatSessionBindingsByInstallationParams struct {
+	InstallationID pgtype.UUID `json:"installation_id"`
+	ChannelType    string      `json:"channel_type"`
+}
+
+// Retire every chat-session binding for an installation. Used when an
+// installation is re-pointed to a different agent (Slack re-connect): each
+// existing chat_session is permanently tied to the agent it was created under,
+// so reusing it would keep routing the conversation to the OLD agent. Dropping
+// the bindings forces the next inbound message to create a fresh session under
+// the new agent. The chat_session rows are preserved for history; only the
+// channel binding is removed. Context generations belong to the preserved Chat,
+// not to the retired binding: in-flight task history snapshots may still read
+// them after this statement commits.
+func (q *Queries) DeleteChannelChatSessionBindingsByInstallation(ctx context.Context, arg DeleteChannelChatSessionBindingsByInstallationParams) error {
+	_, err := q.db.Exec(ctx, deleteChannelChatSessionBindingsByInstallation, arg.InstallationID, arg.ChannelType)
 	return err
 }
 
@@ -1190,9 +913,6 @@ cleared_dingtalk_bot_identity AS (
 cleared_dingtalk_group_routes AS (
     DELETE FROM dingtalk_group_route WHERE installation_id IN (SELECT id FROM doomed)
 ),
-cleared_reply_deliveries AS (
-    DELETE FROM channel_reply_delivery WHERE installation_id IN (SELECT id FROM doomed)
-),
 cleared_task_deliveries AS (
     DELETE FROM channel_task_delivery WHERE installation_id IN (SELECT id FROM doomed)
 ),
@@ -1204,13 +924,9 @@ cleared_chat_sessions AS (
     RETURNING chat_session_id
 ),
 cleared_chat_contexts AS (
-    -- One array, not two IN (subquery) arms under OR, which no index can serve.
     DELETE FROM channel_chat_context_generation
-    WHERE chat_session_id = ANY(ARRAY(
-        SELECT chat_session_id FROM cleared_chat_sessions
-        UNION ALL
-        SELECT id FROM doomed_sessions
-    ))
+    WHERE chat_session_id IN (SELECT chat_session_id FROM cleared_chat_sessions)
+       OR chat_session_id IN (SELECT id FROM doomed_sessions)
 ),
 cleared_outbound_cards AS (
     -- Reach channel_outbound_card_message (keyed by chat_session_id, no FK)
@@ -1240,8 +956,7 @@ DELETE FROM channel_installation WHERE id IN (SELECT id FROM doomed)
 // agents are hard-deleted, remove every channel installation they own — plus all
 // of each installation's dependent rows — so no orphaned installation keeps
 // occupying its bot's (channel_type, app_id) routing slot after its agent is gone
-// (#4810). MUST run in the same tx as, and BEFORE, the system agents are deleted
-// (deleteRuntimeSystemAgents).
+// (#4810). MUST run in the same tx as, and BEFORE, DeleteSystemAgentsByRuntime.
 // Mirrors the agent hard-delete predicate (runtime_id, kind = 'system') exactly.
 //
 // Scoped to kind = 'system' since MUL-5559: a user agent now survives its
@@ -1294,6 +1009,24 @@ func (q *Queries) DeleteChannelOutboundCardMessagesBySession(ctx context.Context
 	return err
 }
 
+const deleteChannelUserBindingsByInstallation = `-- name: DeleteChannelUserBindingsByInstallation :exec
+DELETE FROM channel_user_binding
+WHERE installation_id = $1
+`
+
+// Application-layer integrity (schema has no FK/cascade, MUL-3515 §4): drop
+// every member account link for an installation that is being hard-deleted.
+// Rebinding a Feishu bot to a DIFFERENT agent starts a fresh installation, so
+// old links do not follow — a different agent is a distinct connection and
+// members re-establish their link on first contact. The rows could never be
+// reused anyway (every Feishu identity lookup is installation_id-scoped, and
+// FindReusableChannelUserBinding is Slack-only), so removing them just keeps
+// dead rows from accumulating.
+func (q *Queries) DeleteChannelUserBindingsByInstallation(ctx context.Context, installationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteChannelUserBindingsByInstallation, installationID)
+	return err
+}
+
 const deleteChannelUserBindingsByWorkspaceMember = `-- name: DeleteChannelUserBindingsByWorkspaceMember :exec
 DELETE FROM channel_user_binding
 WHERE workspace_id = $1 AND multica_user_id = $2
@@ -1340,68 +1073,6 @@ type FindChannelBindingForMemberParams struct {
 // FindReusableChannelUserBinding's tiebreak so the two lookups agree.
 func (q *Queries) FindChannelBindingForMember(ctx context.Context, arg FindChannelBindingForMemberParams) (ChannelUserBinding, error) {
 	row := q.db.QueryRow(ctx, findChannelBindingForMember, arg.WorkspaceID, arg.MulticaUserID, arg.ChannelType)
-	var i ChannelUserBinding
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.MulticaUserID,
-		&i.InstallationID,
-		&i.ChannelType,
-		&i.ChannelUserID,
-		&i.Config,
-		&i.BoundAt,
-	)
-	return i, err
-}
-
-const findChannelBindingForMemberOnAgentInstallation = `-- name: FindChannelBindingForMemberOnAgentInstallation :one
-SELECT b.id, b.workspace_id, b.multica_user_id, b.installation_id, b.channel_type, b.channel_user_id, b.config, b.bound_at FROM channel_user_binding b
-JOIN channel_installation ci ON ci.id = b.installation_id
-WHERE b.workspace_id = $1
-  AND b.multica_user_id = $2
-  AND b.channel_type = $3
-  AND ci.channel_type = $3
-  AND ci.agent_id = $4
-  AND ci.status = 'active'
-ORDER BY b.bound_at DESC
-LIMIT 1
-`
-
-type FindChannelBindingForMemberOnAgentInstallationParams struct {
-	WorkspaceID   pgtype.UUID `json:"workspace_id"`
-	MulticaUserID pgtype.UUID `json:"multica_user_id"`
-	ChannelType   string      `json:"channel_type"`
-	AgentID       pgtype.UUID `json:"agent_id"`
-}
-
-// Agent-attributed notification lookup: the same member lookup as
-// FindChannelBindingForMember, pinned to the ONE installation the agent whose
-// activity raised the notification owns.
-//
-// Why this exists. FindChannelBindingForMember answers by the
-// RECIPIENT alone, so in a multi-bot org — one bot per agent, several of them
-// bound by the same person — every notification a member receives is pushed
-// through whichever bot they bound most recently, no matter which agent the
-// notification is about. The recipient reads three agents' activity as if it
-// all came from one of them. Pinning the lookup to the acting agent's bot is
-// what makes the notification follow the bot↔agent mapping the sender is
-// reading.
-//
-// The tiebreak stays for the case where one member holds two channel users on
-// the same bot (two WeCom accounts, one Multica account): both rows answer,
-// and `:one` cannot take more than one, so the newest binding wins here
-// exactly as it does in the recipient-wide lookup.
-//
-// channel_type is named once and used for both columns: the installation's
-// own discriminator and the binding's must agree, or installs of two
-// platforms could cross-answer here.
-func (q *Queries) FindChannelBindingForMemberOnAgentInstallation(ctx context.Context, arg FindChannelBindingForMemberOnAgentInstallationParams) (ChannelUserBinding, error) {
-	row := q.db.QueryRow(ctx, findChannelBindingForMemberOnAgentInstallation,
-		arg.WorkspaceID,
-		arg.MulticaUserID,
-		arg.ChannelType,
-		arg.AgentID,
-	)
 	var i ChannelUserBinding
 	err := row.Scan(
 		&i.ID,
@@ -1530,7 +1201,7 @@ func (q *Queries) FindReusableChannelUserBinding(ctx context.Context, arg FindRe
 }
 
 const getChannelChatContextGeneration = `-- name: GetChannelChatContextGeneration :one
-SELECT chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at, last_message_id, last_thread_id, last_sender_id FROM channel_chat_context_generation
+SELECT chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at FROM channel_chat_context_generation
 WHERE chat_session_id = $1
   AND revision = $2
 `
@@ -1552,9 +1223,6 @@ func (q *Queries) GetChannelChatContextGeneration(ctx context.Context, arg GetCh
 		&i.PendingFresh,
 		&i.InitiatorUserID,
 		&i.CreatedAt,
-		&i.LastMessageID,
-		&i.LastThreadID,
-		&i.LastSenderID,
 	)
 	return i, err
 }
@@ -1897,78 +1565,8 @@ func (q *Queries) GetChannelOutboundCardByTask(ctx context.Context, arg GetChann
 	return i, err
 }
 
-const getChannelReplyDelivery = `-- name: GetChannelReplyDelivery :one
-SELECT turn_id, task_id, binding_id, installation_id, channel_type, chat_id, phase, send_state, message_id, chunks_sent, owner_token, owner_expires_at, settled_reason, created_at, updated_at, attempt_depth FROM channel_reply_delivery WHERE turn_id = $1
-`
-
-// Read without taking the lease, so a caller that lost the race can tell
-// "someone else is working on it" from "this turn is finished".
-func (q *Queries) GetChannelReplyDelivery(ctx context.Context, turnID pgtype.UUID) (ChannelReplyDelivery, error) {
-	row := q.db.QueryRow(ctx, getChannelReplyDelivery, turnID)
-	var i ChannelReplyDelivery
-	err := row.Scan(
-		&i.TurnID,
-		&i.TaskID,
-		&i.BindingID,
-		&i.InstallationID,
-		&i.ChannelType,
-		&i.ChatID,
-		&i.Phase,
-		&i.SendState,
-		&i.MessageID,
-		&i.ChunksSent,
-		&i.OwnerToken,
-		&i.OwnerExpiresAt,
-		&i.SettledReason,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.AttemptDepth,
-	)
-	return i, err
-}
-
-const getChannelReplyTurn = `-- name: GetChannelReplyTurn :one
-
-WITH RECURSIVE chain(task_id, parent_task_id, depth) AS (
-    SELECT attempt.id, attempt.retry_of_task_id, 0
-    FROM agent_task_queue attempt
-    WHERE attempt.id = $1
-    UNION ALL
-    SELECT parent.id, parent.retry_of_task_id, chain.depth + 1
-    FROM agent_task_queue parent
-    JOIN chain ON parent.id = chain.parent_task_id
-)
-SELECT
-    (SELECT root.task_id FROM chain root WHERE root.parent_task_id IS NULL LIMIT 1) AS turn_id,
-    (SELECT COALESCE(MAX(step.depth), 0) FROM chain step)::int AS attempt_depth
-`
-
-type GetChannelReplyTurnRow struct {
-	TurnID       pgtype.UUID `json:"turn_id"`
-	AttemptDepth int32       `json:"attempt_depth"`
-}
-
-// ---------------------------------------------------------------------------
-// Reply delivery ownership (channel_reply_delivery).
-//
-// One user turn, one owner, one reply. Every path that can put a message in a
-// chat proves it holds the turn's lease before it calls the provider, and
-// proves it still holds the lease when it records what happened.
-// ---------------------------------------------------------------------------
-// The root of a task's automatic-retry chain — the user turn all its attempts
-// belong to — and how far down the chain this attempt sits. A retry runs under
-// a new task id and must finish the reply its previous attempt started, so
-// ownership is keyed by the root; depth is what stops an earlier attempt's late
-// frame from taking the turn back off the retry that superseded it.
-func (q *Queries) GetChannelReplyTurn(ctx context.Context, id pgtype.UUID) (GetChannelReplyTurnRow, error) {
-	row := q.db.QueryRow(ctx, getChannelReplyTurn, id)
-	var i GetChannelReplyTurnRow
-	err := row.Scan(&i.TurnID, &i.AttemptDepth)
-	return i, err
-}
-
 const getChannelTaskDelivery = `-- name: GetChannelTaskDelivery :one
-SELECT task_id, binding_id, installation_id, channel_type, channel_chat_id, chat_type, channel_message_id, channel_thread_id, route_revision, config, created_at, channel_sender_id FROM channel_task_delivery WHERE task_id = $1
+SELECT task_id, binding_id, installation_id, channel_type, channel_chat_id, chat_type, channel_message_id, channel_thread_id, route_revision, config, created_at FROM channel_task_delivery WHERE task_id = $1
 `
 
 func (q *Queries) GetChannelTaskDelivery(ctx context.Context, taskID pgtype.UUID) (ChannelTaskDelivery, error) {
@@ -1986,7 +1584,6 @@ func (q *Queries) GetChannelTaskDelivery(ctx context.Context, taskID pgtype.UUID
 		&i.RouteRevision,
 		&i.Config,
 		&i.CreatedAt,
-		&i.ChannelSenderID,
 	)
 	return i, err
 }
@@ -2019,59 +1616,6 @@ func (q *Queries) GetChannelUserBindingByUserID(ctx context.Context, arg GetChan
 		&i.BoundAt,
 	)
 	return i, err
-}
-
-const isChannelMessageTypingActive = `-- name: IsChannelMessageTypingActive :one
-SELECT EXISTS (
-    SELECT 1 FROM chat_message AS message
-    JOIN chat_session AS session ON session.id = message.chat_session_id
-    JOIN channel_chat_session_binding AS binding ON binding.chat_session_id = session.id
-    JOIN channel_installation AS installation ON installation.id = binding.installation_id
-    LEFT JOIN agent_task_queue AS task ON task.id = message.task_id
-    LEFT JOIN agent AS task_agent ON task_agent.id = task.agent_id
-    WHERE message.id = $1
-      AND session.id = $2
-      AND session.workspace_id = $3
-      AND installation.workspace_id = $3
-      AND installation.id = $4
-      AND installation.channel_type = $5
-      AND binding.channel_type = $5
-      AND installation.status = 'active'
-      AND session.status = 'active'
-      AND binding.retired_at IS NULL
-      AND message.role = 'user'
-      AND message.channel_ingested
-      AND NOT message.channel_typing_settled
-      AND (message.task_id IS NULL OR (
-          task_agent.workspace_id = $3
-          AND task.chat_session_id = session.id
-          AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
-      ))
-)
-`
-
-type IsChannelMessageTypingActiveParams struct {
-	MessageID      pgtype.UUID `json:"message_id"`
-	ChatSessionID  pgtype.UUID `json:"chat_session_id"`
-	WorkspaceID    pgtype.UUID `json:"workspace_id"`
-	InstallationID pgtype.UUID `json:"installation_id"`
-	ChannelType    string      `json:"channel_type"`
-}
-
-// Revalidate the exact input after a remote reaction Add. A pending debounce
-// input has no task yet; a sealed input follows its immutable owning task.
-// Do not use the binding's latest message or another turn's active task.
-func (q *Queries) IsChannelMessageTypingActive(ctx context.Context, arg IsChannelMessageTypingActiveParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isChannelMessageTypingActive,
-		arg.MessageID,
-		arg.ChatSessionID,
-		arg.WorkspaceID,
-		arg.InstallationID,
-		arg.ChannelType,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const listActiveChannelInstallations = `-- name: ListActiveChannelInstallations :many
@@ -2224,36 +1768,42 @@ func (q *Queries) ListChannelChatSessionBindingsBySessions(ctx context.Context, 
 	return items, nil
 }
 
-const listChannelInboundDedupMessageIDs = `-- name: ListChannelInboundDedupMessageIDs :many
-SELECT message_id FROM channel_inbound_message_dedup
+const listChannelInboundAuditByInstallation = `-- name: ListChannelInboundAuditByInstallation :many
+SELECT id, installation_id, channel_type, channel_chat_id, event_type, channel_event_id, channel_message_id, drop_reason, received_at FROM channel_inbound_audit
 WHERE installation_id = $1
-  AND message_id = ANY($2::text[])
-  AND (processed_at IS NOT NULL OR received_at >= now() - INTERVAL '60 seconds')
+ORDER BY received_at DESC
+LIMIT $2 OFFSET $3
 `
 
-type ListChannelInboundDedupMessageIDsParams struct {
+type ListChannelInboundAuditByInstallationParams struct {
 	InstallationID pgtype.UUID `json:"installation_id"`
-	MessageIds     []string    `json:"message_ids"`
+	Limit          int32       `json:"limit"`
+	Offset         int32       `json:"offset"`
 }
 
-// Which of the given message ids already hold a dedup row: processed, or
-// claimed within the 60 seconds before ClaimChannelInboundDedup may reclaim
-// it. Telegram reads it before handing an album on, so a replayed album only
-// passes on the items not handed on before; a stale claim left by a crash
-// before its commit is not counted, so that item is handed on again.
-func (q *Queries) ListChannelInboundDedupMessageIDs(ctx context.Context, arg ListChannelInboundDedupMessageIDsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listChannelInboundDedupMessageIDs, arg.InstallationID, arg.MessageIds)
+func (q *Queries) ListChannelInboundAuditByInstallation(ctx context.Context, arg ListChannelInboundAuditByInstallationParams) ([]ChannelInboundAudit, error) {
+	rows, err := q.db.Query(ctx, listChannelInboundAuditByInstallation, arg.InstallationID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []ChannelInboundAudit{}
 	for rows.Next() {
-		var message_id string
-		if err := rows.Scan(&message_id); err != nil {
+		var i ChannelInboundAudit
+		if err := rows.Scan(
+			&i.ID,
+			&i.InstallationID,
+			&i.ChannelType,
+			&i.ChannelChatID,
+			&i.EventType,
+			&i.ChannelEventID,
+			&i.ChannelMessageID,
+			&i.DropReason,
+			&i.ReceivedAt,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, message_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2308,6 +1858,32 @@ func (q *Queries) ListChannelInstallationsByWorkspace(ctx context.Context, arg L
 	return items, nil
 }
 
+const listChannelOutboundMessageIDsForBinding = `-- name: ListChannelOutboundMessageIDsForBinding :many
+SELECT outbound.channel_message_id FROM channel_outbound_message AS outbound
+WHERE outbound.binding_id = $1
+ORDER BY outbound.created_at ASC
+`
+
+func (q *Queries) ListChannelOutboundMessageIDsForBinding(ctx context.Context, bindingID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listChannelOutboundMessageIDsForBinding, bindingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var channel_message_id string
+		if err := rows.Scan(&channel_message_id); err != nil {
+			return nil, err
+		}
+		items = append(items, channel_message_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChannelOutboundMessagesByIDs = `-- name: ListChannelOutboundMessagesByIDs :many
 SELECT outbound.installation_id, outbound.channel_type, outbound.channel_message_id, outbound.binding_id, outbound.route_revision, outbound.task_id, outbound.outbound_kind, outbound.created_at FROM channel_outbound_message AS outbound
 WHERE outbound.installation_id = $1
@@ -2349,7 +1925,7 @@ func (q *Queries) ListChannelOutboundMessagesByIDs(ctx context.Context, arg List
 }
 
 const lockChannelChatContextGenerationByRevision = `-- name: LockChannelChatContextGenerationByRevision :one
-SELECT chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at, last_message_id, last_thread_id, last_sender_id FROM channel_chat_context_generation
+SELECT chat_session_id, revision, history_start_message_id, history_end_message_id, history_boundary_pending, pending_fresh, initiator_user_id, created_at FROM channel_chat_context_generation
 WHERE chat_session_id = $1
   AND revision = $2
 FOR UPDATE
@@ -2372,9 +1948,6 @@ func (q *Queries) LockChannelChatContextGenerationByRevision(ctx context.Context
 		&i.PendingFresh,
 		&i.InitiatorUserID,
 		&i.CreatedAt,
-		&i.LastMessageID,
-		&i.LastThreadID,
-		&i.LastSenderID,
 	)
 	return i, err
 }
@@ -2411,6 +1984,22 @@ func (q *Queries) LockChannelChatSessionBindingForContext(ctx context.Context, c
 		&i.HistoryBoundaryPending,
 	)
 	return i, err
+}
+
+const lockChannelChatSessionPendingFresh = `-- name: LockChannelChatSessionPendingFresh :one
+SELECT pending_fresh FROM channel_chat_session_binding
+WHERE chat_session_id = $1
+FOR UPDATE
+`
+
+// EnqueueChatTask reads this under the same row lock and transaction that
+// creates the task. A concurrent `/clear` therefore lands either before this
+// task and is consumed by it, or after this task and remains for the next one.
+func (q *Queries) LockChannelChatSessionPendingFresh(ctx context.Context, chatSessionID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, lockChannelChatSessionPendingFresh, chatSessionID)
+	var pending_fresh bool
+	err := row.Scan(&pending_fresh)
+	return pending_fresh, err
 }
 
 const lockChannelInstallationAppIDSlot = `-- name: LockChannelInstallationAppIDSlot :exec
@@ -2513,6 +2102,23 @@ func (q *Queries) LockCurrentChannelChatSessionBindingBySession(ctx context.Cont
 	return i, err
 }
 
+const markChannelChatSessionPendingFresh = `-- name: MarkChannelChatSessionPendingFresh :one
+UPDATE channel_chat_session_binding
+SET pending_fresh = TRUE
+WHERE chat_session_id = $1 AND retired_at IS NULL
+RETURNING pending_fresh
+`
+
+// Persists a channel `/clear` intent until the next chat task is successfully
+// created. RETURNING makes a missing binding an error instead of silently
+// acknowledging a fresh start that was never stored.
+func (q *Queries) MarkChannelChatSessionPendingFresh(ctx context.Context, chatSessionID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, markChannelChatSessionPendingFresh, chatSessionID)
+	var pending_fresh bool
+	err := row.Scan(&pending_fresh)
+	return pending_fresh, err
+}
+
 const markChannelInboundDedupProcessed = `-- name: MarkChannelInboundDedupProcessed :execrows
 UPDATE channel_inbound_message_dedup
 SET processed_at = now()
@@ -2540,92 +2146,21 @@ func (q *Queries) MarkChannelInboundDedupProcessed(ctx context.Context, arg Mark
 	return result.RowsAffected(), nil
 }
 
-const markChannelReplyDeliverySendUnknown = `-- name: MarkChannelReplyDeliverySendUnknown :execrows
-UPDATE channel_reply_delivery
-SET send_state = 'unknown', updated_at = now()
-WHERE turn_id = $1 AND send_state = 'in_flight'
+const nullChannelInboundAuditInstallationID = `-- name: NullChannelInboundAuditInstallationID :exec
+UPDATE channel_inbound_audit
+SET installation_id = NULL
+WHERE installation_id = $1
 `
 
-// The response was lost. Recorded without the owner check: this is the write
-// that must survive a caller whose lease expired while its own request hung,
-// because the alternative is a successor assuming nothing was ever sent.
-func (q *Queries) MarkChannelReplyDeliverySendUnknown(ctx context.Context, turnID pgtype.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, markChannelReplyDeliverySendUnknown, turnID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const markChannelReplyDeliverySending = `-- name: MarkChannelReplyDeliverySending :execrows
-UPDATE channel_reply_delivery
-SET send_state = 'in_flight', updated_at = now()
-WHERE turn_id = $1 AND owner_token = $2 AND send_state NOT IN ('in_flight', 'unknown')
-`
-
-type MarkChannelReplyDeliverySendingParams struct {
-	TurnID     pgtype.UUID `json:"turn_id"`
-	OwnerToken pgtype.UUID `json:"owner_token"`
-}
-
-// Publish a send before making it, so any other process reads "a send is
-// outstanding" rather than "nothing has been sent". A resolved earlier send
-// does not block the next part of a multi-part answer; an unresolved one does,
-// because that is the case where nobody knows what is already in the chat.
-func (q *Queries) MarkChannelReplyDeliverySending(ctx context.Context, arg MarkChannelReplyDeliverySendingParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markChannelReplyDeliverySending, arg.TurnID, arg.OwnerToken)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const moveChannelChat = `-- name: MoveChannelChat :execrows
-WITH source AS (
-    SELECT id FROM channel_chat_session_binding
-    WHERE installation_id = $2 AND channel_chat_id = $3::text
-), deliveries AS (
-    UPDATE channel_task_delivery
-    SET channel_chat_id = $1::text,
-        config = jsonb_set(config, '{chat_id}', to_jsonb($1::text))
-    WHERE binding_id IN (SELECT id FROM source) AND channel_chat_id = $3::text
-), replies AS (
-    UPDATE channel_reply_delivery
-    SET chat_id = $1::text,
-        send_state = CASE WHEN send_state = 'known' THEN 'none' ELSE send_state END,
-        message_id = '',
-        updated_at = now()
-    WHERE binding_id IN (SELECT id FROM source) AND chat_id = $3::text AND phase <> 'settled'
-)
-UPDATE channel_chat_session_binding AS binding
-SET channel_chat_id = $1::text,
-    config = jsonb_set(binding.config, '{chat_id}', to_jsonb($1::text))
-WHERE binding.id IN (SELECT id FROM source)
-  AND NOT EXISTS (
-      SELECT 1 FROM channel_chat_session_binding AS existing
-      WHERE existing.installation_id = $2 AND existing.channel_chat_id = $1::text
-  )
-`
-
-type MoveChannelChatParams struct {
-	NewChatID      string      `json:"new_chat_id"`
-	InstallationID pgtype.UUID `json:"installation_id"`
-	OldChatID      string      `json:"old_chat_id"`
-}
-
-// The platform gave a conversation a new chat id (Telegram does when a group
-// becomes a supergroup). Its sessions and unfinished replies follow it. A
-// message id is only valid in the chat it was sent to, so an unfinished reply
-// lets go of the placeholder it was editing and is posted as a new message.
-//
-// The binding stays where it is when the new chat already has one. A repeated
-// call finds nothing left under the old id and changes nothing.
-func (q *Queries) MoveChannelChat(ctx context.Context, arg MoveChannelChatParams) (int64, error) {
-	result, err := q.db.Exec(ctx, moveChannelChat, arg.NewChatID, arg.InstallationID, arg.OldChatID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// Application-layer stand-in for the old ON DELETE SET NULL (MUL-3515 §4,
+// migration 124 keeps installation_id nullable for exactly this): before an
+// installation row is hard-deleted, detach its inbound-audit rows by NULLing
+// installation_id. The drop-audit history is preserved (channel_type,
+// chat/message ids, drop_reason stay) without a dangling reference to a
+// removed installation.
+func (q *Queries) NullChannelInboundAuditInstallationID(ctx context.Context, installationID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, nullChannelInboundAuditInstallationID, installationID)
+	return err
 }
 
 const purgeChannelInboundDedup = `-- name: PurgeChannelInboundDedup :exec
@@ -2636,6 +2171,16 @@ WHERE received_at < $1
 // Vacuum job: remove dedup rows older than the supplied cutoff (e.g. 24h).
 func (q *Queries) PurgeChannelInboundDedup(ctx context.Context, receivedAt pgtype.Timestamptz) error {
 	_, err := q.db.Exec(ctx, purgeChannelInboundDedup, receivedAt)
+	return err
+}
+
+const purgeExpiredChannelBindingTokens = `-- name: PurgeExpiredChannelBindingTokens :exec
+DELETE FROM channel_binding_token
+WHERE expires_at < $1
+`
+
+func (q *Queries) PurgeExpiredChannelBindingTokens(ctx context.Context, expiresAt pgtype.Timestamptz) error {
+	_, err := q.db.Exec(ctx, purgeExpiredChannelBindingTokens, expiresAt)
 	return err
 }
 
@@ -2667,9 +2212,6 @@ cleared_task_deliveries AS (
 ),
 cleared_outbound_messages AS (
     DELETE FROM channel_outbound_message WHERE installation_id IN (SELECT id FROM dead)
-),
-cleared_reply_deliveries AS (
-    DELETE FROM channel_reply_delivery WHERE installation_id IN (SELECT id FROM dead)
 ),
 cleared_chat_sessions AS (
     DELETE FROM channel_chat_session_binding
@@ -2770,25 +2312,6 @@ func (q *Queries) ReclaimDeadChannelInstallationByAppID(ctx context.Context, arg
 	return id, err
 }
 
-const recordChannelInboundDedupProcessed = `-- name: RecordChannelInboundDedupProcessed :exec
-INSERT INTO channel_inbound_message_dedup (installation_id, message_id, processed_at)
-SELECT $1, unnest($2::text[]), now()
-ON CONFLICT (installation_id, message_id) DO NOTHING
-`
-
-type RecordChannelInboundDedupProcessedParams struct {
-	InstallationID pgtype.UUID `json:"installation_id"`
-	MessageIds     []string    `json:"message_ids"`
-}
-
-// Records message ids as processed without a claim: the items of a Telegram
-// album that reached the engine as part of one message. Existing rows are
-// left as they are.
-func (q *Queries) RecordChannelInboundDedupProcessed(ctx context.Context, arg RecordChannelInboundDedupProcessedParams) error {
-	_, err := q.db.Exec(ctx, recordChannelInboundDedupProcessed, arg.InstallationID, arg.MessageIds)
-	return err
-}
-
 const recordChannelInboundDrop = `-- name: RecordChannelInboundDrop :exec
 
 INSERT INTO channel_inbound_audit (
@@ -2837,6 +2360,7 @@ func (q *Queries) RecordChannelInboundDrop(ctx context.Context, arg RecordChanne
 }
 
 const recordChannelMediaPendingObject = `-- name: RecordChannelMediaPendingObject :one
+
 INSERT INTO channel_media_pending_object (
     storage_key, workspace_id, chat_message_id, storage_url, installation_id
 )
@@ -2858,6 +2382,9 @@ type RecordChannelMediaPendingObjectParams struct {
 	InstallationID pgtype.UUID `json:"installation_id"`
 }
 
+// =====================
+// channel_media_pending_object (media intent ledger)
+// =====================
 // Records upload intent BEFORE the PUT. A redelivered attempt refreshes the
 // settle window, but only while the row is still 'pending' — a key the
 // reconciler owns ('deleting') must never be resurrected — and only within
@@ -2915,59 +2442,6 @@ func (q *Queries) RecordChannelOutboundMessage(ctx context.Context, arg RecordCh
 		arg.OutboundKind,
 	)
 	return err
-}
-
-const recordChannelReplyDeliveryChunk = `-- name: RecordChannelReplyDeliveryChunk :execrows
-UPDATE channel_reply_delivery
-SET send_state = 'known',
-    message_id = CASE WHEN message_id = '' THEN $1::text ELSE message_id END,
-    chunks_sent = GREATEST(chunks_sent, $2::int),
-    updated_at = now()
-WHERE turn_id = $3 AND owner_token = $4
-`
-
-type RecordChannelReplyDeliveryChunkParams struct {
-	MessageID  string      `json:"message_id"`
-	ChunksSent int32       `json:"chunks_sent"`
-	TurnID     pgtype.UUID `json:"turn_id"`
-	OwnerToken pgtype.UUID `json:"owner_token"`
-}
-
-// A part of the final answer landed. message_id is only adopted when the turn
-// has no editable message yet, so later parts never retarget the first one.
-func (q *Queries) RecordChannelReplyDeliveryChunk(ctx context.Context, arg RecordChannelReplyDeliveryChunkParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordChannelReplyDeliveryChunk,
-		arg.MessageID,
-		arg.ChunksSent,
-		arg.TurnID,
-		arg.OwnerToken,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const recordChannelReplyDeliveryPlaceholder = `-- name: RecordChannelReplyDeliveryPlaceholder :execrows
-UPDATE channel_reply_delivery
-SET send_state = 'known', message_id = $3, updated_at = now()
-WHERE turn_id = $1 AND owner_token = $2 AND send_state = 'in_flight'
-`
-
-type RecordChannelReplyDeliveryPlaceholderParams struct {
-	TurnID     pgtype.UUID `json:"turn_id"`
-	OwnerToken pgtype.UUID `json:"owner_token"`
-	MessageID  string      `json:"message_id"`
-}
-
-// The placeholder landed. It gives the turn an editable message; it delivers
-// no part of the final answer, so chunks_sent stays where it is.
-func (q *Queries) RecordChannelReplyDeliveryPlaceholder(ctx context.Context, arg RecordChannelReplyDeliveryPlaceholderParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordChannelReplyDeliveryPlaceholder, arg.TurnID, arg.OwnerToken, arg.MessageID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const releaseChannelInboundDedup = `-- name: ReleaseChannelInboundDedup :execrows
@@ -3030,26 +2504,6 @@ func (q *Queries) ReleaseChannelMediaPendingObject(ctx context.Context, arg Rele
 	return err
 }
 
-const releaseChannelReplyDelivery = `-- name: ReleaseChannelReplyDelivery :execrows
-UPDATE channel_reply_delivery
-SET owner_token = NULL, owner_expires_at = NULL, updated_at = now()
-WHERE turn_id = $1 AND owner_token = $2
-`
-
-type ReleaseChannelReplyDeliveryParams struct {
-	TurnID     pgtype.UUID `json:"turn_id"`
-	OwnerToken pgtype.UUID `json:"owner_token"`
-}
-
-// Hand the turn back so the next path does not wait out the lease.
-func (q *Queries) ReleaseChannelReplyDelivery(ctx context.Context, arg ReleaseChannelReplyDeliveryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseChannelReplyDelivery, arg.TurnID, arg.OwnerToken)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const releaseChannelWSLease = `-- name: ReleaseChannelWSLease :exec
 UPDATE channel_installation
 SET ws_lease_token      = NULL,
@@ -3068,52 +2522,6 @@ type ReleaseChannelWSLeaseParams struct {
 func (q *Queries) ReleaseChannelWSLease(ctx context.Context, arg ReleaseChannelWSLeaseParams) error {
 	_, err := q.db.Exec(ctx, releaseChannelWSLease, arg.ID, arg.CurrentToken)
 	return err
-}
-
-const renewChannelReplyDelivery = `-- name: RenewChannelReplyDelivery :execrows
-UPDATE channel_reply_delivery
-SET owner_expires_at = now() + make_interval(secs => $1::double precision), updated_at = now()
-WHERE turn_id = $2 AND owner_token = $3 AND phase <> 'settled'
-`
-
-type RenewChannelReplyDeliveryParams struct {
-	LeaseSeconds float64     `json:"lease_seconds"`
-	TurnID       pgtype.UUID `json:"turn_id"`
-	OwnerToken   pgtype.UUID `json:"owner_token"`
-}
-
-// Prove the turn is still ours and push the lease out. Terminal delivery holds
-// a turn across several scheduler rounds — edit pacing, a 429 backoff — so it
-// re-proves ownership before each Telegram call rather than trusting a lease
-// taken minutes earlier. No rows means another process took the turn over, and
-// this one must stop.
-func (q *Queries) RenewChannelReplyDelivery(ctx context.Context, arg RenewChannelReplyDeliveryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, renewChannelReplyDelivery, arg.LeaseSeconds, arg.TurnID, arg.OwnerToken)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const resetChannelReplyDeliverySend = `-- name: ResetChannelReplyDeliverySend :execrows
-UPDATE channel_reply_delivery
-SET send_state = CASE WHEN message_id = '' THEN 'none' ELSE 'known' END, updated_at = now()
-WHERE turn_id = $1 AND owner_token = $2 AND send_state = 'in_flight'
-`
-
-type ResetChannelReplyDeliverySendParams struct {
-	TurnID     pgtype.UUID `json:"turn_id"`
-	OwnerToken pgtype.UUID `json:"owner_token"`
-}
-
-// The provider answered and refused: nothing is in the chat, so the turn may
-// be attempted again.
-func (q *Queries) ResetChannelReplyDeliverySend(ctx context.Context, arg ResetChannelReplyDeliverySendParams) (int64, error) {
-	result, err := q.db.Exec(ctx, resetChannelReplyDeliverySend, arg.TurnID, arg.OwnerToken)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const resolveChannelChatContextHistoryStart = `-- name: ResolveChannelChatContextHistoryStart :exec
@@ -3198,41 +2606,22 @@ func (q *Queries) SetChannelChatContextInitiator(ctx context.Context, arg SetCha
 	return initiator_user_id, err
 }
 
-const setChannelChatContextReplyTarget = `-- name: SetChannelChatContextReplyTarget :exec
-UPDATE channel_chat_context_generation
-SET last_message_id = $1,
-    last_thread_id  = $2,
-    last_sender_id  = $3
-WHERE chat_session_id = $4
-  AND revision = $5
+const setChannelInstallationConfig = `-- name: SetChannelInstallationConfig :exec
+UPDATE channel_installation
+SET config = $2, updated_at = now()
+WHERE id = $1
 `
 
-type SetChannelChatContextReplyTargetParams struct {
-	LastMessageID pgtype.Text `json:"last_message_id"`
-	LastThreadID  pgtype.Text `json:"last_thread_id"`
-	LastSenderID  pgtype.Text `json:"last_sender_id"`
-	ChatSessionID pgtype.UUID `json:"chat_session_id"`
-	Revision      int64       `json:"revision"`
+type SetChannelInstallationConfigParams struct {
+	ID     pgtype.UUID `json:"id"`
+	Config []byte      `json:"config"`
 }
 
-// Snapshots the trigger this generation will be answered on: the message an
-// outbound reply targets, its thread, and the channel-native id of whoever
-// sent it. The sibling of SetChannelChatContextInitiator, and load-bearing for
-// the same reason — a debounced run flushes against ITS generation, which may
-// no longer be the session's newest, so reading the trigger from the session
-// would answer one member's question quoting and @-mentioning another's.
-//
-// All three move together in one statement: a sender or thread that described
-// a different message than the reply targets is precisely the cross-attribution
-// this exists to prevent.
-func (q *Queries) SetChannelChatContextReplyTarget(ctx context.Context, arg SetChannelChatContextReplyTargetParams) error {
-	_, err := q.db.Exec(ctx, setChannelChatContextReplyTarget,
-		arg.LastMessageID,
-		arg.LastThreadID,
-		arg.LastSenderID,
-		arg.ChatSessionID,
-		arg.Revision,
-	)
+// Replaces the whole config blob for one installation. Used by the
+// operator backfills (e.g. setting a freshly-fetched bot_union_id) that
+// read-modify-write the JSON in Go and persist it back atomically by id.
+func (q *Queries) SetChannelInstallationConfig(ctx context.Context, arg SetChannelInstallationConfigParams) error {
+	_, err := q.db.Exec(ctx, setChannelInstallationConfig, arg.ID, arg.Config)
 	return err
 }
 
@@ -3250,27 +2639,6 @@ type SetChannelInstallationStatusParams struct {
 func (q *Queries) SetChannelInstallationStatus(ctx context.Context, arg SetChannelInstallationStatusParams) error {
 	_, err := q.db.Exec(ctx, setChannelInstallationStatus, arg.ID, arg.Status)
 	return err
-}
-
-const settleChannelReplyDelivery = `-- name: SettleChannelReplyDelivery :execrows
-UPDATE channel_reply_delivery
-SET phase = 'settled', settled_reason = $3, owner_token = NULL, owner_expires_at = NULL, updated_at = now()
-WHERE turn_id = $1 AND owner_token = $2 AND phase <> 'settled'
-`
-
-type SettleChannelReplyDeliveryParams struct {
-	TurnID        pgtype.UUID `json:"turn_id"`
-	OwnerToken    pgtype.UUID `json:"owner_token"`
-	SettledReason string      `json:"settled_reason"`
-}
-
-// Delivery is over. Nothing sends or edits for this turn afterwards.
-func (q *Queries) SettleChannelReplyDelivery(ctx context.Context, arg SettleChannelReplyDeliveryParams) (int64, error) {
-	result, err := q.db.Exec(ctx, settleChannelReplyDelivery, arg.TurnID, arg.OwnerToken, arg.SettledReason)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const tombstoneChannelMediaPendingObject = `-- name: TombstoneChannelMediaPendingObject :execrows
@@ -3366,11 +2734,8 @@ type UpdateChannelChatSessionBindingReplyTargetParams struct {
 	ReplyChatSessionID pgtype.UUID `json:"reply_chat_session_id"`
 }
 
-// Advances the session's latest-trigger cursor, which drives the history
-// boundary bookkeeping below. NOT the outbound reply target: that is frozen
-// per context generation (SetChannelChatContextReplyTarget), because this row
-// only ever remembers the newest trigger and a debounced run can be enqueued
-// after a later generation has already moved it.
+// Records the most recent inbound trigger message + thread so the decoupled
+// outbound patcher can thread its reply back into the originating topic.
 func (q *Queries) UpdateChannelChatSessionBindingReplyTarget(ctx context.Context, arg UpdateChannelChatSessionBindingReplyTargetParams) error {
 	_, err := q.db.Exec(ctx, updateChannelChatSessionBindingReplyTarget, arg.LastMessageID, arg.LastThreadID, arg.ReplyChatSessionID)
 	return err
@@ -3444,6 +2809,76 @@ type UpsertChannelInstallationParams struct {
 // reset here — the inbound hub owns lease lifecycle.
 func (q *Queries) UpsertChannelInstallation(ctx context.Context, arg UpsertChannelInstallationParams) (ChannelInstallation, error) {
 	row := q.db.QueryRow(ctx, upsertChannelInstallation,
+		arg.WorkspaceID,
+		arg.AgentID,
+		arg.ChannelType,
+		arg.Config,
+		arg.InstallerUserID,
+	)
+	var i ChannelInstallation
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.AgentID,
+		&i.ChannelType,
+		&i.Config,
+		&i.Status,
+		&i.WsLeaseToken,
+		&i.WsLeaseExpiresAt,
+		&i.InstallerUserID,
+		&i.InstalledAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const upsertChannelInstallationByAppID = `-- name: UpsertChannelInstallationByAppID :one
+INSERT INTO channel_installation (
+    workspace_id, agent_id, channel_type, config, installer_user_id
+) VALUES (
+    $1, $2, $3, $4, $5
+)
+ON CONFLICT (channel_type, (config ->> 'app_id')) DO UPDATE SET
+    agent_id          = EXCLUDED.agent_id,
+    config            = EXCLUDED.config,
+    installer_user_id = EXCLUDED.installer_user_id,
+    status            = 'active',
+    installed_at      = now(),
+    updated_at        = now()
+WHERE channel_installation.workspace_id = EXCLUDED.workspace_id
+RETURNING id, workspace_id, agent_id, channel_type, config, status, ws_lease_token, ws_lease_expires_at, installer_user_id, installed_at, created_at, updated_at
+`
+
+type UpsertChannelInstallationByAppIDParams struct {
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	AgentID         pgtype.UUID `json:"agent_id"`
+	ChannelType     string      `json:"channel_type"`
+	Config          []byte      `json:"config"`
+	InstallerUserID pgtype.UUID `json:"installer_user_id"`
+}
+
+// Team-keyed install / re-install for channels whose natural identity is the
+// platform workspace, not the (agent) pairing. Slack: one Slack workspace
+// (team_id, stored as config->>'app_id') maps to exactly one installation, so
+// re-connecting it — even to represent a DIFFERENT agent in the SAME Multica
+// workspace — UPDATES the existing row (moving agent_id) instead of colliding
+// with the (channel_type, app_id) unique index. Contrast UpsertChannelInstallation,
+// whose conflict key is (workspace_id, agent_id, channel_type): right for Feishu
+// (one app per agent), wrong for Slack.
+//
+// The `WHERE channel_installation.workspace_id = EXCLUDED.workspace_id` fences
+// the conflict update to the SAME Multica workspace: a team already owned by a
+// DIFFERENT workspace updates no row and RETURNING is empty (pgx.ErrNoRows),
+// which the caller maps to ErrTeamOwnedByAnotherWorkspace. This is the ATOMIC
+// cross-workspace guard — a plain SELECT before the upsert cannot stop two
+// workspaces racing to OAuth the same team (both read no rows, then one inserts
+// and the other's conflict-update would silently steal it). A re-connect that
+// would move the team to an agent already holding a different Slack install in
+// the same workspace still trips the (workspace_id, agent_id, channel_type)
+// unique constraint — a genuine conflict the OAuth callback turns into a redirect.
+func (q *Queries) UpsertChannelInstallationByAppID(ctx context.Context, arg UpsertChannelInstallationByAppIDParams) (ChannelInstallation, error) {
+	row := q.db.QueryRow(ctx, upsertChannelInstallationByAppID,
 		arg.WorkspaceID,
 		arg.AgentID,
 		arg.ChannelType,

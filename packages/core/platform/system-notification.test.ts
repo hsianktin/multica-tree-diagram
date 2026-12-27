@@ -5,7 +5,6 @@ import {
   registerSystemNotificationClickHandler,
   requestWebNotificationPermission,
   showWebNotification,
-  systemNotificationPath,
   type SystemNotificationPayload,
 } from "./system-notification";
 
@@ -70,6 +69,18 @@ describe("isWebNotificationSupported / getWebNotificationPermission", () => {
     expect(isWebNotificationSupported()).toBe(true);
     expect(getWebNotificationPermission()).toBe("denied");
   });
+
+  it("prefers the native bridge used by embedded system web views", () => {
+    (globalThis as Record<string, unknown>).window = {
+      MulticaNativeNotifications: {
+        getPermission: () => "denied",
+        requestPermission: vi.fn(),
+        showNotification: vi.fn(),
+      },
+    };
+    expect(isWebNotificationSupported()).toBe(true);
+    expect(getWebNotificationPermission()).toBe("denied");
+  });
 });
 
 describe("requestWebNotificationPermission", () => {
@@ -96,26 +107,6 @@ describe("requestWebNotificationPermission", () => {
 });
 
 describe("showWebNotification", () => {
-  it("opens a chat alert directly in Chat while preserving inbox routing", () => {
-    expect(systemNotificationPath({ slug: "workspace-a", projectId: "p", chatSessionId: "s", itemId: "project:m" })).toBe("/workspace-a/projects/p?chat=s&alert=project%3Am");
-    expect(systemNotificationPath({ slug: "workspace-a", projectId: "p" })).toBeNull();
-    expect(systemNotificationPath({ slug: "workspace-a", chatSessionId: "session-1" })).toBe("/workspace-a/chat?session=session-1");
-    expect(systemNotificationPath({ slug: "workspace-a", issueKey: "issue-1" })).toBe("/workspace-a/inbox?issue=issue-1");
-    expect(systemNotificationPath({ slug: "", chatSessionId: "session-1" })).toBeNull();
-    expect(systemNotificationPath({ slug: "workspace-a" })).toBeNull();
-  });
-
-  it("routes browser chat notification clicks without an inbox selector", () => {
-    installWindow(FakeNotification);
-    const onClick = vi.fn();
-    registerSystemNotificationClickHandler(onClick);
-    const chat = { slug: "workspace-a", itemId: "chat:message-1", chatSessionId: "session-1", title: "Review changes", body: "Done" };
-    showWebNotification(chat);
-    created[0]?.instance.onclick?.();
-    expect(onClick).toHaveBeenCalledWith(chat);
-    expect(systemNotificationPath(onClick.mock.calls[0]![0])).toBe("/workspace-a/chat?session=session-1");
-  });
-
   it("does nothing when the API is unavailable", () => {
     expect(() => showWebNotification(payload())).not.toThrow();
     expect(created).toHaveLength(0);
@@ -134,6 +125,19 @@ describe("showWebNotification", () => {
     expect(created).toHaveLength(1);
     expect(created[0]?.title).toBe("Mentioned you");
     expect(created[0]?.options).toMatchObject({ body: "in a comment", tag: "item-1" });
+  });
+
+  it("delegates to the native bridge when available", () => {
+    const showNotification = vi.fn();
+    (globalThis as Record<string, unknown>).window = {
+      MulticaNativeNotifications: {
+        getPermission: () => "granted",
+        requestPermission: vi.fn(),
+        showNotification,
+      },
+    };
+    showWebNotification(payload());
+    expect(showNotification).toHaveBeenCalledWith(JSON.stringify(payload()));
   });
 
   it("routes a click to the registered handler and closes the banner", () => {

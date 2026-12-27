@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
-import Link from "@/features/landing/components/landing-link";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cn } from "@multica/ui/lib/utils";
-import { SiteHeader } from "@/features/landing/site/site-header";
-import { SiteFooter } from "@/features/landing/site/site-footer";
+import { LandingHeader } from "@/features/landing/components/landing-header";
+import { LandingFooter } from "@/features/landing/components/landing-footer";
 import { Screenshot } from "@/features/landing/components/mdx/screenshot";
 import { getUseCasePageForLocale } from "@/lib/use-cases-source";
 import {
@@ -13,9 +13,6 @@ import {
   useCaseText,
 } from "@/lib/use-cases-i18n";
 import type { SupportedLocale } from "@multica/core/i18n";
-import { SHARE_IMAGE } from "@/features/landing/share-image";
-import { landingAlternates, localizeHref } from "@/lib/landing-locale-path";
-import { liveMetadata, requireLiveRoute } from "@/features/landing/site/sitemap";
 
 type Params = { slug: string };
 
@@ -29,21 +26,18 @@ export async function generateMetadata(props: {
   const page = getUseCasePageForLocale([slug], locale);
   if (!page) return {};
 
-  const path = `/usecases/${slug}`;
-  return liveMetadata("/usecases", {
+  return {
     title: page.data.title,
     description: page.data.description,
     openGraph: {
-      images: [SHARE_IMAGE],
       title: page.data.title,
       description: page.data.description,
-      url: localizeHref(locale, path),
+      url: `/usecases/${slug}`,
     },
     alternates: {
-      canonical: localizeHref(locale, path),
-      languages: landingAlternates(path),
+      canonical: `/usecases/${slug}`,
     },
-  });
+  };
 }
 
 function nodeToString(node: ReactNode): string {
@@ -82,7 +76,7 @@ function MDXCTA({
     <Link
       href={href}
       className={cn(
-        "inline-flex items-center gap-2 rounded-(--landing-radius-action) px-5 py-3 text-body font-semibold not-italic transition-colors",
+        "inline-flex items-center gap-2 rounded-[12px] px-5 py-3 text-body font-semibold not-italic transition-colors",
         variant === "primary"
           ? "bg-[#0a0d12] text-white hover:bg-[#0a0d12]/88"
           : "border border-[#0a0d12]/15 text-[#0a0d12] hover:bg-[#0a0d12]/[0.04]",
@@ -197,7 +191,7 @@ function createMdxComponents(locale: SupportedLocale) {
     },
     code: (props: ComponentPropsWithoutRef<"code">) => (
       <code
-        className="rounded-xs bg-[#0a0d12]/[0.06] px-1.5 py-0.5 font-mono text-[0.88em] text-[#0a0d12]"
+        className="rounded bg-[#0a0d12]/[0.06] px-1.5 py-0.5 font-mono text-[0.88em] text-[#0a0d12]"
         {...props}
       />
     ),
@@ -211,7 +205,6 @@ function createMdxComponents(locale: SupportedLocale) {
 }
 
 export default async function UseCasePage(props: { params: Promise<Params> }) {
-  requireLiveRoute("/usecases");
   const { slug } = await props.params;
   const locale = await getUseCaseLocale();
   const text = useCaseText[locale];
@@ -226,7 +219,9 @@ export default async function UseCasePage(props: { params: Promise<Params> }) {
 
   return (
     <>
-      <SiteHeader />
+      <div className="sticky top-0 z-40 bg-white">
+        <LandingHeader variant="light" />
+      </div>
       <main className="bg-white text-[#0a0d12]">
         <div
           className={cn(
@@ -236,7 +231,7 @@ export default async function UseCasePage(props: { params: Promise<Params> }) {
           )}
         >
           <article>
-            <h1 className="font-site-display text-site-heading">
+            <h1 className="landing-serif text-[2.6rem] leading-[1.05] tracking-[-0.03em] sm:text-[3.4rem]">
               {page.data.title}
             </h1>
             <div className="mt-10 text-title-sm leading-[1.85] text-[#0a0d12]/72 [&>:first-child]:mt-0 [&>p]:my-5 sm:text-title">
@@ -273,7 +268,7 @@ export default async function UseCasePage(props: { params: Promise<Params> }) {
           ) : null}
         </div>
       </main>
-      <SiteFooter />
+      <LandingFooter />
     </>
   );
 }

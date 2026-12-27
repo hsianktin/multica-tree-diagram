@@ -5,8 +5,10 @@ import en from "../../locales/en/inbox.json";
 import zhHansIssues from "../../locales/zh-Hans/issues.json";
 import { InboxDetailLabel } from "./inbox-detail-label";
 
-vi.mock("../../issues/components/status-icon", () => ({ StatusIcon: () => null }));
-vi.mock("../../issues/components/priority-icon", () => ({ PriorityIcon: () => null }));
+vi.mock("../../issues/components", () => ({
+  StatusIcon: () => null,
+  PriorityIcon: () => null,
+}));
 vi.mock("@multica/core/workspace/hooks", () => ({
   useActorName: () => ({ getActorName: () => "Someone" }),
 }));
@@ -17,7 +19,6 @@ vi.mock("@multica/core/issue-statuses/hooks", () => ({
     statuses: [],
     activeStatuses: [],
     categoryOf: (key: string) => key,
-    iconOf: () => null,
     colorOf: () => null,
     labelOf: (key: string) => key,
     entryOf: (key: string) =>
@@ -42,7 +43,6 @@ vi.mock("../../issues/utils/status-label", () => ({
 // test fails if the unconfirmed case is ever re-pointed at a label that
 // carries failure wording.
 vi.mock("../../i18n", () => ({
-  useLocale: () => "zh-Hans",
   useT: (namespace: string) => ({
     t: (accessor: (dict: unknown) => string, params?: Record<string, string>) => {
       const template = accessor(namespace === "issues" ? zhHansIssues : en);
@@ -88,19 +88,19 @@ describe("InboxDetailLabel quick-create outcomes", () => {
     expect(container.textContent).not.toMatch(/failed/i);
   });
 
-  it("labels a confirmed failure as a failure without the raw runtime error", () => {
-    // The raw error (stderr, colour codes) moved to the detail
-    // pane's folded "Technical details"; the row only says it failed.
+  it("still frames a confirmed failure as a failure", () => {
     const { container } = render(
       <InboxDetailLabel
         item={item({
           type: "quick_create_failed",
-          details: { error: "codex app-server no progress timeout after 1m0s: [2mERROR[0m" },
+          details: { error: "an active issue already exists: JKY-30 (blocked)" },
         })}
       />,
     );
 
-    expect(container.textContent).toBe(en.types.quick_create_failed);
+    expect(container.textContent).toBe(
+      "Failed: an active issue already exists: JKY-30 (blocked)",
+    );
   });
 
   it("falls back to the neutral type label when an unconfirmed row has no detail", () => {
@@ -110,18 +110,6 @@ describe("InboxDetailLabel quick-create outcomes", () => {
 
     expect(container.textContent).toBe(en.types.quick_create_unconfirmed);
     expect(container.textContent).not.toMatch(/failed/i);
-  });
-});
-
-describe("InboxDetailLabel sub-issues", () => {
-  const label = (details: Record<string, unknown>) =>
-    render(<InboxDetailLabel item={item({ type: "children_done", details: details as Record<string, string> })} />)
-      .container.textContent;
-
-  it("tells delivered sub-issues from closed ones", () => {
-    expect(label({ total: 3 })).toBe(en.types.children_done);
-    expect(label({ timing: "delivered", total: 3, undelivered: 0 })).toBe(en.labels.children_delivered);
-    expect(label({ timing: "delivered", total: 3, undelivered: 1 })).toBe("Sub-issues stopped, 1 without delivering");
   });
 });
 
@@ -147,32 +135,17 @@ describe("InboxDetailLabel localized values", () => {
     expect(container.textContent).toContain("高");
     expect(container.textContent).not.toContain("High");
   });
-
-  it("formats calendar dates with the selected UI locale", () => {
-    const { container } = render(
-      <InboxDetailLabel
-        item={item({ type: "due_date_changed", details: { to: "2026-08-21" } })}
-      />,
-    );
-
-    expect(container.textContent).toContain("8月21日");
-    expect(container.textContent).not.toContain("Aug");
-  });
 });
 
-describe("InboxDetailLabel in a truncated row", () => {
-  // MUL-9407: an inline-flex wrapper is one atomic box. In a one-line row with
-  // text-overflow: ellipsis the browser hides the whole box once it does not
-  // fit, so the row read "Fy …". The label must stay plain inline text that
-  // truncates character by character.
-  it.each([
-    ["status_changed", "in_progress"],
-    ["priority_changed", "high"],
-  ] as const)("renders %s as plain inline text with spaced words", (type, to) => {
-    const { container } = render(<InboxDetailLabel item={item({ type, details: { to } })} />);
-    const label = container.firstElementChild as HTMLElement;
+describe("InboxDetailLabel comment preview", () => {
+  it("shows the reply and link labels without the comment ID or Markdown", () => {
+    const body = "回复[设计也找 Claude](#comment-abc-123) **已完成** [文档_v2.pdf](https://example.org/Foo_(bar))";
+    const { container } = render(<InboxDetailLabel item={item({ body })} />);
+    expect(container.textContent).toBe("回复设计也找 Claude 已完成 文档_v2.pdf");
+  });
 
-    expect(label.className).not.toMatch(/\b(inline-)?flex\b/);
-    expect(label.textContent).toMatch(/\S\s+\S/);
+  it("keeps a readable label when the comment only contains an image", () => {
+    const { container } = render(<InboxDetailLabel item={item({ body: "![](photo.png)" })} />);
+    expect(container.textContent).toBe(en.types.new_comment);
   });
 });

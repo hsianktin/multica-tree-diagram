@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays } from "@multica/ui/icons";
+import { CalendarDays } from "lucide-react";
 import type { UpdateProjectRequest } from "@multica/core/types";
 import { DateOnlyPicker } from "../../common/date-only-picker";
 import { useT } from "../../i18n";

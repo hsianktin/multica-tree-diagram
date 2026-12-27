@@ -1,32 +1,23 @@
 "use client";
 
-import {
-  createCollectionViewStore,
-  type CollectionSortDirection,
-  type CollectionViewCore,
-} from "../../collections/view-store";
+import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { createWorkspaceAwareStorage, registerForWorkspaceRehydration } from "../../platform/workspace-storage";
+import { defaultStorage } from "../../platform/storage";
 
-// Projects has two layouts: a table and a board. Sort, filters, search and
-// grouping feed both; hiddenColumns only applies to the table. In the table
-// grouping splits the rows into sections; on the board it picks the columns,
-// so the board always has one (status unless another is chosen). No scope
-// axis (lead is optional and often an agent); status is better expressed as a
-// filter. Search stays session-local.
-export type ProjectLayout = "table" | "board";
+// Projects is the one dual-view list: a dense table (compact) and a card
+// grid (comfortable), toggled by viewMode. Sort + filters feed both views;
+// hiddenColumns only applies to the table. No scope (lead is optional and
+// often an agent, so there's no strong personal axis; status is a 5-value
+// lifecycle better expressed as a filter). Search stays session-local.
+// Projects shows three ways: a photo gallery (the default — a spotlight on
+// the hovered project over shelves of covers), a dense table (compact) and a
+// card grid (comfortable).
+export type ProjectViewMode = "gallery" | "compact" | "comfortable";
 
-export type ProjectGroupBy = "none" | "status" | "priority" | "lead" | "folder";
+export type ProjectSortField = "name" | "priority" | "status" | "progress" | "created";
 
-export type ProjectSortField =
-  | "name"
-  | "priority"
-  | "status"
-  | "progress"
-  | "start_date"
-  | "due_date"
-  | "last_activity"
-  | "created";
-
-export type ProjectSortDirection = CollectionSortDirection;
+export type ProjectSortDirection = "asc" | "desc";
 
 export const PROJECT_SORT_DEFAULT_DIRECTION: Record<
   ProjectSortField,
@@ -36,9 +27,6 @@ export const PROJECT_SORT_DEFAULT_DIRECTION: Record<
   priority: "desc",
   status: "asc",
   progress: "desc",
-  start_date: "asc",
-  due_date: "asc",
-  last_activity: "desc",
   created: "desc",
 };
 
@@ -60,86 +48,106 @@ export const EMPTY_PROJECT_FILTERS: ProjectListFilters = {
 
 // Hideable table columns. Name + status are the always-visible core (status
 // is the project's defining lifecycle field), so they're not in this set.
-export type ProjectColumnKey =
-  | "priority"
-  | "progress"
-  | "lead"
-  | "start_date"
-  | "due_date"
-  | "last_activity"
-  | "issues"
-  | "created";
+export type ProjectColumnKey = "priority" | "progress" | "lead" | "issues" | "created";
 
-export const PROJECT_COLUMN_KEYS: readonly ProjectColumnKey[] = [
-  "priority",
-  "progress",
-  "lead",
-  "start_date",
-  "due_date",
-  "last_activity",
-  "issues",
-  "created",
-];
+/** Issues count is opt-in; the rest show by default (matching the prior
+ *  compact table). */
+export const PROJECT_DEFAULT_HIDDEN_COLUMNS: ProjectColumnKey[] = ["issues"];
 
-export const PROJECT_GROUP_BY_VALUES: readonly ProjectGroupBy[] = ["none", "status", "priority", "lead", "folder"];
-
-/** Issues count and start date are opt-in; the rest show by default. */
-export const PROJECT_DEFAULT_HIDDEN_COLUMNS: ProjectColumnKey[] = ["issues", "start_date"];
-
-/** The grouping the board shows: it has no ungrouped form. */
-export function boardGroupBy(groupBy: ProjectGroupBy): Exclude<ProjectGroupBy, "none"> {
-  return groupBy === "none" ? "status" : groupBy;
+export interface ProjectViewState {
+  viewMode: ProjectViewMode;
+  sortField: ProjectSortField;
+  sortDirection: ProjectSortDirection;
+  hiddenColumns: ProjectColumnKey[];
+  filters: ProjectListFilters;
+  setViewMode: (mode: ProjectViewMode) => void;
+  toggleSort: (field: ProjectSortField) => void;
+  setSortField: (field: ProjectSortField) => void;
+  setSortDirection: (direction: ProjectSortDirection) => void;
+  toggleColumn: (key: ProjectColumnKey) => void;
+  toggleFilter: (key: keyof ProjectListFilters, value: string) => void;
+  clearFilters: () => void;
 }
 
-export interface ProjectViewState
-  extends CollectionViewCore<
-    ProjectSortField,
-    ProjectColumnKey,
-    ProjectListFilters
-  > {
-  layout: ProjectLayout;
-  groupBy: ProjectGroupBy;
-  setLayout: (layout: ProjectLayout) => void;
-  setGroupBy: (groupBy: ProjectGroupBy) => void;
-}
+const DEFAULTS = {
+  viewMode: "gallery" as ProjectViewMode,
+  sortField: "created" as ProjectSortField,
+  sortDirection: PROJECT_SORT_DEFAULT_DIRECTION.created,
+  hiddenColumns: PROJECT_DEFAULT_HIDDEN_COLUMNS,
+  filters: EMPTY_PROJECT_FILTERS,
+};
 
-/**
- * Version 0 stored `viewMode` ("compact" table, "comfortable" cards). The
- * board replaced the cards, so a saved card view opens as the board. Start
- * date became a column after those preferences were saved; it starts hidden
- * for them too, as it does for everyone else.
- */
-export function migrateProjectViewState(persisted: unknown, version: number): unknown {
-  if (version >= 1 || !persisted || typeof persisted !== "object") return persisted;
-  const { viewMode, ...rest } = persisted as { viewMode?: unknown; hiddenColumns?: unknown };
-  const hidden = Array.isArray(rest.hiddenColumns) ? (rest.hiddenColumns as string[]) : null;
-  return {
-    ...rest,
-    layout: viewMode === "comfortable" ? "board" : "table",
-    ...(hidden ? { hiddenColumns: hidden.includes("start_date") ? hidden : [...hidden, "start_date"] } : {}),
-  };
-}
+export const useProjectViewStore = create<ProjectViewState>()(
+  persist(
+    (set) => ({
+      ...DEFAULTS,
+      setViewMode: (mode) => set({ viewMode: mode }),
+      toggleSort: (field) =>
+        set((state) =>
+          state.sortField === field
+            ? { sortDirection: state.sortDirection === "asc" ? "desc" : "asc" }
+            : {
+                sortField: field,
+                sortDirection: PROJECT_SORT_DEFAULT_DIRECTION[field],
+              },
+        ),
+      setSortField: (field) =>
+        set((state) =>
+          state.sortField === field
+            ? {}
+            : {
+                sortField: field,
+                sortDirection: PROJECT_SORT_DEFAULT_DIRECTION[field],
+              },
+        ),
+      setSortDirection: (direction) => set({ sortDirection: direction }),
+      toggleColumn: (key) =>
+        set((state) => ({
+          hiddenColumns: state.hiddenColumns.includes(key)
+            ? state.hiddenColumns.filter((k) => k !== key)
+            : [...state.hiddenColumns, key],
+        })),
+      toggleFilter: (key, value) =>
+        set((state) => {
+          const list = state.filters[key] as string[];
+          const next = list.includes(value)
+            ? list.filter((v) => v !== value)
+            : [...list, value];
+          return { filters: { ...state.filters, [key]: next } };
+        }),
+      clearFilters: () => set({ filters: EMPTY_PROJECT_FILTERS }),
+    }),
+    {
+      name: "multica_projects_view",
+      // v1 made the gallery the default view: a view picked before it existed
+      // was a choice between two other views, so it moves to the gallery once.
+      version: 1,
+      migrate: (persisted, version) =>
+        version < 1 && persisted && typeof persisted === "object"
+          ? { ...(persisted as object), viewMode: "gallery" }
+          : persisted,
+      storage: createJSONStorage(() => createWorkspaceAwareStorage(defaultStorage)),
+      partialize: (state) => ({
+        viewMode: state.viewMode,
+        sortField: state.sortField,
+        sortDirection: state.sortDirection,
+        hiddenColumns: state.hiddenColumns,
+        filters: state.filters,
+      }),
+      // Deep-merge filters so a payload persisted before a filter dimension
+      // existed still gets that key's default (avoids `.length` on
+      // undefined). Same hardening as the other view stores.
+      merge: (persisted, current) => {
+        if (!persisted) return { ...current, ...DEFAULTS };
+        const p = persisted as Partial<ProjectViewState>;
+        return {
+          ...current,
+          ...p,
+          filters: { ...EMPTY_PROJECT_FILTERS, ...(p.filters ?? {}) },
+        };
+      },
+    }
+  )
+);
 
-export const useProjectViewStore = createCollectionViewStore<
-  ProjectSortField,
-  ProjectColumnKey,
-  ProjectListFilters,
-  { layout: ProjectLayout; groupBy: ProjectGroupBy },
-  {
-    setLayout: (layout: ProjectLayout) => void;
-    setGroupBy: (groupBy: ProjectGroupBy) => void;
-  }
->({
-  name: "multica_projects_view",
-  version: 1,
-  migrate: migrateProjectViewState,
-  defaultSortField: "last_activity",
-  sortDefaultDirection: PROJECT_SORT_DEFAULT_DIRECTION,
-  defaultHiddenColumns: PROJECT_DEFAULT_HIDDEN_COLUMNS,
-  emptyFilters: EMPTY_PROJECT_FILTERS,
-  extraState: { layout: "table", groupBy: "none" },
-  extraActions: (set) => ({
-    setLayout: (layout) => set({ layout }),
-    setGroupBy: (groupBy) => set({ groupBy }),
-  }),
-});
+registerForWorkspaceRehydration(() => useProjectViewStore.persist.rehydrate());

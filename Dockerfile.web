@@ -1,9 +1,5 @@
 # --- Dependencies ---
-# Node is pinned to an exact patch so a stale cached `node:22-alpine` layer can
-# never ship a runtime missing a security release. 22.23.4 fixes the
-# 2026-10-21 Node.js security release (CVE-2026-111497, CVE-2026-106069,
-# CVE-2026-105482, ...). Bump all three stages together.
-FROM node:22.23.4-alpine AS deps
+FROM node:22-alpine AS deps
 
 WORKDIR /app
 
@@ -12,13 +8,10 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json .npmrc ./
 COPY apps/web/package.json apps/web/
 # postinstall runs fumadocs-mdx which reads apps/web/source.config.ts
 COPY apps/web/source.config.ts apps/web/source.config.ts
-# Root pnpm patchedDependencies is read even without the mobile workspace.
-COPY apps/mobile/patches/ apps/mobile/patches/
-COPY patches/ patches/
 COPY packages/core/package.json packages/core/
 COPY packages/ui/package.json packages/ui/
 COPY packages/views/package.json packages/views/
-COPY packages/ee/package.json packages/ee/
+COPY packages/plugin-sdk/package.json packages/plugin-sdk/
 COPY packages/tsconfig/package.json packages/tsconfig/
 COPY packages/eslint-config/package.json packages/eslint-config/
 
@@ -28,46 +21,26 @@ RUN corepack enable && \
 RUN pnpm install --frozen-lockfile
 
 # --- Build ---
-FROM node:22.23.4-alpine AS builder
+# Inherit the installed workspace (including its pnpm links) without copying
+# node_modules into a second layer. The build regenerates the MDX sources.
+FROM deps AS builder
 
-WORKDIR /app
-
-# Activate the same pnpm version declared by the repository before the
-# offline frozen install validates package-manager metadata in pnpm-lock.yaml.
-COPY package.json ./
-RUN corepack enable && \
-    PNPM_VERSION="$(node -p 'require("./package.json").packageManager')" && \
-    corepack prepare "$PNPM_VERSION" --activate
-
-# Copy installed dependencies (preserves pnpm symlink structure)
-COPY --from=deps /app ./
-
-# Copy source
-COPY package.json turbo.json pnpm-workspace.yaml ./
 COPY apps/web/ apps/web/
 COPY packages/ packages/
-
-# Re-link after source overlay (fixes any symlinks overwritten by COPY)
-RUN pnpm install --frozen-lockfile --offline
 
 ARG NEXT_PUBLIC_APP_VERSION=dev
 ENV NEXT_PUBLIC_APP_VERSION=$NEXT_PUBLIC_APP_VERSION
 ENV STANDALONE=true
 
-# Build the web app (standalone output for minimal runtime)
-# Raise the V8 heap limit to 6 GB for `next build` only; scoped to this RUN so
-# it never reaches the runtime image.
-RUN NODE_OPTIONS=--max-old-space-size=6144 pnpm --filter @multica/web build
+# Keep webpack and incremental TypeScript state out of each revision's layer.
+# Concurrent releases must not write the same cache at the same time.
+RUN --mount=type=cache,id=multica-web-next,target=/app/apps/web/.next/cache,sharing=locked \
+    pnpm --filter @multica/web build
 
 # --- Runtime ---
-FROM node:22.23.4-alpine AS runner
+FROM node:22-alpine AS runner
 
 WORKDIR /app
-
-# Alpine openssl security fixes (CVE-2026-63073, CVE-2026-75803).
-# Floor pins the fix so the build fails instead of silently shipping the CVEs.
-# Remove once the pinned node image includes libssl3 >= 3.5.8-r0.
-RUN apk add --no-cache "libcrypto3>=3.5.8-r0" "libssl3>=3.5.8-r0"
 
 ENV NODE_ENV=production
 ENV REMOTE_API_URL=http://backend:8080
@@ -83,7 +56,6 @@ COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./apps/web/
 COPY --from=builder --chown=nextjs:nodejs /app/apps/web/public ./apps/web/public
 # Ship the license and attribution notices with the image (LICENSE condition 1b)
 COPY --chown=nextjs:nodejs LICENSE NOTICE ./
-COPY --chown=nextjs:nodejs packages/ee/LICENSE ./packages/ee/LICENSE
 
 USER nextjs
 

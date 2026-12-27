@@ -1,10 +1,12 @@
-// Submodule imports, not the `@multica/ui/markdown` barrel: the collaboration
-// server runs this in Node, and the barrel pulls in React renderers and CSS.
-import { preprocessLinks } from "@multica/ui/markdown/linkify";
-import { preprocessMentionShortcodes } from "@multica/ui/markdown/mentions";
-import { preprocessFileCards } from "@multica/ui/markdown/file-cards";
-import { preprocessIssueIdentifiers } from "@multica/ui/markdown/issue-identifiers";
-import { stripChannelMediaMarkers } from "@multica/core/types/attachment-url";
+import {
+  preprocessLinks,
+  preprocessMentionShortcodes,
+  preprocessFileCards,
+  preprocessIssueIdentifiers,
+  preprocessResearchReferences,
+} from "@multica/ui/markdown";
+import { stripChannelMediaMarkers } from "@multica/core/types";
+import { toInternalAppPath } from "./link-handler";
 
 /**
  * Preprocess a markdown string before loading into Tiptap via contentType: 'markdown'.
@@ -16,7 +18,9 @@ import { stripChannelMediaMarkers } from "@multica/core/types/attachment-url";
  * String→string transforms on raw Markdown:
  * 1. Legacy mention shortcodes [@ id="..." label="..."] → [@Label](mention://member/id)
  *    (old serialization format in database, migrated on read)
- * 2. (readonly only) Bare issue identifiers MUL-123 → [MUL-123](mention://issue/MUL-123)
+ * 2. (readonly only) Bare issue identifiers MUL-123 → [MUL-123](mention://issue/MUL-123),
+ *    and plain-text research references (`consensus <id>`, `status report v3`)
+ *    → mention://consensus/… and mention://report/… links
  * 3. Raw URLs → markdown links via linkify-it (so they render as clickable Link nodes)
  * 4. File card syntax (new !file[name](url) + legacy [name](cdnUrl)) → HTML div for
  *    fileCard node parsing
@@ -40,7 +44,7 @@ import { stripChannelMediaMarkers } from "@multica/core/types/attachment-url";
  */
 export function preprocessMarkdown(
   markdown: string,
-  opts: { cdnDomain: string; autolinkIssueIdentifiers?: boolean },
+  opts: { cdnDomain: string; autolinkIssueIdentifiers?: boolean; appOrigin?: string | null },
 ): string {
   if (!markdown) return "";
   const { cdnDomain } = opts;
@@ -50,10 +54,14 @@ export function preprocessMarkdown(
   // separately retains the raw controlled value as its server merge base.
   const visibleMarkdown = stripChannelMediaMarkers(markdown);
   const step1 = preprocessMentionShortcodes(visibleMarkdown);
+  // Both autolinks share the readonly-only opt-in: the editable Tiptap path
+  // would otherwise persist the rewritten links into the saved markdown.
   const step2 = opts?.autolinkIssueIdentifiers
-    ? preprocessIssueIdentifiers(step1)
+    ? preprocessResearchReferences(preprocessIssueIdentifiers(step1))
     : step1;
   const step3 = preprocessLinks(step2);
-  const step4 = preprocessFileCards(step3, cdnDomain);
+  // Self-hosted deployments may serve both the app and attachments from the
+  // same hostname. Preserve workspace links through legacy file-card conversion.
+  const step4 = preprocessFileCards(step3, cdnDomain, url => !!toInternalAppPath(url, opts.appOrigin));
   return step4;
 }

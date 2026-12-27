@@ -1,22 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Cpu, Loader2, Plus, Check, Info } from "@multica/ui/icons";
-import {
-  refreshRuntimeModels,
-  runtimeModelsOptions,
-} from "@multica/core/runtimes";
+import { useQuery } from "@tanstack/react-query";
+import { ChevronDown, Cpu, Loader2, Plus, Check, Info } from "lucide-react";
+import { runtimeModelsOptions } from "@multica/core/runtimes";
 import type { RuntimeModel } from "@multica/core/types";
 import {
   Popover,
   PopoverTrigger,
   PopoverContent,
 } from "@multica/ui/components/ui/popover";
+import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
 import { useT } from "../../i18n";
-import { UnavailableModelsNote } from "./unavailable-models-note";
-import { ModelSearchHeader } from "./model-search-header";
 
 // ModelDropdown renders a searchable, creatable model picker for an agent.
 // It fetches the supported-model catalog from the selected runtime — the
@@ -34,30 +30,23 @@ import { ModelSearchHeader } from "./model-search-header";
 // needs when their runtime could not enumerate anything (MUL-6606).
 export function ModelDropdown({
   runtimeId,
-  workspaceSlug,
   runtimeOnline,
   value,
   onChange,
-  onAutomaticChange = onChange,
   disabled,
 }: {
   runtimeId: string | null;
-  /** Target workspace when rendered before a workspace route is active. */
-  workspaceSlug?: string;
   runtimeOnline: boolean;
   value: string;
   onChange: (value: string) => void;
-  /** Automatic value cleanup, separate from explicit user selections. */
-  onAutomaticChange?: (value: string) => void;
   disabled?: boolean;
 }) {
   const { t } = useT("agents");
-  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
 
   const modelsQuery = useQuery(
-    runtimeModelsOptions(runtimeOnline ? runtimeId : null, workspaceSlug),
+    runtimeModelsOptions(runtimeOnline ? runtimeId : null),
   );
 
   const supported = modelsQuery.data?.supported ?? true;
@@ -68,11 +57,6 @@ export function ModelDropdown({
     [modelsQuery.data],
   );
   const grouped = useMemo(() => groupByProvider(models), [models]);
-  // Advisory only — never merged into `models`, so nothing below can select one.
-  const unavailableModels = useMemo(
-    () => modelsQuery.data?.unavailableModels ?? [],
-    [modelsQuery.data],
-  );
   // resolveRuntimeModels throws the daemon's reported error text, so this is
   // the runtime's own message (plus any hint the daemon appended). It is only
   // ever read while isError is true.
@@ -86,9 +70,9 @@ export function ModelDropdown({
   // persist a ghost configuration that never takes effect.
   useEffect(() => {
     if (!supported && value !== "") {
-      onAutomaticChange("");
+      onChange("");
     }
-  }, [supported, value, onAutomaticChange]);
+  }, [supported, value, onChange]);
 
   const filtered = useMemo(() => {
     if (!search.trim()) return grouped;
@@ -117,14 +101,6 @@ export function ModelDropdown({
     setSearch("");
   };
 
-  const refresh = () => {
-    if (!runtimeId || !runtimeOnline) return;
-    void refreshRuntimeModels(queryClient, runtimeId, workspaceSlug).catch(() => {
-      // React Query owns the error state rendered below. Swallow the returned
-      // promise rejection so a failed manual refresh is not also unhandled.
-    });
-  };
-
   const triggerLabel =
     value ||
     (disabled
@@ -139,7 +115,7 @@ export function ModelDropdown({
         <div className="flex h-6 items-center">
           <Label className="text-caption text-muted-foreground">{t(($) => $.model_dropdown.label)}</Label>
         </div>
-        <div className="mt-1.5 flex items-start gap-2 rounded-lg border border-dashed border-border bg-muted/30 p-3 text-body text-muted-foreground">
+        <div className="mt-1.5 flex items-start gap-2 rounded-lg border border-dashed border-border bg-muted/30 px-3 py-2.5 text-body text-muted-foreground">
           <Info className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="min-w-0">
             <div>{t(($) => $.model_dropdown.managed_by_runtime_title)}</div>
@@ -168,7 +144,7 @@ export function ModelDropdown({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           disabled={disabled}
-          className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background p-3 mt-1.5 text-left text-body transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+          className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3 py-2.5 mt-1.5 text-left text-body transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
         >
           <Cpu className="h-4 w-4 shrink-0 text-muted-foreground" />
           <div className="min-w-0 flex-1">
@@ -176,7 +152,7 @@ export function ModelDropdown({
                 two pickers sit side-by-side; inline-in-flex vs block-line-
                 box height calc would otherwise leave them ~1px misaligned. */}
             <div className="flex items-center gap-2">
-              <span className="min-w-0 truncate font-medium">{triggerLabel}</span>
+              <span className="truncate font-medium">{triggerLabel}</span>
             </div>
             {value && (
               <div className="truncate text-caption text-muted-foreground">
@@ -192,19 +168,19 @@ export function ModelDropdown({
           align="start"
           className="w-[var(--anchor-width)] p-0 overflow-hidden"
         >
-          <div className="border-b border-border">
-            <ModelSearchHeader
+          <div className="border-b border-border p-2">
+            <Input
+              autoFocus
+              placeholder={t(($) => $.pickers.model_search_placeholder)}
               value={search}
-              onChange={setSearch}
-              onRefresh={refresh}
-              refreshing={modelsQuery.isFetching}
-              refreshDisabled={!runtimeOnline || !runtimeId}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-8"
             />
           </div>
           <div className="max-h-72 overflow-y-auto p-1">
             {modelsQuery.isLoading && (
               <div className="flex items-center gap-2 px-3 py-6 text-body text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
+                <Loader2 className="h-4 w-4 animate-spin" />
                 {t(($) => $.pickers.model_discovering)}
               </div>
             )}
@@ -269,13 +245,6 @@ export function ModelDropdown({
               </div>
             )}
 
-            {!modelsQuery.isLoading && !modelsQuery.isError && (
-              <UnavailableModelsNote
-                models={unavailableModels}
-                title={t(($) => $.pickers.model_unavailable_heading)}
-              />
-            )}
-
             {!modelsQuery.isLoading &&
               !modelsQuery.isError &&
               Object.keys(filtered).length === 0 &&
@@ -292,7 +261,7 @@ export function ModelDropdown({
                 className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-body text-primary transition-colors hover:bg-accent/50"
               >
                 <Plus className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 truncate">
+                <span className="truncate">
                   {t(($) => $.pickers.model_custom_use, { value: trimmedSearch })}
                 </span>
               </button>

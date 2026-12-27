@@ -1,45 +1,5 @@
-import { keepPreviousData, queryOptions, type QueryClient } from "@tanstack/react-query";
+import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { api } from "../api";
-import { defaultQueryRetry } from "../query-client";
-import type { DashboardRequestParams } from "../api/client";
-import {
-  DashboardHistoryLimitTightenedError,
-  isDashboardHistoryLimitTightened,
-  isStricterHistoryLimit,
-  reportDashboardHistoryLimit,
-} from "./history-limit";
-
-/**
- * The plan's history limit a dashboard query is made under: a day count, null
- * for none, or undefined while it is still loading. Every key carries it, so a
- * plan change is a new key: no cached result or placeholder from the old limit
- * is shown under the new one (MUL-9490).
- */
-export type DashboardHistoryLimitParam = number | null | undefined;
-
-type DashboardKeyPart =
-  | "daily"
-  | "by-agent"
-  | "by-squad"
-  | "agent-runtime"
-  | "squad-runtime"
-  | "runtime-daily"
-  | "failures-daily"
-  | "failures-by-agent"
-  | "failures-by-squad";
-
-const dashboardKey = (
-  wsId: string,
-  part: DashboardKeyPart,
-  days: number,
-  projectId: string | null,
-  tz: string,
-  historyLimit: DashboardHistoryLimitParam = null,
-  squadId: string | null = null,
-) =>
-  squadId === null
-    ? (["dashboard", wsId, part, days, projectId, tz, historyLimit ?? null] as const)
-    : (["dashboard", wsId, part, days, projectId, tz, historyLimit ?? null, squadId] as const);
 
 export const dashboardKeys = {
   all: (wsId: string) => ["dashboard", wsId] as const,
@@ -48,73 +8,38 @@ export const dashboardKeys = {
     days: number,
     projectId: string | null,
     tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "daily", days, projectId, tz, historyLimit, squadId),
+  ) => [...dashboardKeys.all(wsId), "daily", days, projectId, tz] as const,
   byAgent: (
     wsId: string,
     days: number,
     projectId: string | null,
     tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "by-agent", days, projectId, tz, historyLimit, squadId),
-  bySquad: (
-    wsId: string,
-    days: number,
-    projectId: string | null,
-    tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "by-squad", days, projectId, tz, historyLimit, squadId),
+  ) => [...dashboardKeys.all(wsId), "by-agent", days, projectId, tz] as const,
   agentRuntime: (
     wsId: string,
     days: number,
     projectId: string | null,
     tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "agent-runtime", days, projectId, tz, historyLimit, squadId),
-  squadRuntime: (
-    wsId: string,
-    days: number,
-    projectId: string | null,
-    tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "squad-runtime", days, projectId, tz, historyLimit, squadId),
+  ) => [...dashboardKeys.all(wsId), "agent-runtime", days, projectId, tz] as const,
   runTimeDaily: (
     wsId: string,
     days: number,
     projectId: string | null,
     tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "runtime-daily", days, projectId, tz, historyLimit, squadId),
+  ) => [...dashboardKeys.all(wsId), "runtime-daily", days, projectId, tz] as const,
   failuresDaily: (
     wsId: string,
     days: number,
     projectId: string | null,
     tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "failures-daily", days, projectId, tz, historyLimit, squadId),
+  ) => [...dashboardKeys.all(wsId), "failures-daily", days, projectId, tz] as const,
   failuresByAgent: (
     wsId: string,
     days: number,
     projectId: string | null,
     tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "failures-by-agent", days, projectId, tz, historyLimit, squadId),
-  failuresBySquad: (
-    wsId: string,
-    days: number,
-    projectId: string | null,
-    tz: string,
-    historyLimit?: DashboardHistoryLimitParam,
-    squadId: string | null = null,
-  ) => dashboardKey(wsId, "failures-by-squad", days, projectId, tz, historyLimit, squadId),
+  ) =>
+    [...dashboardKeys.all(wsId), "failures-by-agent", days, projectId, tz] as const,
 };
 
 // The server materializes these rollups on a 5-minute cadence, so a mounted
@@ -128,8 +53,7 @@ const REFETCH_INTERVAL = 5 * 60 * 1000;
 // Range changes should keep the previous result mounted so KPI cards and
 // charts transition in place instead of falling back to a full-page skeleton.
 // Scope changes are deliberately excluded: carrying data across workspaces,
-// projects, report kinds, timezones or history limits would briefly display
-// the wrong data — under a tightened limit, a range the plan no longer covers.
+// projects, report kinds, or timezones would briefly display the wrong data.
 function isSameDashboardScope(
   previousKey: readonly unknown[] | undefined,
   nextKey: readonly unknown[],
@@ -140,87 +64,33 @@ function isSameDashboardScope(
   );
 }
 
-type DashboardFetcher<T> = (params: DashboardRequestParams) => Promise<T[]>;
-
 // `tz` participates in every dashboard key so a Preferences change
 // repoints the cache. Every series — token rollups and the
 // atq.completed_at-based run-time / failure series — slices its day boundary
 // in the viewer's tz, so all the dashboard tabs always agree.
-//
-// A query waits until the history limit is known (`historyLimit` defined), so
-// the first load is not fetched once under no limit and again under the real
-// one. Each response reports the limit it was served under; one that differs
-// from the limit this query was made under means the plan changed while the
-// page was open, and reportDashboardHistoryLimit refreshes it. A response cut
-// to a stricter limit than its key fails the query rather than caching rows
-// that cover less than the key says.
-function dashboardOptions<T>(
-  part: DashboardKeyPart,
-  fetcher: DashboardFetcher<T>,
-  wsId: string,
-  days: number,
-  projectId: string | null,
-  tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
-) {
-  const queryKey = dashboardKey(wsId, part, days, projectId, tz, historyLimit, squadId);
-  return queryOptions({
-    queryKey,
-    queryFn: async ({ client }: { client: QueryClient }) => {
-      const requestedUnder = historyLimit ?? null;
-      let served: number | null | undefined;
-      const rows = await fetcher({
-        days,
-        project_id: projectId ?? undefined,
-        squad_id: squadId ?? undefined,
-        tz,
-        onHistoryLimit: (limit) => {
-          served = limit;
-        },
-      });
-      if (served !== undefined) {
-        reportDashboardHistoryLimit(client, wsId, requestedUnder, served);
-        // Rows cut to a stricter limit than this key promises must not be
-        // cached under it, or restoring the looser limit would show them.
-        if (served !== null && isStricterHistoryLimit(served, requestedUnder)) {
-          throw new DashboardHistoryLimitTightenedError(requestedUnder, served);
-        }
-      }
-      return rows;
-    },
-    enabled: !!wsId && historyLimit !== undefined,
-    // The app default retries once; a tightened limit is not transient, and
-    // the page re-queries under the stricter key on its own.
-    retry: (failureCount: number, error: Error) =>
-      !isDashboardHistoryLimitTightened(error) && defaultQueryRetry(failureCount, error),
-    staleTime: STALE_TIME,
-    refetchInterval: REFETCH_INTERVAL,
-    placeholderData: (previousData: T[] | undefined, previousQuery) =>
-      isSameDashboardScope(previousQuery?.queryKey, queryKey)
-        ? keepPreviousData(previousData)
-        : undefined,
-  });
-}
-
 export function dashboardUsageDailyOptions(
   wsId: string,
   days: number,
   projectId: string | null,
   tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
 ) {
-  return dashboardOptions(
-    "daily",
-    (params) => api.getDashboardUsageDaily(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
+  const queryKey = dashboardKeys.daily(wsId, days, projectId, tz);
+  return queryOptions({
+    queryKey,
+    queryFn: () =>
+      api.getDashboardUsageDaily({
+        days,
+        project_id: projectId ?? undefined,
+        tz,
+      }),
+    enabled: !!wsId,
+    staleTime: STALE_TIME,
+    refetchInterval: REFETCH_INTERVAL,
+    placeholderData: (previousData, previousQuery) =>
+      isSameDashboardScope(previousQuery?.queryKey, queryKey)
+        ? keepPreviousData(previousData)
+        : undefined,
+  });
 }
 
 export function dashboardUsageByAgentOptions(
@@ -228,39 +98,24 @@ export function dashboardUsageByAgentOptions(
   days: number,
   projectId: string | null,
   tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
 ) {
-  return dashboardOptions(
-    "by-agent",
-    (params) => api.getDashboardUsageByAgent(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
-}
-
-export function dashboardUsageBySquadOptions(
-  wsId: string,
-  days: number,
-  projectId: string | null,
-  tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
-) {
-  return dashboardOptions(
-    "by-squad",
-    (params) => api.getDashboardUsageBySquad(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
+  const queryKey = dashboardKeys.byAgent(wsId, days, projectId, tz);
+  return queryOptions({
+    queryKey,
+    queryFn: () =>
+      api.getDashboardUsageByAgent({
+        days,
+        project_id: projectId ?? undefined,
+        tz,
+      }),
+    enabled: !!wsId,
+    staleTime: STALE_TIME,
+    refetchInterval: REFETCH_INTERVAL,
+    placeholderData: (previousData, previousQuery) =>
+      isSameDashboardScope(previousQuery?.queryKey, queryKey)
+        ? keepPreviousData(previousData)
+        : undefined,
+  });
 }
 
 export function dashboardAgentRunTimeOptions(
@@ -268,39 +123,24 @@ export function dashboardAgentRunTimeOptions(
   days: number,
   projectId: string | null,
   tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
 ) {
-  return dashboardOptions(
-    "agent-runtime",
-    (params) => api.getDashboardAgentRunTime(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
-}
-
-export function dashboardSquadRunTimeOptions(
-  wsId: string,
-  days: number,
-  projectId: string | null,
-  tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
-) {
-  return dashboardOptions(
-    "squad-runtime",
-    (params) => api.getDashboardSquadRunTime(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
+  const queryKey = dashboardKeys.agentRuntime(wsId, days, projectId, tz);
+  return queryOptions({
+    queryKey,
+    queryFn: () =>
+      api.getDashboardAgentRunTime({
+        days,
+        project_id: projectId ?? undefined,
+        tz,
+      }),
+    enabled: !!wsId,
+    staleTime: STALE_TIME,
+    refetchInterval: REFETCH_INTERVAL,
+    placeholderData: (previousData, previousQuery) =>
+      isSameDashboardScope(previousQuery?.queryKey, queryKey)
+        ? keepPreviousData(previousData)
+        : undefined,
+  });
 }
 
 export function dashboardRunTimeDailyOptions(
@@ -308,19 +148,24 @@ export function dashboardRunTimeDailyOptions(
   days: number,
   projectId: string | null,
   tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
 ) {
-  return dashboardOptions(
-    "runtime-daily",
-    (params) => api.getDashboardRunTimeDaily(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
+  const queryKey = dashboardKeys.runTimeDaily(wsId, days, projectId, tz);
+  return queryOptions({
+    queryKey,
+    queryFn: () =>
+      api.getDashboardRunTimeDaily({
+        days,
+        project_id: projectId ?? undefined,
+        tz,
+      }),
+    enabled: !!wsId,
+    staleTime: STALE_TIME,
+    refetchInterval: REFETCH_INTERVAL,
+    placeholderData: (previousData, previousQuery) =>
+      isSameDashboardScope(previousQuery?.queryKey, queryKey)
+        ? keepPreviousData(previousData)
+        : undefined,
+  });
 }
 
 export function dashboardFailuresDailyOptions(
@@ -328,19 +173,24 @@ export function dashboardFailuresDailyOptions(
   days: number,
   projectId: string | null,
   tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
 ) {
-  return dashboardOptions(
-    "failures-daily",
-    (params) => api.getDashboardFailuresDaily(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
+  const queryKey = dashboardKeys.failuresDaily(wsId, days, projectId, tz);
+  return queryOptions({
+    queryKey,
+    queryFn: () =>
+      api.getDashboardFailuresDaily({
+        days,
+        project_id: projectId ?? undefined,
+        tz,
+      }),
+    enabled: !!wsId,
+    staleTime: STALE_TIME,
+    refetchInterval: REFETCH_INTERVAL,
+    placeholderData: (previousData, previousQuery) =>
+      isSameDashboardScope(previousQuery?.queryKey, queryKey)
+        ? keepPreviousData(previousData)
+        : undefined,
+  });
 }
 
 export function dashboardFailuresByAgentOptions(
@@ -348,37 +198,39 @@ export function dashboardFailuresByAgentOptions(
   days: number,
   projectId: string | null,
   tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
 ) {
-  return dashboardOptions(
-    "failures-by-agent",
-    (params) => api.getDashboardFailuresByAgent(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
+  const queryKey = dashboardKeys.failuresByAgent(wsId, days, projectId, tz);
+  return queryOptions({
+    queryKey,
+    queryFn: () =>
+      api.getDashboardFailuresByAgent({
+        days,
+        project_id: projectId ?? undefined,
+        tz,
+      }),
+    enabled: !!wsId,
+    staleTime: STALE_TIME,
+    refetchInterval: REFETCH_INTERVAL,
+    placeholderData: (previousData, previousQuery) =>
+      isSameDashboardScope(previousQuery?.queryKey, queryKey)
+        ? keepPreviousData(previousData)
+        : undefined,
+  });
 }
 
-export function dashboardFailuresBySquadOptions(
+export type TokenWindow = "24h" | "7d" | "30d" | "all";
+export type TokenRow = Awaited<ReturnType<typeof api.getDashboardTokens>>[number];
+
+export function dashboardTokensOptions(
   wsId: string,
-  days: number,
+  window: TokenWindow,
   projectId: string | null,
-  tz: string,
-  historyLimit: DashboardHistoryLimitParam,
-  squadId: string | null = null,
+  issueId: string | null,
 ) {
-  return dashboardOptions(
-    "failures-by-squad",
-    (params) => api.getDashboardFailuresBySquad(params),
-    wsId,
-    days,
-    projectId,
-    tz,
-    historyLimit,
-    squadId,
-  );
+  return queryOptions({
+    queryKey: [...dashboardKeys.all(wsId), "tokens", window, projectId, issueId],
+    queryFn: () => api.getDashboardTokens(window, projectId, issueId),
+    enabled: !!wsId,
+    refetchInterval: REFETCH_INTERVAL,
+  });
 }

@@ -10,7 +10,7 @@ import (
 )
 
 // TestCreateComment_TriggeredTaskRejectsTopLevelComment exercises the full
-// CreateComment handler path (not just taskCoversReplyParent) for the trap
+// CreateComment handler path for the trap
 // reported in MUL-4417 / GH #5266: a comment-triggered task that posts a
 // parentless, top-level comment on its own issue is rejected with a 409 whose
 // message names the trigger comment and states that top-level comments are not
@@ -84,62 +84,38 @@ func TestCreateComment_TriggeredTaskAllowsReplyUnderTrigger(t *testing.T) {
 	}
 }
 
-// TestCreateComment_TriggeredTaskRejectsForeignParent covers the resumed-session
-// drift in GH #6264: the task passes a --parent that is a real comment on its
-// own issue but not one this run was given to answer. The refusal must name
-// both the parent it rejected and the parent to use — and must NOT say a
-// top-level comment was attempted, since that wording sent agents looking for a
-// new-thread opt-in instead of correcting the --parent they already passed.
-func TestCreateComment_TriggeredTaskRejectsForeignParent(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-
+func TestCreateComment_TriggeredTaskCanAnswerFollowUpsOnlyOnSameIssue(t *testing.T) {
 	fx := newRunningSquadLeaderTaskFixture(t)
-
-	// Must be a real comment on the same issue: a nonexistent id, or one from
-	// another issue, is refused earlier with a 400 and never reaches this guard.
-	var foreignParentID string
-	if err := testPool.QueryRow(context.Background(), `
-		INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type)
-		VALUES ($1, $2, 'member', $3, 'an earlier thread this task never owned', 'comment')
-		RETURNING id
-	`, fx.IssueID, testWorkspaceID, testUserID).Scan(&foreignParentID); err != nil {
-		t.Fatalf("create foreign parent comment: %v", err)
-	}
-
-	w := httptest.NewRecorder()
-	r := newRequest("POST", "/api/issues/"+fx.IssueID+"/comments", map[string]any{
-		"content":   "posting under a parent carried over from a previous turn",
-		"parent_id": foreignParentID,
-	})
-	r = withURLParam(r, "id", fx.IssueID)
-	r.Header.Set("X-Agent-ID", fx.LeaderID)
-	r.Header.Set("X-Task-ID", fx.TaskID)
-
-	testHandler.CreateComment(w, r)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("CreateComment foreign parent: expected 409, got %d: %s", w.Code, w.Body.String())
-	}
-	if got := countAgentCommentsForIssue(t, fx.IssueID, fx.LeaderID); got != 0 {
-		t.Fatalf("expected rejected comment not to be stored, got %d", got)
-	}
-
-	var body map[string]any
-	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
-		t.Fatalf("decode error response: %v", err)
-	}
-	msg, _ := body["error"].(string)
-	for _, want := range []string{
-		foreignParentID,        // the parent that was refused
-		fx.TriggerCommentID,    // the parent to use instead
-		"parent_id (--parent)", // actionable fix
-	} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("409 message should contain %q, got %q", want, msg)
+	other := dbfx.Comment(t, dbfx.Issue(t, "unrelated", nil), "other issue")
+	for _, id := range []string{other, "22222222-2222-7222-8222-222222222222"} {
+		w := httptest.NewRecorder()
+		r := newRequest("POST", "/api/issues/"+fx.IssueID+"/comments", map[string]any{"content": "foreign", "parent_id": id})
+		r = withURLParam(r, "id", fx.IssueID)
+		r.Header.Set("X-Agent-ID", fx.LeaderID)
+		r.Header.Set("X-Task-ID", fx.TaskID)
+		testHandler.CreateComment(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("foreign parent returned %d", w.Code)
 		}
 	}
-	if strings.Contains(msg, "top-level") {
-		t.Fatalf("409 message must not claim a top-level comment was attempted, got %q", msg)
+	for _, body := range []string{"first answer", "second answer"} {
+		var id string
+		if err := testPool.QueryRow(context.Background(), `INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type)
+ VALUES ($1,$2,'member',$3,'later question','comment') RETURNING id`, fx.IssueID, testWorkspaceID, testUserID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r := newRequest("POST", "/api/issues/"+fx.IssueID+"/comments", map[string]any{"content": body, "parent_id": id})
+		r = withURLParam(r, "id", fx.IssueID)
+		r.Header.Set("X-Agent-ID", fx.LeaderID)
+		r.Header.Set("X-Task-ID", fx.TaskID)
+		testHandler.CreateComment(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("follow-up returned %d: %s", w.Code, w.Body)
+		}
+		var saved string
+		if err := testPool.QueryRow(context.Background(), `SELECT parent_id FROM comment WHERE issue_id=$1 AND author_id=$2 AND content=$3`, fx.IssueID, fx.LeaderID, body).Scan(&saved); err != nil || saved != id {
+			t.Fatalf("wrong parent %s, want %s: %v", saved, id, err)
+		}
 	}
 }

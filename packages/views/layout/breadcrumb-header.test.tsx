@@ -1,74 +1,54 @@
-import { cleanup, fireEvent, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderWithI18n } from "../test/i18n";
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { BreadcrumbHeader } from "./breadcrumb-header";
 
-vi.mock("./page-header", () => ({
-  PageHeader: ({ children }: { children: React.ReactNode }) => <header>{children}</header>,
-}));
+afterEach(() => {
+  const root = document.documentElement;
+  root.style.removeProperty("--mc-controls");
+  root.style.removeProperty("--mc-button");
+  root.classList.remove("mc-fullscreen");
+  vi.unstubAllGlobals();
+});
 
-vi.mock("../navigation", () => ({
-  AppLink: ({
-    href,
-    children,
-    newTabTitle: _newTabTitle,
-    ...rest
-  }: {
-    href: string;
-    children?: React.ReactNode;
-    newTabTitle?: string;
-  } & React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
-    <a href={href} {...rest}>
-      {children}
-    </a>
-  ),
-}));
+it("keeps the browser's default gutter without an Electron overlay", () => {
+  render(<BreadcrumbHeader segments={[]} leaf="Issue" actions={<button>Pin</button>} />);
 
-afterEach(cleanup);
+  expect(screen.getByRole("banner").style.paddingRight).toBe("");
+});
 
-describe("BreadcrumbHeader", () => {
-  it("renders up to 3 ancestor segments inline without an overflow button", () => {
-    renderWithI18n(
-      <BreadcrumbHeader
-        segments={[
-          { href: "/docs", label: "Docs" },
-          { href: "/docs/eng", label: "Engineering" },
-          { href: "/docs/eng/rfc", label: "RFCs" },
-        ]}
-        leaf={<span>Motion spec</span>}
-      />,
-    );
-
-    expect(screen.getByRole("link", { name: "Docs" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Engineering" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "RFCs" })).toBeInTheDocument();
-    expect(screen.getByText("Motion spec")).toBeInTheDocument();
-    expect(document.querySelector("[data-slot='breadcrumb-ellipsis']")).toBeNull();
+it("reserves Electron's menu and window controls as the detail pane resizes", async () => {
+  const root = document.documentElement;
+  root.style.setProperty("--mc-controls", "113px");
+  root.style.setProperty("--mc-button", "40px");
+  let resized: ResizeObserverCallback | undefined;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) {
+      resized = callback;
+    }
+    observe() {}
+    disconnect() {}
   });
 
-  it("collapses intermediate segments into an interactive overflow menu when deeper than 3", async () => {
-    renderWithI18n(
-      <BreadcrumbHeader
-        segments={[
-          { href: "/docs", label: "Docs" },
-          { href: "/docs/clients", label: "Clients" },
-          { href: "/docs/clients/olive", label: "Maison Olive" },
-          { href: "/docs/clients/olive/campaigns", label: "Campaigns" },
-        ]}
-        leaf={<span>Final selects</span>}
-      />,
-    );
+  render(<BreadcrumbHeader segments={[]} leaf="Project" actions={<button>Pin</button>} />);
+  const header = screen.getByRole("banner");
+  const bounds = vi.spyOn(header, "getBoundingClientRect");
+  const resizeTo = (right: number, top = 0) => {
+    bounds.mockReturnValue(DOMRect.fromRect({ x: right - 400, y: top, width: 400, height: 48 }));
+    resized?.([], {} as ResizeObserver);
+  };
 
-    expect(screen.getByRole("link", { name: "Docs" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Campaigns" })).toBeInTheDocument();
-    expect(screen.getByText("Final selects")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Clients" })).toBeNull();
-
-    const trigger = document.querySelector("[data-slot='breadcrumb-ellipsis']") as HTMLButtonElement;
-    expect(trigger).not.toBeNull();
-    fireEvent.click(trigger);
-
-    expect(await screen.findByText("Clients")).toBeInTheDocument();
-    expect(await screen.findByText("Maison Olive")).toBeInTheDocument();
+  resizeTo(window.innerWidth - 260);
+  expect(header.style.paddingRight).toContain(", 0px)");
+  resizeTo(window.innerWidth - 40);
+  expect(header.style.paddingRight).toContain(", 121px)");
+  resizeTo(window.innerWidth);
+  expect(header.style.paddingRight).toContain(", 161px)");
+  await act(async () => {
+    root.classList.add("mc-fullscreen");
   });
+  expect(header.style.paddingRight).toContain(", 0px)");
+
+  root.classList.remove("mc-fullscreen");
+  resizeTo(window.innerWidth, 48);
+  expect(header.style.paddingRight).toContain(", 0px)");
 });

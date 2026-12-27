@@ -31,6 +31,20 @@ describe("useLazyEditor", () => {
     expect(result.current.active).toBe(true);
   });
 
+  it("returns to the static stand-in when editing ends", () => {
+    const editorRef = { current: makeHandle() as LazyEditorHandle };
+    const { result } = renderHook(() => useLazyEditor({ editorRef }));
+
+    act(() => result.current.activate());
+    act(() => result.current.onReady());
+    expect(result.current.active).toBe(true);
+    expect(result.current.ready).toBe(true);
+
+    act(() => result.current.deactivate());
+    expect(result.current.active).toBe(false);
+    expect(result.current.ready).toBe(false);
+  });
+
   it("queues uploads against the stand-in and flushes them on ready", () => {
     const handle = makeHandle();
     const editorRef = { current: handle as LazyEditorHandle };

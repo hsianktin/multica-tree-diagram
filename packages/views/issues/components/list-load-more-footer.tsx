@@ -27,7 +27,6 @@ export function ListLoadMoreFooter({
   onLoadMore,
   isError = false,
   onRetry,
-  errorLabel,
 }: {
   hasMore: boolean;
   isLoading: boolean;
@@ -35,7 +34,6 @@ export function ListLoadMoreFooter({
   onLoadMore: () => void;
   isError?: boolean;
   onRetry?: () => void;
-  errorLabel?: string;
 }) {
   const { t } = useT("issues");
 
@@ -46,7 +44,7 @@ export function ListLoadMoreFooter({
         className="w-full py-2 text-caption text-destructive hover:underline"
         onClick={onRetry}
       >
-        {errorLabel ?? t(($) => $.table.load_more_failed_retry)}
+        {t(($) => $.table.load_more_failed_retry)}
       </button>
     );
   }

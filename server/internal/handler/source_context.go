@@ -8,18 +8,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/logger"
-	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
-	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/util"
 	agentpkg "github.com/multica-ai/multica/server/pkg/agent"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -169,28 +166,17 @@ func sourceContextThreadChangeDetails(captured, current service.SourceContextSna
 	currentThread := make([]sourceContextComparableThreadNode, 0, len(current.CommentThread))
 	capturedComments := make(map[string]service.SourceContextCommentSnapshot, len(captured.CommentThread))
 	currentComments := make(map[string]service.SourceContextCommentSnapshot, len(current.CommentThread))
-	// A tombstone only holds its replies' place, so it compares as absent: a
-	// comment deleted after capture reads as removed, not as emptied.
 	for _, comment := range captured.CommentThread {
-		if comment.Deleted {
-			continue
-		}
 		capturedThread = append(capturedThread, sourceContextComparableThreadNode{ID: comment.ID, ParentID: comment.ParentID, Type: comment.Type})
 		capturedComments[comment.ID] = comment
 	}
 	for _, comment := range current.CommentThread {
-		if comment.Deleted {
-			continue
-		}
 		currentThread = append(currentThread, sourceContextComparableThreadNode{ID: comment.ID, ParentID: comment.ParentID, Type: comment.Type})
 		currentComments[comment.ID] = comment
 	}
 	threadChanged := captured.AnchorCommentID != current.AnchorCommentID || !jsonEqual(capturedThread, currentThread)
 	changedCommentIDs := make([]string, 0)
 	for _, capturedComment := range captured.CommentThread {
-		if capturedComment.Deleted {
-			continue
-		}
 		currentComment, exists := currentComments[capturedComment.ID]
 		if !exists {
 			continue
@@ -220,18 +206,12 @@ func sourceContextThreadChangeDetails(captured, current service.SourceContextSna
 	}
 	addedComments := make([]service.SourceContextCommentSnapshot, 0)
 	for _, currentComment := range current.CommentThread {
-		if currentComment.Deleted {
-			continue
-		}
 		if _, exists := capturedComments[currentComment.ID]; !exists {
 			addedComments = append(addedComments, currentComment)
 		}
 	}
 	removedCommentIDs := make([]string, 0)
 	for _, capturedComment := range captured.CommentThread {
-		if capturedComment.Deleted {
-			continue
-		}
 		if _, exists := currentComments[capturedComment.ID]; !exists {
 			removedCommentIDs = append(removedCommentIDs, capturedComment.ID)
 		}
@@ -246,21 +226,11 @@ func sourceContextThreadChangeReasons(captured, current service.SourceContextSna
 	return sourceContextThreadChangeDetails(captured, current).Reasons
 }
 
-// issueSourceContextDetail renders an issue's frozen source context for one
-// reader. hidden is the reader's hidden projects: when the live source issue
-// is in one, only the frozen snapshot is returned and the live source reads as
-// unavailable, so nothing posted there after capture reaches this reader.
-func (h *Handler) issueSourceContextDetail(ctx context.Context, issue db.Issue, hidden projectaccess.Hidden) (*sourceContextDetailResponse, error) {
+func (h *Handler) issueSourceContextDetail(ctx context.Context, issue db.Issue) (*sourceContextDetailResponse, error) {
 	row, err := h.Queries.GetIssueSourceContextByIssue(ctx, db.GetIssueSourceContextByIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID})
 	if err != nil {
 		return nil, err
 	}
-	return h.sourceContextDetailForRow(ctx, issue, hidden, row)
-}
-
-// sourceContextDetailForRow is issueSourceContextDetail for the issue's
-// source context row already read.
-func (h *Handler) sourceContextDetailForRow(ctx context.Context, issue db.Issue, hidden projectaccess.Hidden, row db.IssueSourceContext) (*sourceContextDetailResponse, error) {
 	var captured service.SourceContextSnapshot
 	if err := json.Unmarshal(row.Snapshot, &captured); err != nil {
 		return nil, fmt.Errorf("decode source context snapshot: %w", err)
@@ -276,7 +246,7 @@ func (h *Handler) sourceContextDetailForRow(ctx context.Context, issue db.Issue,
 	anchor, anchorErr := h.Queries.GetCommentInWorkspace(ctx, db.GetCommentInWorkspaceParams{
 		ID: row.AnchorCommentID, WorkspaceID: issue.WorkspaceID,
 	})
-	anchorExists := anchorErr == nil && anchor.Type == "comment" && !anchor.DeletedAt.Valid
+	anchorExists := anchorErr == nil && anchor.Type == "comment"
 	if anchorExists {
 		response.AnchorCommentState = "available"
 		response.CurrentSource = &sourceContextCurrentSource{
@@ -285,25 +255,6 @@ func (h *Handler) sourceContextDetailForRow(ctx context.Context, issue db.Issue,
 		response.CanOpenCurrentSource = true
 	} else if errors.Is(anchorErr, pgx.ErrNoRows) || anchorErr == nil {
 		response.AnchorCommentState = "deleted"
-	}
-	liveSourceID := row.SourceIssueID
-	if anchorExists {
-		liveSourceID = anchor.IssueID
-	}
-	if !hidden.Empty() {
-		projectID, err := h.Queries.GetIssueProjectID(ctx, liveSourceID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("resolve source issue project: %w", err)
-		}
-		if err == nil && !hidden.CanSeeProject(projectID) {
-			response.DisplayState = "unavailable"
-			response.SourceIssueState = "unavailable"
-			response.CommentThreadState = "unavailable"
-			response.AnchorCommentState = "unavailable"
-			response.CanOpenCurrentSource = false
-			response.CurrentSource = nil
-			return response, nil
-		}
 	}
 
 	var currentIssue service.SourceContextIssueSnapshot
@@ -447,15 +398,6 @@ func (h *Handler) PreviewCommentSubIssue(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	// MUL-8472: a comment in a private project the caller cannot see reads as
-	// a missing one, here as on every other comment route.
-	if hiddenComment, err := h.commentInHiddenProject(r, workspaceID, anchorCommentID); err != nil || hiddenComment {
-		if err == nil {
-			err = service.ErrAnchorCommentDeleted
-		}
-		h.writeSourceContextError(w, err, service.SourceContextLimitUsage{})
-		return
-	}
 	build, err := service.BuildSourceContext(r.Context(), h.Queries, wsUUID, anchorCommentID)
 	if err != nil {
 		h.writeSourceContextError(w, err, build.Limits)
@@ -485,8 +427,7 @@ func (h *Handler) CreateCommentSubIssue(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	member, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
+	if _, ok := h.workspaceMember(w, r, workspaceID); !ok {
 		return
 	}
 	userID, ok := requireUserID(w, r)
@@ -506,31 +447,10 @@ func (h *Handler) CreateCommentSubIssue(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusConflict, map[string]any{"code": "source_context_changed", "error": "source context preview is invalid; refresh and try again"})
 		return
 	}
-	// MUL-8472: a comment in a private project the caller cannot see reads as
-	// a missing one, here as on every other comment route, so it takes the
-	// deleted-anchor path below.
-	var build service.SourceContextBuild
-	hiddenComment, err := h.commentInHiddenProject(r, workspaceID, anchorCommentID)
-	if err == nil {
-		if hiddenComment {
-			err = service.ErrAnchorCommentDeleted
-		} else {
-			build, err = service.BuildSourceContext(r.Context(), h.Queries, wsUUID, anchorCommentID)
-		}
-	}
+	build, err := service.BuildSourceContext(r.Context(), h.Queries, wsUUID, anchorCommentID)
 	if errors.Is(err, service.ErrAnchorCommentDeleted) {
-		// The token's issue id comes from the client; one in a project the
-		// caller cannot see answers like a deleted one.
-		tokenIssue, issueErr := h.Queries.GetIssueInWorkspace(r.Context(), db.GetIssueInWorkspaceParams{ID: tokenIssueID, WorkspaceID: wsUUID})
-		if errors.Is(issueErr, pgx.ErrNoRows) {
+		if _, issueErr := h.Queries.GetIssueInWorkspace(r.Context(), db.GetIssueInWorkspaceParams{ID: tokenIssueID, WorkspaceID: wsUUID}); errors.Is(issueErr, pgx.ErrNoRows) {
 			err = service.ErrSourceIssueDeleted
-		} else if issueErr == nil {
-			hidden, hiddenErr := h.hiddenProjects(r, workspaceID)
-			if hiddenErr != nil {
-				err = hiddenErr
-			} else if !hidden.CanSeeProject(tokenIssue.ProjectID) {
-				err = service.ErrSourceIssueDeleted
-			}
 		}
 	}
 	if err != nil {
@@ -548,24 +468,9 @@ func (h *Handler) CreateCommentSubIssue(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "issue is required for manual mode")
 			return
 		}
-		req.Issue.Title = sanitizeNullBytes(req.Issue.Title)
-		if req.Issue.Description != nil {
-			cleanedDesc := sanitizeNullBytes(*req.Issue.Description)
-			req.Issue.Description = &cleanedDesc
-		}
 		if strings.TrimSpace(req.Issue.Title) == "" {
-			if !req.Issue.AutoTitle {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_request", "error": "title is required"})
-				return
-			}
-			if req.Issue.Description == nil || strings.TrimSpace(*req.Issue.Description) == "" {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_request", "error": "title or description is required"})
-				return
-			}
-			if err := fieldlimit.CheckIssueDescription(*req.Issue.Description, ""); err != nil {
-				h.writeSourceContextError(w, err, build.Limits)
-				return
-			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_request", "error": "title is required"})
+			return
 		}
 	case "agent":
 		if req.QuickCreate == nil {
@@ -587,20 +492,18 @@ func (h *Handler) CreateCommentSubIssue(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "mode must be manual or agent")
 		return
 	}
-	// Copying the source attachments stores new bytes, so it is checked like
-	// an upload, before the sub-issue or any copy exists.
-	var copyBytes int64
-	for _, row := range build.Rows {
-		copyBytes += row.SizeBytes
-	}
-	if copyBytes > 0 {
-		if err := h.storageQuota().Admit(r.Context(), wsUUID, copyBytes, service.StorageSourceSubIssue); err != nil {
-			if !writeStorageLimitReached(w, err, !projectaccess.IsGuestRole(member.Role)) {
-				writeError(w, http.StatusInternalServerError, "failed to check attachment storage")
-			}
-			return
+	// Reject a full workspace before cloning source attachments. This early
+	// check avoids expensive work; the TaskService enqueue preflight and final
+	// transactional issue admission remain necessary because this is not a
+	// capacity reservation.
+	if err := service.CheckIssueCreateCapacity(r.Context(), h.Queries, h.Entitlements, wsUUID); err != nil {
+		if !writeIssueLimitReached(w, err) {
+			slog.Warn("source context issue-capacity preflight failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to check issue capacity")
 		}
+		return
 	}
+
 	contextID := dbid.NewV7()
 	capture, objectKeys, err := h.cloneSourceContext(r.Context(), wsUUID, userUUID, contextID, build)
 	if err != nil {
@@ -687,7 +590,7 @@ func (h *Handler) cloneSourceContext(ctx context.Context, workspaceID, userID, c
 			return service.SourceContextCapture{}, nil, err
 		}
 		cloneID := dbid.NewV7()
-		cloneKey := fmt.Sprintf("workspaces/%s/source-context/%s%s", util.UUIDToString(workspaceID), util.UUIDToString(cloneID), storage.KeyExt(source.Filename))
+		cloneKey := fmt.Sprintf("workspaces/%s/source-context/%s%s", util.UUIDToString(workspaceID), util.UUIDToString(cloneID), path.Ext(source.Filename))
 		if _, err := h.Queries.RecordSourceContextObjectIntent(ctx, db.RecordSourceContextObjectIntentParams{
 			StorageKey: cloneKey, WorkspaceID: workspaceID, SourceContextID: contextID,
 			AttachmentID: cloneID, ObjectUrl: h.Storage.ObjectURL(cloneKey),
@@ -717,21 +620,9 @@ func (h *Handler) cloneSourceContext(ctx context.Context, workspaceID, userID, c
 }
 
 func (h *Handler) createManualCommentSubIssue(w http.ResponseWriter, r *http.Request, workspaceID, userID pgtype.UUID, input CreateIssueRequest, capture service.SourceContextCapture, limits service.SourceContextLimitUsage) error {
-	title := strings.TrimSpace(sanitizeNullBytes(input.Title))
-	if input.Description != nil {
-		cleanedDesc := sanitizeNullBytes(*input.Description)
-		input.Description = &cleanedDesc
-	}
+	title := strings.TrimSpace(input.Title)
 	if title == "" {
-		if !input.AutoTitle {
-			return sourceContextBadRequest("title is required")
-		}
-		if input.Description == nil || strings.TrimSpace(*input.Description) == "" {
-			return sourceContextBadRequest("title or description is required")
-		}
-		if err := fieldlimit.CheckIssueDescription(*input.Description, ""); err != nil {
-			return err
-		}
+		return sourceContextBadRequest("title is required")
 	}
 	status := strings.TrimSpace(input.Status)
 	if status == "" {
@@ -761,7 +652,7 @@ func (h *Handler) createManualCommentSubIssue(w http.ResponseWriter, r *http.Req
 		}
 		assigneeID = parsed
 	}
-	if code, message := h.validateAssigneePair(r.Context(), r, util.UUIDToString(workspaceID), assigneeType, assigneeID); code != 0 {
+	if code, message := h.validateAssigneePair(r.Context(), r, util.UUIDToString(workspaceID), assigneeType, assigneeID, scopeNoDelegation()); code != 0 {
 		writeError(w, code, message)
 		return errSourceContextResponseWritten
 	}
@@ -771,24 +662,13 @@ func (h *Handler) createManualCommentSubIssue(w http.ResponseWriter, r *http.Req
 		if err != nil {
 			return sourceContextBadRequest("invalid project_id")
 		}
-		if err := h.sourceContextProjectVisible(r, workspaceID, parsed); err != nil {
-			return err
-		}
 		projectID = parsed
 	}
 	attachmentIDs, ok := parseUUIDSliceOrBadRequest(w, input.AttachmentIDs, "attachment_ids")
 	if !ok {
 		return errSourceContextResponseWritten
 	}
-	attachmentIDs, ok = h.visibleAttachmentIDs(w, r, workspaceID, attachmentIDs)
-	if !ok {
-		return errSourceContextResponseWritten
-	}
 	labelIDs, ok := parseUUIDSliceOrBadRequest(w, input.LabelIDs, "label_ids")
-	if !ok {
-		return errSourceContextResponseWritten
-	}
-	properties, ok := parseIssueCreateProperties(w, input.Properties)
 	if !ok {
 		return errSourceContextResponseWritten
 	}
@@ -817,21 +697,15 @@ func (h *Handler) createManualCommentSubIssue(w http.ResponseWriter, r *http.Req
 		}
 		stage = pgtype.Int4{Int32: *input.Stage, Valid: true}
 	}
-	description := input.Description
-	if title == "" && input.AutoTitle {
-		title, description = h.resolveAutoIssueTitle(r.Context(), description, &capture.Snapshot, len(attachmentIDs) > 0)
-	}
 	prefix := h.getIssuePrefix(r.Context(), workspaceID)
 	result, err := h.IssueService.Create(r.Context(), service.IssueCreateParams{
-		WorkspaceID: workspaceID, Title: title, Description: ptrToText(description), Status: status, Priority: priority,
+		WorkspaceID: workspaceID, Title: title, Description: ptrToText(input.Description), Status: status, Priority: priority,
 		AssigneeType: assigneeType, AssigneeID: assigneeID, CreatorType: "member", CreatorID: userID,
 		ParentIssueID: capture.SourceIssueID, ProjectID: projectID, StartDate: startDate, DueDate: dueDate,
-		AttachmentIDs: attachmentIDs, LabelIDs: labelIDs, Properties: properties, Stage: stage,
+		AttachmentIDs: attachmentIDs, LabelIDs: labelIDs, Stage: stage,
 		AllowDuplicate: input.AllowDuplicate, SourceContext: &capture,
-		PRAutoCompleteDisabled: input.PRAutoCompleteDisabled,
 	}, service.IssueCreateOpts{
-		ActorID:     util.UUIDToString(userID),
-		SuppressRun: input.SuppressRun,
+		ActorID: util.UUIDToString(userID),
 		BroadcastPayload: func(issue db.Issue, _ []db.Attachment, labels []db.IssueLabel) map[string]any {
 			response := issueToResponse(issue, prefix)
 			labelResponses := labelsToResponse(labels)
@@ -843,16 +717,11 @@ func (h *Handler) createManualCommentSubIssue(w http.ResponseWriter, r *http.Req
 		return err
 	}
 	response := issueToResponse(result.Issue, prefix)
-	h.fillStatusCategory(r.Context(), workspaceID, projectaccess.Hidden{}, &response)
+	h.fillStatusCategory(r.Context(), workspaceID, &response)
 	labelResponses := labelsToResponse(result.Labels)
 	response.Labels = &labelResponses
-	response.RunOutcome = h.createIssueRunOutcome(r, result.Issue, result.AssignedTaskID, input.SuppressRun, "member", uuidToString(userID), uuidToString(workspaceID))
 	slog.Info("sub-issue created from captured comment", append(sourceContextAuditAttrs(r, capture.ID, capture.Snapshot.SourceIssue.ID, capture.Snapshot.AnchorCommentID, userID, "manual", limits, "success"), "target_issue_id", uuidToString(result.Issue.ID))...)
-	if input.PRAutoCompleteDisabled {
-		h.recordPRAutoCompleteActivity(r.Context(), result.Issue, "member", uuidToString(userID), true)
-	}
-	h.processChildEvents(r.Context(), result.Issue.ParentIssueID)
-	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: response, PRAutoCompleteDisabled: input.PRAutoCompleteDisabled})
+	writeJSON(w, http.StatusCreated, response)
 	return nil
 }
 
@@ -896,7 +765,7 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 		}
 		agentID = parsed
 	}
-	if status, message := h.validateAssigneePair(r.Context(), r, util.UUIDToString(workspaceID), pgtype.Text{String: "agent", Valid: true}, agentID); status != 0 {
+	if status, message := h.validateAssigneePair(r.Context(), r, util.UUIDToString(workspaceID), pgtype.Text{String: "agent", Valid: true}, agentID, scopeNoDelegation()); status != 0 {
 		writeError(w, status, message)
 		return nil, errSourceContextResponseWritten
 	}
@@ -904,7 +773,7 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return nil, sourceContextBadRequest("agent not found")
 	}
-	verdict, err := service.AgentReadiness(r.Context(), h.runtimeLookup(obsmetrics.RuntimeLookupSourceSourceContext), agent)
+	verdict, err := service.AgentReadiness(r.Context(), h.Queries, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -912,11 +781,11 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 		writeAgentUnavailable(w, verdict.Detail, verdict.Reason)
 		return nil, errSourceContextResponseWritten
 	}
-	if status, payload := h.checkQuickCreateDaemonVersion(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID); status != 0 {
+	if status, payload := h.checkQuickCreateDaemonVersion(r.Context(), agent.RuntimeID); status != 0 {
 		writeJSON(w, status, payload)
 		return nil, errSourceContextResponseWritten
 	}
-	runtime, err := h.getAgentRuntime(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID)
+	runtime, err := h.Queries.GetAgentRuntime(r.Context(), agent.RuntimeID)
 	if err != nil || !runtimeHasCapability(runtime.Metadata, protocol.DaemonCapabilitySourceContextQuickCreateV1) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"code": "source_context_quick_create_unsupported", "error": "selected agent runtime must be updated before using captured context"})
 		return nil, errSourceContextResponseWritten
@@ -930,16 +799,12 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 		dueDate = parsed.Time.Format("2006-01-02")
 	}
 	if priority != "" || dueDate != "" {
-		if status, payload := h.checkQuickCreateDaemonVersionAtLeast(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID, agentpkg.MinQuickCreateFieldsCLIVersion); status != 0 {
+		if status, payload := h.checkQuickCreateDaemonVersionAtLeast(r.Context(), agent.RuntimeID, agentpkg.MinQuickCreateFieldsCLIVersion); status != 0 {
 			writeJSON(w, status, payload)
 			return nil, errSourceContextResponseWritten
 		}
 	}
 	attachmentIDs, ok := parseUUIDSliceOrBadRequest(w, input.AttachmentIDs, "attachment_ids")
-	if !ok {
-		return nil, errSourceContextResponseWritten
-	}
-	attachmentIDs, ok = h.visibleAttachmentIDs(w, r, workspaceID, attachmentIDs)
 	if !ok {
 		return nil, errSourceContextResponseWritten
 	}
@@ -951,9 +816,6 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 		}
 		if _, err := h.Queries.GetProjectInWorkspace(r.Context(), db.GetProjectInWorkspaceParams{ID: parsed, WorkspaceID: workspaceID}); err != nil {
 			return nil, sourceContextBadRequest("project not found")
-		}
-		if err := h.sourceContextProjectVisible(r, workspaceID, parsed); err != nil {
-			return nil, err
 		}
 		projectID = parsed
 	}
@@ -967,7 +829,7 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 func (h *Handler) createAgentCommentSubIssue(w http.ResponseWriter, r *http.Request, workspaceID, userID pgtype.UUID, prepared preparedAgentCommentSubIssue, capture service.SourceContextCapture, limits service.SourceContextLimitUsage) error {
 	// Recheck the capability after potentially long streaming copies. A runtime
 	// can re-register during the copy; the final enqueue must still fail closed.
-	runtime, err := h.getAgentRuntime(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, prepared.runtimeID)
+	runtime, err := h.Queries.GetAgentRuntime(r.Context(), prepared.runtimeID)
 	if err != nil || !runtimeHasCapability(runtime.Metadata, protocol.DaemonCapabilitySourceContextQuickCreateV1) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"code": "source_context_quick_create_unsupported", "error": "selected agent runtime must be updated before using captured context"})
 		return errSourceContextResponseWritten
@@ -982,15 +844,13 @@ func (h *Handler) createAgentCommentSubIssue(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) writeSourceContextError(w http.ResponseWriter, err error, limits service.SourceContextLimitUsage) {
+	if writeIssueLimitReached(w, err) {
+		return
+	}
 	status := http.StatusInternalServerError
 	code := "source_context_capture_failed"
 	message := "failed to capture source context"
-	var propertyErr *service.IssuePropertyValidationError
-	var tooLong *fieldlimit.TooLongError
 	switch {
-	case errors.As(err, &tooLong):
-		writeFieldTooLong(w, tooLong)
-		return
 	case errors.Is(err, service.ErrSourceContextChanged):
 		status, code = http.StatusConflict, "source_context_changed"
 		message = err.Error()
@@ -1015,28 +875,16 @@ func (h *Handler) writeSourceContextError(w http.ResponseWriter, err error, limi
 	case errors.Is(err, service.ErrParentIssueNotFound), errors.Is(err, service.ErrProjectNotFound):
 		status = http.StatusBadRequest
 		message = err.Error()
-	case errors.Is(err, service.ErrProjectArchived):
-		status, code = http.StatusConflict, projectArchivedCode
-		message = err.Error()
-	case errors.As(err, &propertyErr):
-		status, code = http.StatusBadRequest, "invalid_issue_property"
-		message = propertyErr.Message
-	case errors.Is(err, service.ErrIssuePropertiesTooLarge):
-		status, code = http.StatusBadRequest, "issue_properties_too_large"
+	case errors.Is(err, service.ErrResearchIssueRequiresNode):
+		status, code = http.StatusConflict, "research_issue_requires_node"
 		message = err.Error()
 	case errors.Is(err, errSourceContextBadRequest):
 		status, code = http.StatusBadRequest, "invalid_request"
 		message = err.Error()
-	case errors.Is(err, service.ErrProjectAccessDenied):
-		status, code = http.StatusForbidden, string(ReasonProjectAccessBlocked)
-		message = dispatchBlockedFallbackMessage(ReasonProjectAccessBlocked)
 	case err == nil:
 		return
 	}
 	payload := map[string]any{"code": code, "error": message}
-	if propertyErr != nil {
-		payload["property_id"] = propertyErr.PropertyID
-	}
 	if errors.Is(err, service.ErrSourceContextTooLarge) {
 		payload["limits"] = limits
 	}

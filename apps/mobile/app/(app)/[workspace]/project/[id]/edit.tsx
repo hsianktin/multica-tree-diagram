@@ -6,7 +6,7 @@
  * Cancel/dismiss flow: header Cancel + iOS drag-down gesture both check
  * dirty state and pop an Alert if there are unsaved edits.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
@@ -27,12 +27,10 @@ import {
 import { projectDetailOptions } from "@/data/queries/projects";
 import { useUpdateProject } from "@/data/mutations/projects";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useT } from "@/lib/i18n";
 
 export default function EditProject() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const { t } = useT("projects");
   const detail = useQuery(projectDetailOptions(wsId, id));
   const update = useUpdateProject(id);
 
@@ -41,14 +39,16 @@ export default function EditProject() {
   const [icon, setIcon] = useState("");
   const [seeded, setSeeded] = useState(false);
 
-  // Seed once when data arrives, before committing the form. Background
-  // refetches must not overwrite edits already in progress.
-  if (detail.data && !seeded) {
+  // Seed local state once detail lands. Effect (not setState-in-render)
+  // so we don't accidentally retrigger on every parent re-render — the
+  // `seeded` guard makes it idempotent.
+  useEffect(() => {
+    if (!detail.data || seeded) return;
     setTitle(detail.data.title);
     setDescription(detail.data.description ?? "");
     setIcon(detail.data.icon ?? "");
     setSeeded(true);
-  }
+  }, [detail.data, seeded]);
 
   const dirty = useMemo(() => {
     if (!detail.data) return false;
@@ -68,18 +68,18 @@ export default function EditProject() {
       return;
     }
     Alert.alert(
-      t("form.discard_title"),
-      t("form.discard_message"),
+      "Discard changes?",
+      "Your edits to this project will be lost.",
       [
-        { text: t("form.keep_editing"), style: "cancel" },
+        { text: "Keep editing", style: "cancel" },
         {
-          text: t("common:actions.discard"),
+          text: "Discard",
           style: "destructive",
           onPress: () => router.back(),
         },
       ],
     );
-  }, [dirty, t]);
+  }, [dirty]);
 
   const onSave = useCallback(() => {
     if (!canSave) return;
@@ -92,20 +92,20 @@ export default function EditProject() {
       onSuccess: () => router.back(),
       onError: (err) => {
         Alert.alert(
-          t("form.save_failed_edit"),
-          err instanceof Error ? err.message : t("common:states.error"),
+          "Failed to save",
+          err instanceof Error ? err.message : "Unknown error",
         );
       },
     });
-  }, [canSave, title, description, icon, update, t]);
+  }, [canSave, title, description, icon, update]);
 
   const headerLeft = useCallback(() => {
     return (
       <Pressable onPress={onCancel} className="px-1 py-1">
-        <Text className="text-base text-brand">{t("common:actions.cancel")}</Text>
+        <Text className="text-base text-brand">Cancel</Text>
       </Pressable>
     );
-  }, [onCancel, t]);
+  }, [onCancel]);
 
   const headerRight = useCallback(() => {
     return (
@@ -115,11 +115,11 @@ export default function EditProject() {
         className={canSave ? "px-1 py-1" : "px-1 py-1 opacity-40"}
       >
         <Text className="text-base text-brand font-semibold">
-          {update.isPending ? t("actions.saving") : t("common:actions.save")}
+          {update.isPending ? "Saving…" : "Save"}
         </Text>
       </Pressable>
     );
-  }, [canSave, onSave, update.isPending, t]);
+  }, [canSave, onSave, update.isPending]);
 
   return (
     <>
@@ -134,12 +134,10 @@ export default function EditProject() {
           keyboardShouldPersistTaps="handled"
         >
           {!detail.data ? (
-            <Text className="text-sm text-muted-foreground">
-              {t("common:states.loading")}
-            </Text>
+            <Text className="text-sm text-muted-foreground">Loading…</Text>
           ) : (
             <>
-              <Field label={t("form.icon_emoji")}>
+              <Field label="Icon (emoji)">
                 <TextInput
                   value={icon}
                   onChangeText={(v) => {
@@ -155,11 +153,11 @@ export default function EditProject() {
                 />
               </Field>
 
-              <Field label={t("form.title")}>
+              <Field label="Title">
                 <TextInput
                   value={title}
                   onChangeText={setTitle}
-                  placeholder={t("form.title_placeholder")}
+                  placeholder="Project title"
                   placeholderTextColor={MOBILE_PLACEHOLDER_COLOR}
                   className="text-base text-foreground bg-secondary/50 rounded-md px-3 py-2"
                   autoFocus={!detail.data?.title}
@@ -167,11 +165,11 @@ export default function EditProject() {
                 />
               </Field>
 
-              <Field label={t("form.description")}>
+              <Field label="Description">
                 <AutosizeTextArea
                   value={description}
                   onChangeText={setDescription}
-                  placeholder={t("form.description_placeholder")}
+                  placeholder="What is this project about?"
                   className="bg-secondary/50 rounded-md px-3 py-2"
                   minHeight={MIN_BODY_INPUT_HEIGHT_PX}
                 />
@@ -200,3 +198,4 @@ function Field({
     </View>
   );
 }
+

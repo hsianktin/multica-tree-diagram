@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createChatStore, DRAFT_NEW_SESSION } from "./store";
+import { setCurrentWorkspace } from "../platform/workspace-storage";
 import type { StorageAdapter } from "../types";
 import type { Attachment } from "../types";
 
@@ -260,101 +261,6 @@ describe("chat store — floating window preference", () => {
   });
 });
 
-describe("chat store — bottom bar chips", () => {
-  const BAR_KEY = "multica:chat:bar";
-
-  it("keeps opened chats newest first, once each, and across a reload", () => {
-    const storage = memStorage();
-    const store = createChatStore({ storage });
-
-    store.getState().keepChatInBar("a");
-    store.getState().keepChatInBar("b");
-    store.getState().keepChatInBar("a");
-
-    expect(store.getState().chatBarKept).toEqual(["b", "a"]);
-    expect(createChatStore({ storage }).getState().chatBarKept).toEqual(["b", "a"]);
-  });
-
-  it("closes a chip with the chat's activity, and forgets that when it is opened again", () => {
-    const storage = memStorage();
-    const store = createChatStore({ storage });
-    store.getState().keepChatInBar("a");
-
-    store.getState().dismissChatFromBar("a", "2026-11-11T08:00:00Z");
-    expect(store.getState().chatBarKept).toEqual([]);
-    expect(store.getState().chatBarDismissed).toEqual({ a: "2026-11-11T08:00:00Z" });
-    expect(createChatStore({ storage }).getState().chatBarDismissed).toEqual({
-      a: "2026-11-11T08:00:00Z",
-    });
-
-    store.getState().keepChatInBar("a");
-    expect(store.getState().chatBarKept).toEqual(["a"]);
-    expect(store.getState().chatBarDismissed).toEqual({});
-  });
-
-  it("drops the oldest chips over the cap", () => {
-    const store = createChatStore({ storage: memStorage() });
-    for (let i = 0; i < 14; i++) store.getState().keepChatInBar(`s${i}`);
-
-    const kept = store.getState().chatBarKept;
-    expect(kept).toHaveLength(12);
-    expect(kept[0]).toBe("s13");
-    expect(kept).not.toContain("s0");
-  });
-
-  it("reads a malformed blob as empty", () => {
-    const storage = memStorage();
-    storage.setItem(BAR_KEY, JSON.stringify({ kept: "nope", dismissed: [1] }));
-    const state = createChatStore({ storage }).getState();
-
-    expect(state.chatBarKept).toEqual([]);
-    expect(state.chatBarDismissed).toEqual({});
-  });
-});
-
-describe("chat store — Ask Multica agent", () => {
-  it("has no preference by default, and persists one until it is cleared", () => {
-    const storage = memStorage();
-    const store = createChatStore({ storage });
-    expect(store.getState().quickChatAgentId).toBeNull();
-
-    store.getState().setQuickChatAgentId("agent-1");
-    expect(createChatStore({ storage }).getState().quickChatAgentId).toBe("agent-1");
-
-    store.getState().setQuickChatAgentId(null);
-    expect(createChatStore({ storage }).getState().quickChatAgentId).toBeNull();
-  });
-
-  it("starts a new chat with that agent and no project, and asks for composer focus", () => {
-    const store = createChatStore({ storage: memStorage() });
-    const s = () => store.getState();
-    s().setSelectedAgentId("agent-1");
-    s().setSelectedProjectId("project-1");
-    s().setActiveSession("session-1");
-    s().setQuickChatAgentId("agent-9");
-
-    s().startNewChat();
-
-    expect(s().isOpen).toBe(true);
-    expect(s().activeSessionId).toBeNull();
-    expect(s().selectedProjectId).toBeNull();
-    expect(s().selectedAgentId).toBe("agent-9");
-    expect(s().newChatRequest).toBe(1);
-
-    s().startNewChat();
-    expect(s().newChatRequest).toBe(2);
-  });
-
-  it("starts the new chat with the current agent when none is set", () => {
-    const store = createChatStore({ storage: memStorage() });
-    store.getState().setSelectedAgentId("agent-1");
-
-    store.getState().startNewChat();
-
-    expect(store.getState().selectedAgentId).toBe("agent-1");
-  });
-});
-
 // The ledger is what makes a durable draft restore (#5219) apply at most once.
 // A consume request can be lost — retries exhausted, app closed mid-flight — and
 // the row then comes back on the next fetch. Without a record that survives the
@@ -499,27 +405,30 @@ describe("chat store — draft upload ops", () => {
   });
 });
 
-describe("chat store — draft quotes", () => {
-  it("survives a reload, is replaced by the next quote, and leaves with the draft", () => {
+
+describe("chat store workspace handoff", () => {
+  it("keeps the outgoing editor's late draft in its original workspace", async () => {
+    setCurrentWorkspace("first", "ws-first");
+    await Promise.resolve();
     const storage = memStorage();
     const store = createChatStore({ storage });
-    store.getState().setInputDraftQuote("s1", { id: "m1", role: "assistant", content: "Plan A" });
-    store.getState().setInputDraftQuote("s1", { id: "m2", role: "user", content: "x".repeat(5000) });
-    store.getState().setInputDraftQuote("s2", { id: "m3" });
-
-    const reloaded = createChatStore({ storage });
-    expect(reloaded.getState().inputDraftQuotes.s1?.id).toBe("m2");
-    // Only a preview is stored; the server resolves the original.
-    expect(reloaded.getState().inputDraftQuotes.s1?.content).toHaveLength(200);
-
-    // A quote without text is still part of the draft being cleared.
-    reloaded.getState().clearInputDraft("s1");
-    expect(createChatStore({ storage }).getState().inputDraftQuotes).toEqual({ s2: { id: "m3" } });
-  });
-
-  it("ignores stored quotes it cannot read", () => {
-    const storage = memStorage();
-    storage.setItem("multica:chat:draft-quotes", JSON.stringify({ s1: "m1", s2: { id: "m2" }, s3: null }));
-    expect(createChatStore({ storage }).getState().inputDraftQuotes).toEqual({ s2: { id: "m2" } });
+    try {
+      store.getState().setActiveSession("session-first");
+      store.getState().setInputDraft("session-first", "first draft");
+      setCurrentWorkspace("second", "ws-second");
+      expect(store.getState().hydratedWorkspaceSlug).toBe("first");
+      await Promise.resolve();
+      expect(store.getState().hydratedWorkspaceSlug).toBe("second");
+      store.getState().setInputDraft("session-second", "second draft");
+      store.getState().setInputDraft("session-first", "first draft extended", "first");
+      expect(store.getState().inputDrafts).toEqual({ "session-second": "second draft" });
+      setCurrentWorkspace("first", "ws-first");
+      await Promise.resolve();
+      expect(store.getState().activeSessionId).toBe("session-first");
+      expect(store.getState().inputDrafts).toEqual({ "session-first": "first draft extended" });
+    } finally {
+      setCurrentWorkspace(null, null);
+      await Promise.resolve();
+    }
   });
 });

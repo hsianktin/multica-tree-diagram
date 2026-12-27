@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS idx_storage_cleanup_preview_created_at;

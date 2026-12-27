@@ -14,13 +14,13 @@ func TestSanitizeWaitReason(t *testing.T) {
 
 	t.Run("drops the legacy absolute-path format", func(t *testing.T) {
 		cases := []string{
-			"local_directory /Users/foxace/repos/NuvioTV",
-			"local_directory /Users/foxace/repos/NuvioTV (held by task a1b2c3d4)",
-			"local_directory /home/foxace/src/app (held by task a1b2c3d4)",
-			`local_directory C:\Users\foxace\repos\NuvioTV`,
-			`local_directory c:/Users/foxace/repos/NuvioTV (held by task a1b2c3d4)`,
+			"local_directory /Users/example/repos/demo",
+			"local_directory /Users/example/repos/demo (held by task a1b2c3d4)",
+			"local_directory /home/example/src/app (held by task a1b2c3d4)",
+			`local_directory C:\Users\example\repos\DemoApp`,
+			`local_directory c:/Users/example/repos/demo (held by task a1b2c3d4)`,
 			`local_directory \\fileserver\share\repo`,
-			"  local_directory /Users/foxace/repos/NuvioTV  ",
+			"  local_directory /Users/example/repos/demo  ",
 		}
 		for _, reason := range cases {
 			if got := sanitizeWaitReason(reason); got != "" {
@@ -31,9 +31,9 @@ func TestSanitizeWaitReason(t *testing.T) {
 
 	t.Run("keeps the display-name format current daemons send", func(t *testing.T) {
 		cases := map[string]string{
-			"NuvioTV":                             "NuvioTV",
-			"NuvioTV (held by task a1b2c3d4)":     "NuvioTV (held by task a1b2c3d4)",
-			"  NuvioTV (held by task a1b2c3d4)  ": "NuvioTV (held by task a1b2c3d4)",
+			"DemoApp":                             "DemoApp",
+			"DemoApp (held by task a1b2c3d4)":     "DemoApp (held by task a1b2c3d4)",
+			"  DemoApp (held by task a1b2c3d4)  ": "DemoApp (held by task a1b2c3d4)",
 			"my repo with spaces":                 "my repo with spaces",
 			"team/service-api":                    "team/service-api",
 			"":                                    "",

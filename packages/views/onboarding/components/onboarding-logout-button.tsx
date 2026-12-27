@@ -1,6 +1,6 @@
 "use client";
 
-import { LogOut } from "@multica/ui/icons";
+import { LogOut } from "lucide-react";
 import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
 import { useLogout } from "../../auth";

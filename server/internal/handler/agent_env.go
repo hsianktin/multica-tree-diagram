@@ -89,7 +89,7 @@ func (h *Handler) authorizeAgentEnv(w http.ResponseWriter, r *http.Request) (db.
 	// the task belongs to that agent — so this guard is precise and
 	// cannot be tricked by a member-supplied header.
 	actorType, _ := h.resolveActor(r, userID, workspaceID)
-	if actsAsAgent(r, actorType) {
+	if actorType == "agent" {
 		writeError(w, http.StatusForbidden, "agents may not access env management endpoints")
 		return db.Agent{}, db.Member{}, false
 	}
@@ -144,11 +144,7 @@ func (h *Handler) GetAgentEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	customEnv, err := h.agentCustomEnv(agent)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to read env")
-		return
-	}
+	customEnv := unmarshalCustomEnv(agent)
 
 	revealedKeys := sortedKeys(customEnv)
 	details, _ := json.Marshal(map[string]any{
@@ -206,24 +202,12 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 		req.CustomEnv = map[string]string{}
 	}
 
-	existing, err := h.agentCustomEnv(agent)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to read env")
-		return
-	}
+	existing := unmarshalCustomEnv(agent)
 	merged, audit := mergeAgentEnv(existing, req.CustomEnv)
-	if len(merged) > 0 && h.rejectQoderOverrides(w, r, agent, qoderOverrides{customEnv: len(merged)}) {
-		return
-	}
 
 	envBytes, err := json.Marshal(merged)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode env")
-		return
-	}
-	envBytes, envSealed, err := h.sealAgentCustomEnv(agent.WorkspaceID, envBytes)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to encrypt env")
 		return
 	}
 
@@ -238,9 +222,8 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 	qtx := h.Queries.WithTx(tx)
 
 	updated, err := qtx.UpdateAgentCustomEnv(r.Context(), db.UpdateAgentCustomEnvParams{
-		ID:              agent.ID,
-		CustomEnv:       envBytes,
-		CustomEnvSealed: envSealed,
+		ID:        agent.ID,
+		CustomEnv: envBytes,
 	})
 	if err != nil {
 		slog.Warn("update agent custom_env failed",
@@ -285,7 +268,7 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 	// AgentResponse — no env values are sent. Skills are reloaded so the
 	// broadcast doesn't tell subscribers the agent has no skills (#3459).
 	resp := h.agentToResponse(updated)
-	if err := h.attachAgentSkills(r, &resp, updated.ID); err != nil {
+	if err := h.attachAgentSkills(r.Context(), &resp, updated.ID); err != nil {
 		slog.Warn("load agent skills after env update failed",
 			append(logger.RequestAttrs(r), "error", err, "agent_id", uuidToString(updated.ID))...)
 		writeError(w, http.StatusInternalServerError, "failed to load agent skills")
@@ -363,6 +346,24 @@ func mergeAgentEnv(existing, request map[string]string) (map[string]string, envA
 	sort.Strings(audit.changed)
 	sort.Strings(audit.preserved)
 	return merged, audit
+}
+
+// unmarshalCustomEnv decodes an agent's stored custom_env bytea into a
+// map, returning an empty (never nil) map so callers can iterate
+// safely.
+func unmarshalCustomEnv(a db.Agent) map[string]string {
+	out := map[string]string{}
+	if len(a.CustomEnv) == 0 {
+		return out
+	}
+	if err := json.Unmarshal(a.CustomEnv, &out); err != nil {
+		slog.Warn("failed to unmarshal agent custom_env", "agent_id", uuidToString(a.ID), "error", err)
+		return map[string]string{}
+	}
+	if out == nil {
+		return map[string]string{}
+	}
+	return out
 }
 
 func sortedKeys(m map[string]string) []string {

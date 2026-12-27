@@ -29,6 +29,20 @@ export function parseMentions(content: string): ParsedMention[] {
   return mentions;
 }
 
+// An issue, project or Research node addressed as a conversation:
+// `[@Label](mention://node/UUID)`. Without the "@" the same link is a plain
+// reference. Mirrors conversationMentionRe in server/internal/util/mention.go.
+const CONVERSATION_MARKUP_SOURCE =
+  "\\[@((?:\\\\.|[^\\[\\]\\\\\\n])+)\\]\\(mention:\\/\\/(issue|project|node)\\/([0-9a-fA-F-]+)\\)";
+
+export function parseConversationMentions(content: string): ParsedMention[] {
+  return Array.from(content.matchAll(new RegExp(CONVERSATION_MARKUP_SOURCE, "g")), (match) => ({
+    label: match[1]!.replace(/\\([[\]\\()])/g, "$1"),
+    type: match[2]!,
+    id: match[3]!,
+  }));
+}
+
 // A blocked trigger outcome from the server intentionally omits the target's
 // name (enumeration-safety: the wire never reveals a private target). But the
 // CLIENT already rendered that name in its own draft/comment, so the composer
@@ -36,7 +50,7 @@ export function parseMentions(content: string): ParsedMention[] {
 // typed — no new disclosure. Returns a `${target_type}:${target_id}` -> label map.
 export function mentionLabelsByTarget(content: string): Map<string, string> {
   const labels = new Map<string, string>();
-  for (const { label, type, id } of parseMentions(content)) {
+  for (const { label, type, id } of [...parseMentions(content), ...parseConversationMentions(content)]) {
     labels.set(`${type}:${id}`, label);
   }
   return labels;
@@ -69,12 +83,11 @@ export function parseCommentTriggerOutcomes(raw: unknown): CommentTriggerOutcome
 }
 
 // The only success-shaped outcome statuses: the mention WAS handled (a run was
-// queued, coalesced into an existing run, intentionally deferred, or the comment
-// went into the target's running turn). Success is
+// queued, coalesced into an existing run, or intentionally deferred). Success is
 // a WHITELIST, not "anything that isn't blocked", so an unknown/future status —
 // or the empty status the schema defaults for a malformed entry — never passes
 // as success (MUL-4525; mirrors the Run now whitelist).
-const HANDLED_TRIGGER_STATUSES = new Set(["queued", "coalesced", "deferred", "steered"]);
+const HANDLED_TRIGGER_STATUSES = new Set(["queued", "coalesced", "deferred"]);
 
 // The explicit @agent / @squad mentions that did NOT clearly trigger, so the
 // "posted, but N not triggered" warning must cover them: `blocked` plus any

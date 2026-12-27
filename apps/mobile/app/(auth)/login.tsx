@@ -8,11 +8,9 @@ import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import { MulticaLogo } from "@/components/brand/multica-logo";
 import { useAuthStore } from "@/data/auth-store";
-import { i18n, useT } from "@/lib/i18n";
 import { mapAuthError } from "@/lib/auth-error";
 
 export default function Login() {
-  const { t } = useT("auth");
   const sendCode = useAuthStore((s) => s.sendCode);
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -29,7 +27,7 @@ export default function Login() {
       router.push({ pathname: "/verify", params: { email: trimmed } });
     } catch (err) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      setError(mapAuthError(err, t("login.send_failed"), (key) => i18n.t(`auth:${key}`)));
+      setError(mapAuthError(err, "Couldn't send the code. Try again."));
     } finally {
       setSubmitting(false);
     }
@@ -43,13 +41,13 @@ export default function Login() {
       >
         <View className="flex-1 justify-center px-6 gap-6">
           <View className="items-center gap-3">
-            <MulticaLogo size={30} />
+            <MulticaLogo size={32} />
             <View className="gap-1 items-center">
               <Text className="text-2xl font-semibold text-foreground">
-                {t("login.title")}
+                Sign in to Multica
               </Text>
               <Text className="text-sm text-muted-foreground text-center">
-                {t("login.subtitle")}
+                Enter your email and we&apos;ll send you a verification code.
               </Text>
             </View>
           </View>
@@ -60,7 +58,7 @@ export default function Login() {
               autoComplete="email"
               autoFocus
               keyboardType="email-address"
-              placeholder={t("login.email_placeholder")}
+              placeholder="you@example.com"
               value={email}
               onChangeText={setEmail}
               onSubmitEditing={onSubmit}
@@ -78,7 +76,7 @@ export default function Login() {
             disabled={submitting || !email.trim()}
             onPress={onSubmit}
           >
-            <Text>{submitting ? t("login.sending") : t("login.send_code")}</Text>
+            <Text>{submitting ? "Sending..." : "Send code"}</Text>
           </Button>
         </View>
       </KeyboardAvoidingView>

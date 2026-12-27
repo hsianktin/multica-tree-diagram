@@ -17,11 +17,6 @@ import { ModalCloseButton } from "@/components/ui/modal-close-button";
 import { useNewIssueDraftResetOnWorkspaceChange } from "@/data/stores/new-issue-draft-store";
 import { useNewProjectDraftResetOnWorkspaceChange } from "@/data/stores/new-project-draft-store";
 import { useChatSessionPickerResetOnWorkspaceChange } from "@/data/stores/chat-session-picker-store";
-import { useT } from "@/lib/i18n";
-
-// A screen that throws inside a workspace shows Retry and a way back to the
-// inbox instead of taking down the whole app.
-export { WorkspaceErrorBoundary as ErrorBoundary } from "@/components/workspace-error-boundary";
 
 /**
  * Shared Stack.Screen options for every iOS formSheet-presented sheet route.
@@ -95,7 +90,7 @@ function RealtimeSubscriptions() {
 
 /**
  * Workspace context layout. Reads the slug from the URL (the route is the
- * source of truth), validates
+ * source of truth — see apps/mobile/CLAUDE.md "Behavioral parity"), validates
  * membership against the workspaces list, then syncs id+slug into the
  * Zustand store so ApiClient.fetch can read the slug synchronously when
  * injecting the X-Workspace-Slug header.
@@ -106,7 +101,6 @@ function RealtimeSubscriptions() {
  */
 export default function WorkspaceLayout() {
   const { workspace: slug } = useLocalSearchParams<{ workspace: string }>();
-  const { t } = useT("navigation");
   const { data: workspaces, isLoading } = useQuery(workspaceListOptions());
   const setCurrentWorkspace = useWorkspaceStore((s) => s.setCurrentWorkspace);
 
@@ -141,21 +135,21 @@ export default function WorkspaceLayout() {
         <Stack.Screen
           name="issue/[id]"
           options={{
-            title: t("navigation:routes.issue"),
-            headerBackTitle: t("back"),
+            title: "Issue",
+            headerBackTitle: "Back",
           }}
         />
         <Stack.Screen
           name="project/[id]"
           options={{
-            title: t("navigation:routes.project"),
-            headerBackTitle: t("back"),
+            title: "Project",
+            headerBackTitle: "Back",
           }}
         />
         <Stack.Screen
           name="project/[id]/edit"
           options={{
-            title: t("navigation:routes.edit_project"),
+            title: "Edit Project",
             presentation: "modal",
             headerLeft: () => <ModalCloseButton />,
           }}
@@ -163,7 +157,7 @@ export default function WorkspaceLayout() {
         <Stack.Screen
           name="issue/[id]/edit"
           options={{
-            title: t("navigation:routes.edit_issue"),
+            title: "Edit Issue",
             presentation: "modal",
             headerLeft: () => <ModalCloseButton />,
           }}
@@ -171,12 +165,11 @@ export default function WorkspaceLayout() {
         <Stack.Screen
           name="project/new"
           options={{
-            title: t("navigation:routes.new_project"),
+            title: "New Project",
             presentation: "modal",
             headerLeft: () => <ModalCloseButton />,
           }}
         />
-        <Stack.Screen name="inbox/[id]" options={SHEET_OPTIONS} />
         {/* Issue-detail formSheet pickers. All share the same sheet config:
             explicit numeric detents to dodge expo/expo#42904+#42965 (the
             `fitToContents` zero-size / padding bugs on iOS 26 + Expo 55),
@@ -202,7 +195,7 @@ export default function WorkspaceLayout() {
           options={{
             ...SHEET_OPTIONS,
             headerShown: true,
-            title: t("navigation:routes.assignee"),
+            title: "Assignee",
           }}
         />
         <Stack.Screen
@@ -214,7 +207,7 @@ export default function WorkspaceLayout() {
           options={{
             ...SHEET_OPTIONS,
             headerShown: true,
-            title: t("navigation:routes.mention"),
+            title: "Mention",
           }}
         />
         <Stack.Screen
@@ -226,15 +219,6 @@ export default function WorkspaceLayout() {
           options={SHEET_OPTIONS}
         />
         <Stack.Screen name="issue/[id]/runs" options={SHEET_OPTIONS} />
-        <Stack.Screen
-          name="issue/[id]/run/[taskId]"
-          options={{
-            title: t("navigation:routes.execution_record"),
-            // Opened above the runs formSheet; dismiss back to that sheet.
-            presentation: "modal",
-            headerLeft: () => <ModalCloseButton />,
-          }}
-        />
         {/* Full emoji picker for a comment reaction. Pushed from the "+"
             button inside the comment long-press tapback row — see
             components/issue/comment-context-menu.tsx. */}
@@ -276,7 +260,7 @@ export default function WorkspaceLayout() {
           options={{
             ...SHEET_OPTIONS,
             headerShown: true,
-            title: t("navigation:routes.assignee"),
+            title: "Assignee",
           }}
         />
         <Stack.Screen
@@ -307,57 +291,36 @@ export default function WorkspaceLayout() {
         <Stack.Screen name="switch-workspace" options={SHEET_OPTIONS} />
         <Stack.Screen
           name="more/issues"
-            options={{
-              title: t("navigation:routes.issues"),
-              headerBackTitle: t("back"),
-            }}
+          options={{ title: "Issues", headerBackTitle: "Back" }}
         />
         <Stack.Screen
           name="more/projects"
-            options={{
-              title: t("navigation:routes.projects"),
-              headerBackTitle: t("back"),
-            }}
+          options={{ title: "Projects", headerBackTitle: "Back" }}
         />
         <Stack.Screen
           name="more/agents"
-            options={{
-              title: t("navigation:routes.agents"),
-              headerBackTitle: t("back"),
-            }}
+          options={{ title: "Agents", headerBackTitle: "Back" }}
         />
         <Stack.Screen
           name="more/pins"
-            options={{
-              title: t("navigation:routes.pinned"),
-              headerBackTitle: t("back"),
-            }}
+          options={{ title: "Pinned", headerBackTitle: "Back" }}
         />
         <Stack.Screen
           name="more/settings"
-            options={{
-              title: t("navigation:routes.settings"),
-              headerBackTitle: t("back"),
-            }}
+          options={{ title: "Settings", headerBackTitle: "Back" }}
         />
         <Stack.Screen
           name="more/settings/profile"
-            options={{
-              title: t("navigation:routes.profile"),
-              headerBackTitle: t("navigation:routes.settings"),
-            }}
+          options={{ title: "Profile", headerBackTitle: "Settings" }}
         />
         <Stack.Screen
           name="more/settings/notifications"
-            options={{
-              title: t("navigation:routes.notifications"),
-              headerBackTitle: t("navigation:routes.settings"),
-            }}
+          options={{ title: "Notifications", headerBackTitle: "Settings" }}
         />
         <Stack.Screen
           name="new-issue"
           options={{
-            title: t("navigation:routes.new_issue"),
+            title: "New Issue",
             presentation: "modal",
             headerLeft: () => <ModalCloseButton />,
           }}
@@ -365,7 +328,7 @@ export default function WorkspaceLayout() {
         <Stack.Screen
           name="search"
           options={{
-            title: t("navigation:routes.search"),
+            title: "Search",
             presentation: "modal",
             headerLeft: () => <ModalCloseButton />,
           }}

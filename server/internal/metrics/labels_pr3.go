@@ -15,7 +15,6 @@ var (
 		"web":     "web",
 		"desktop": "desktop",
 		"cli":     "cli",
-		"daemon":  "daemon",
 		"mobile":  "mobile",
 		"ios":     "ios",
 		"unknown": "unknown",
@@ -124,7 +123,7 @@ var (
 	knownWebhookRateLimitGates = map[string]string{
 		"absolute_ip":       "absolute_ip",
 		"bad_credential_ip": "bad_credential_ip",
-		"trigger_queue":     "trigger_queue",
+		"worker_trigger":    "worker_trigger",
 		"other":             "other",
 	}
 
@@ -182,7 +181,7 @@ var (
 		"other":             "other",
 	}
 
-	knownCloudOps = map[string]string{
+	knownCloudRuntimeOps = map[string]string{
 		"provision": "provision",
 		"terminate": "terminate",
 		"status":    "status",
@@ -192,7 +191,7 @@ var (
 		"other":     "other",
 	}
 
-	knownCloudStatuses = map[string]string{
+	knownCloudRuntimeStatuses = map[string]string{
 		"ok":      "ok",
 		"4xx":     "4xx",
 		"5xx":     "5xx",
@@ -383,16 +382,16 @@ func NormalizeGithubPRReviewResult(value string) string {
 	return normalizeFromAllowList(value, knownGithubPRReviewResults, "other")
 }
 
-func NormalizeCloudOp(value string) string {
-	return normalizeFromAllowList(value, knownCloudOps, "other")
+func NormalizeCloudRuntimeOp(value string) string {
+	return normalizeFromAllowList(value, knownCloudRuntimeOps, "other")
 }
 
-// NormalizeCloudStatus collapses an HTTP status code or symbolic
+// NormalizeCloudRuntimeStatus collapses an HTTP status code or symbolic
 // outcome string into the fixed bucket set {ok, 4xx, 5xx, timeout, error}.
 // Empty / unknown collapses to "error".
-func NormalizeCloudStatus(value string) string {
+func NormalizeCloudRuntimeStatus(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
-	if normalized, ok := knownCloudStatuses[value]; ok {
+	if normalized, ok := knownCloudRuntimeStatuses[value]; ok {
 		return normalized
 	}
 	if len(value) == 3 {
@@ -406,6 +405,21 @@ func NormalizeCloudStatus(value string) string {
 		}
 	}
 	return "error"
+}
+
+// CloudRuntimeStatusForCode maps an HTTP status code to its bucket label.
+// Used by cloudruntime client instrumentation.
+func CloudRuntimeStatusForCode(code int) string {
+	switch {
+	case code >= 200 && code < 400:
+		return "ok"
+	case code >= 400 && code < 500:
+		return "4xx"
+	case code >= 500 && code < 600:
+		return "5xx"
+	default:
+		return "error"
+	}
 }
 
 func NormalizeDaemonWSKind(value string) string {
@@ -422,53 +436,4 @@ func NormalizeContactSalesSource(value string) string {
 
 func NormalizeChatOutputLocalPathKind(value string) string {
 	return normalizeFromAllowList(value, knownChatOutputLocalPathKinds, "other")
-}
-
-var (
-	knownBillingTrialSources = map[string]string{
-		"new_workspace":      "new_workspace",
-		"existing_workspace": "existing_workspace",
-		"other":              "other",
-	}
-	knownBillingCheckoutKinds = map[string]string{
-		"subscription":    "subscription",
-		"autopilot_addon": "autopilot_addon",
-		"other":           "other",
-	}
-	knownBillingPlans = map[string]string{
-		"free":     "free",
-		"pro":      "pro",
-		"business": "business",
-		"scale":    "scale",
-		"none":     "none",
-		"other":    "other",
-	}
-	knownBillingIntervals = map[string]string{
-		"month": "month",
-		"year":  "year",
-		"none":  "none",
-		"other": "other",
-	}
-)
-
-func NormalizeBillingTrialSource(value string) string {
-	return normalizeFromAllowList(value, knownBillingTrialSources, "other")
-}
-
-func NormalizeBillingCheckoutKind(value string) string {
-	return normalizeFromAllowList(value, knownBillingCheckoutKinds, "other")
-}
-
-func NormalizeBillingPlan(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return "none"
-	}
-	return normalizeFromAllowList(value, knownBillingPlans, "other")
-}
-
-func NormalizeBillingInterval(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return "none"
-	}
-	return normalizeFromAllowList(value, knownBillingIntervals, "other")
 }

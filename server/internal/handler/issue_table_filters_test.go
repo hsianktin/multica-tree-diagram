@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // Flat table facets must be evaluated before LIMIT/OFFSET and COUNT. This
@@ -49,8 +47,8 @@ func TestListIssues_TableFacetsAreServerSide(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteIssuesWhere(`metadata @> $1::jsonb`), metadata)
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteLabelsWhere(`id IN ($1, $2)`), labelA, labelB)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE metadata @> $1::jsonb`, metadata)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue_label WHERE id IN ($1, $2)`, labelA, labelB)
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM project WHERE id IN ($1, $2)`, projectA, projectB)
 	})
 
@@ -176,7 +174,7 @@ func TestQueryIssues_PostTwinMatchesGet(t *testing.T) {
 	metadata := fmt.Sprintf(`{"post_query_test":%q}`, token)
 
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteIssuesWhere(`metadata @> $1::jsonb`), metadata)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE metadata @> $1::jsonb`, metadata)
 	})
 
 	nextNumber := func() int {
@@ -290,7 +288,7 @@ func TestListIssues_OffsetPaginationStableOnCreatedAtTies(t *testing.T) {
 	metadata := fmt.Sprintf(`{"tie_page_test":%q}`, token)
 
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteIssuesWhere(`metadata @> $1::jsonb`), metadata)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM issue WHERE metadata @> $1::jsonb`, metadata)
 	})
 
 	nextNumber := func() int {

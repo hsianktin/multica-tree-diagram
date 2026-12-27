@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -180,7 +181,9 @@ func verifyAttachmentCapability(attachmentID, rawExp, rawSig, intent string, now
 	return hmac.Equal(got, want)
 }
 
+// ---------------------------------------------------------------------------
 // DownloadAttachmentWithCapability — GET /api/attachments/{id}/signed-download
+// ---------------------------------------------------------------------------
 //
 // Registered as a PUBLIC route. The capability in the query IS the credential,
 // and a native download request has nothing for middleware.Auth to read, so
@@ -220,8 +223,12 @@ func (h *Handler) DownloadAttachmentWithCapability(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
+	if strings.HasPrefix(att.Url, projectFilePrefix) {
+		h.serveLinkedFile(w, r, att, intent == attachmentCapabilityDownloadIntent)
+		return
+	}
 	if h.Storage == nil {
-		writeFeatureDisabled(w, "storage_not_configured", "storage not configured")
+		writeError(w, http.StatusServiceUnavailable, "storage not configured")
 		return
 	}
 

@@ -102,7 +102,7 @@ func TestRuntimeAccessGatesQueuedTaskClaims(t *testing.T) {
 		ownerlessAgent  bool
 		wantClaim       bool
 	}{
-		{name: "private runtime routes foreign agent to handler", visibility: "private", wantClaim: true, matchingBinding: true},
+		{name: "private runtime rejects foreign agent", visibility: "private", wantClaim: false, matchingBinding: true},
 		{name: "private runtime accepts owner agent", visibility: "private", sameOwner: true, matchingBinding: true, wantClaim: true},
 		{name: "private runtime routes ownerless agent to handler", visibility: "private", sameOwner: true, matchingBinding: true, ownerlessAgent: true, wantClaim: true},
 		{name: "public runtime accepts foreign agent", visibility: "public", wantClaim: true, matchingBinding: true},
@@ -119,22 +119,25 @@ func TestRuntimeAccessGatesQueuedTaskClaims(t *testing.T) {
 			}
 			q := db.New(fixture.pool)
 
-			candidates, err := q.ListClaimCandidateAgents(ctx, []pgtype.UUID{fixture.runtimeID})
+			batchCandidates, err := q.ListQueuedClaimCandidatesByRuntimes(ctx, db.ListQueuedClaimCandidatesByRuntimesParams{
+				RuntimeIds: []pgtype.UUID{fixture.runtimeID},
+			})
 			if err != nil {
-				t.Fatalf("list candidate agents: %v", err)
+				t.Fatalf("list batch candidates: %v", err)
 			}
 			wantCandidates := 0
 			if tt.wantClaim {
 				wantCandidates = 1
 			}
-			if len(candidates) != wantCandidates {
-				t.Fatalf("candidate agents = %d, want %d", len(candidates), wantCandidates)
+			if len(batchCandidates) != wantCandidates {
+				t.Fatalf("batch candidates = %d, want %d", len(batchCandidates), wantCandidates)
 			}
 
 			claimed, err := q.ClaimAgentTask(ctx, db.ClaimAgentTaskParams{
 				AgentID:          fixture.agentID,
 				RuntimeID:        fixture.runtimeID,
 				PrepareLeaseSecs: 60,
+				RuntimeStaleSecs: RuntimeClaimFreshnessSeconds,
 			})
 			if !tt.wantClaim {
 				if !errors.Is(err, pgx.ErrNoRows) {
@@ -187,10 +190,10 @@ func TestRuntimeAccessGatesStaleDispatchReclaim(t *testing.T) {
 			}
 			q := db.New(fixture.pool)
 			params := db.ReclaimStaleDispatchedTaskForRuntimeParams{
-				RuntimeID:          fixture.runtimeID,
-				PrepareLeaseSecs:   60,
-				ClaimRecoverySecs:  30,
-				DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+				RuntimeID:         fixture.runtimeID,
+				PrepareLeaseSecs:  60,
+				ClaimRecoverySecs: 30,
+				RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
 			}
 			reclaimed, err := q.ReclaimStaleDispatchedTaskForRuntime(ctx, params)
 			if !tt.wantReclaim {
@@ -216,11 +219,11 @@ func TestRuntimeAccessGatesStaleDispatchReclaim(t *testing.T) {
 				t.Fatalf("reset stale dispatch: %v", err)
 			}
 			batch, err := q.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
-				RuntimeIds:         []pgtype.UUID{fixture.runtimeID},
-				PrepareLeaseSecs:   60,
-				ClaimRecoverySecs:  30,
-				DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
-				MaxTasks:           10,
+				RuntimeIds:        []pgtype.UUID{fixture.runtimeID},
+				PrepareLeaseSecs:  60,
+				ClaimRecoverySecs: 30,
+				RuntimeStaleSecs:  RuntimeClaimFreshnessSeconds,
+				MaxTasks:          10,
 			})
 			if err != nil {
 				t.Fatalf("batch reclaim: %v", err)
@@ -241,7 +244,7 @@ func TestClaimTaskRejectsMismatchedAgentRuntime(t *testing.T) {
 	fixture := newRuntimeClaimAccessFixture(t, "public", false, false, "queued")
 	svc := NewTaskService(db.New(fixture.pool), fixture.pool, nil, events.New())
 
-	claimed, err := svc.claimTask(ctx, fixture.agentID, fixture.runtimeID, claimScope{claimPath: claimPathRuntime})
+	claimed, err := svc.claimTask(ctx, fixture.agentID, fixture.runtimeID, util.MustParseUUID(fixture.taskID), false, nil)
 	if err != nil {
 		t.Fatalf("claim task: %v", err)
 	}
@@ -255,113 +258,6 @@ func TestClaimTaskRejectsMismatchedAgentRuntime(t *testing.T) {
 	}
 	if status != "queued" {
 		t.Fatalf("task status = %q, want queued", status)
-	}
-}
-
-// A runtime switch must leave the agent's pending work claimable. Before the
-// re-stamp, a queued row on the old runtime matched neither daemon: the old one
-// fails the agent-binding fence, the new one fails the task-runtime filter.
-func TestRuntimeSwitchKeepsPendingTasksClaimable(t *testing.T) {
-	ctx := context.Background()
-	fixture := newRuntimeClaimAccessFixture(t, "public", true, true, "queued")
-	q := db.New(fixture.pool)
-	oldRuntimeID := fixture.runtimeID
-
-	var workspaceID, ownerID pgtype.UUID
-	if err := fixture.pool.QueryRow(ctx,
-		`SELECT workspace_id, owner_id FROM agent WHERE id = $1`, fixture.agentID,
-	).Scan(&workspaceID, &ownerID); err != nil {
-		t.Fatalf("read agent: %v", err)
-	}
-	fx := testutil.New(fixture.pool, util.UUIDToString(workspaceID), util.UUIDToString(ownerID))
-	newRuntimeID := util.MustParseUUID(fx.Runtime(t, "switched-runtime", testutil.Cols{"visibility": "public"}))
-	agentID := util.UUIDToString(fixture.agentID)
-	deferredID := fx.Task(t, agentID, testutil.Cols{
-		"runtime_id": util.UUIDToString(oldRuntimeID), "issue_id": fx.Issue(t, "deferred work"), "status": "deferred",
-	})
-	runningID := fx.Task(t, agentID, testutil.Cols{
-		"runtime_id": util.UUIDToString(oldRuntimeID), "issue_id": fx.Issue(t, "running work"), "status": "running",
-		"dispatched_at": testutil.Raw("now()"), "started_at": testutil.Raw("now()"),
-	})
-
-	tx, err := fixture.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	qtx := q.WithTx(tx)
-	if _, err := qtx.GetAgentForUpdate(ctx, fixture.agentID); err != nil {
-		t.Fatalf("lock agent: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `UPDATE agent SET runtime_id = $2 WHERE id = $1`, fixture.agentID, newRuntimeID); err != nil {
-		t.Fatalf("rebind agent: %v", err)
-	}
-	reassignment, err := qtx.ReassignPendingAgentTasksToRuntime(ctx, db.ReassignPendingAgentTasksToRuntimeParams{
-		AgentID: fixture.agentID, NewRuntimeID: newRuntimeID,
-	})
-	if err != nil {
-		t.Fatalf("reassign: %v", err)
-	}
-	if !reassignment.FenceOk || reassignment.ReassignedTasks != 2 {
-		t.Fatalf("reassignment = %+v, want fence ok and 2 rows (queued + deferred)", reassignment)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-
-	svc := NewTaskService(q, fixture.pool, nil, events.New())
-	if claimed, err := svc.claimTask(ctx, fixture.agentID, oldRuntimeID, claimScope{claimPath: claimPathRuntime}); err != nil || claimed != nil {
-		t.Fatalf("old runtime claim = %+v, %v; want nothing", claimed, err)
-	}
-	claimed, err := svc.claimTask(ctx, fixture.agentID, newRuntimeID, claimScope{claimPath: claimPathRuntime})
-	if err != nil {
-		t.Fatalf("new runtime claim: %v", err)
-	}
-	if claimed == nil || util.UUIDToString(claimed.ID) != fixture.taskID {
-		t.Fatalf("new runtime claimed %+v, want queued task %s", claimed, fixture.taskID)
-	}
-
-	for id, want := range map[string]pgtype.UUID{deferredID: newRuntimeID, runningID: oldRuntimeID} {
-		var got pgtype.UUID
-		if err := fixture.pool.QueryRow(ctx, `SELECT runtime_id FROM agent_task_queue WHERE id = $1`, id).Scan(&got); err != nil {
-			t.Fatalf("read task %s: %v", id, err)
-		}
-		if got != want {
-			t.Errorf("task %s runtime = %s, want %s", id, util.UUIDToString(got), util.UUIDToString(want))
-		}
-	}
-}
-
-func TestClaimTaskForRuntimeKeepsOwnerlessPrivateAgentClaimable(t *testing.T) {
-	ctx := context.Background()
-	fixture := newRuntimeClaimAccessFixture(t, "private", true, true, "queued")
-	if _, err := fixture.pool.Exec(ctx, `UPDATE agent SET owner_id = NULL WHERE id = $1`, fixture.agentID); err != nil {
-		t.Fatalf("clear agent owner: %v", err)
-	}
-	svc := NewTaskService(db.New(fixture.pool), fixture.pool, nil, events.New())
-
-	claimed, err := svc.ClaimTaskForRuntime(ctx, fixture.runtimeID)
-	if err != nil {
-		t.Fatalf("claim task: %v", err)
-	}
-	if claimed == nil || util.UUIDToString(claimed.ID) != fixture.taskID {
-		t.Fatalf("claimed task = %+v, want %s", claimed, fixture.taskID)
-	}
-}
-
-func TestClaimTasksForRuntimesKeepsOwnerlessPrivateAgentClaimable(t *testing.T) {
-	ctx := context.Background()
-	fixture := newRuntimeClaimAccessFixture(t, "private", true, true, "queued")
-	if _, err := fixture.pool.Exec(ctx, `UPDATE agent SET owner_id = NULL WHERE id = $1`, fixture.agentID); err != nil {
-		t.Fatalf("clear agent owner: %v", err)
-	}
-	svc := NewTaskService(db.New(fixture.pool), fixture.pool, nil, events.New())
-
-	claimed, _, err := svc.ClaimTasksForRuntimes(ctx, []pgtype.UUID{fixture.runtimeID}, 1)
-	if err != nil {
-		t.Fatalf("claim tasks: %v", err)
-	}
-	if len(claimed) != 1 || util.UUIDToString(claimed[0].ID) != fixture.taskID {
-		t.Fatalf("claimed tasks = %+v, want task %s", claimed, fixture.taskID)
 	}
 }
 

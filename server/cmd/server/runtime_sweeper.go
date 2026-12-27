@@ -30,8 +30,8 @@ const (
 	runtimeGCSweepInterval = time.Hour
 	// staleThresholdSeconds marks runtimes offline if no heartbeat for this
 	// long. The heartbeat timing derivation lives with the shared service
-	// constant.
-	staleThresholdSeconds = service.RuntimeHeartbeatStaleSeconds
+	// constant so every task release path uses the same eligibility window.
+	staleThresholdSeconds = service.RuntimeClaimFreshnessSeconds
 	// defaultRuntimeReconnectGrace keeps locally-running work alive through a
 	// sustained API/network partition. Runtime state still flips offline after
 	// staleThresholdSeconds so the UI remains truthful; only task termination is
@@ -50,15 +50,16 @@ const (
 	reconnectRetryExpireBatchSize = 500
 	// offlineRuntimeTTLSeconds deletes offline runtimes with no active agents
 	// after this duration. 7 days gives users plenty of time to restart daemons.
-	// Shared with the delete handlers, which quote the same window when they
-	// refuse to remove a profile-backed instance the user could otherwise only
-	// wait out.
-	offlineRuntimeTTLSeconds = service.OfflineRuntimeTTLSeconds
+	offlineRuntimeTTLSeconds = 7 * 24 * 3600.0
 	// runtimeGCBatchSize bounds both the candidate scan and the number of
 	// per-runtime transactions one sweeper tick may open. At the hourly cadence,
 	// 500 preserves a theoretical capacity of 12,000 candidates per day; the
 	// round timeout remains the hard bound on actual work.
 	runtimeGCBatchSize = 500
+	// runtimeGCBacklogScanLimit bounds the observability query as well. The
+	// reason-bucket gauges sample at most this many oldest stale runtimes rather
+	// than turning a safety signal into an unbounded recurring scan.
+	runtimeGCBacklogScanLimit = 1000
 	// runtimeGCTickTimeout bounds each independent hourly GC round so lock
 	// contention cannot occupy its worker indefinitely.
 	runtimeGCTickTimeout = 15 * time.Second
@@ -70,15 +71,19 @@ const (
 	// means something went wrong (e.g. StartTask API call failed silently).
 	dispatchTimeoutSeconds = 300.0
 	// runningTimeoutSeconds fails tasks stuck in 'running' beyond this. It is a
-	// coarse server-side backstop keyed on started_at, AND-gated by runtime
-	// liveness (agent_runtime.status): a running task whose runtime is online
-	// is NEVER killed by this wall clock, and one whose runtime went offline is
-	// killed only after the reconnect grace counted from last_seen_at. This is
-	// what lets healthy multi-hour research / training runs survive
-	// (MUL-4107) — the daemon itself decides stuck-vs-long-running via its
-	// inactivity watchdogs (idle/tool). The "daemon died" path is
-	// `sweepStaleRuntimes`, which flips the runtime offline so this backstop
-	// and FailTasksForOfflineRuntimes can apply the reconnect grace.
+	// coarse server-side backstop keyed on started_at, AND-gated by daemon
+	// liveness (agent_runtime.last_seen_at freshness within
+	// staleThresholdSeconds): a running task whose runtime is still
+	// heartbeating is NEVER killed by this wall clock, even after the timeout
+	// elapses. This is what lets healthy multi-hour research / training runs
+	// survive on self-hosted deployments (MUL-4107) — the daemon itself
+	// decides stuck-vs-long-running via its inactivity watchdogs (idle/tool),
+	// so the server-side wall clock is only a defensive backstop for the
+	// pathological case where a runtime row somehow retains status='online'
+	// with a stale DB heartbeat for longer than this timeout. The primary
+	// "daemon died" path is `sweepStaleRuntimes` in the same tick (Redis
+	// liveness + DB stale + FailTasksForOfflineRuntimes), which typically
+	// reclaims orphaned tasks within ~180s.
 	runningTimeoutSeconds = 9000.0
 	// queuedExpireBatchSize caps how many queued rows a single sweeper tick
 	// transitions to failed. Keeps the sweep transaction short even when
@@ -95,7 +100,7 @@ const (
 	// chatFinalizeBatchSize caps deferred finalizations per tick.
 	chatFinalizeBatchSize = 100
 	// delegatedFailureRecoveryBatchSize bounds the durable recovery-outbox
-	// replay so a historical backlog cannot monopolise one scheduler run.
+	// replay so a historical backlog cannot monopolise the runtime sweep tick.
 	delegatedFailureRecoveryBatchSize = 100
 )
 
@@ -106,7 +111,6 @@ type runtimeGCTxStarter interface {
 type runtimeGCEventPublisher interface {
 	PublishRuntimeTeardown(context.Context, service.RuntimeTeardownResult, string, string, string, string, bool)
 	PublishRuntimeRefresh(string, string, string, string)
-	NotifyRuntimeGone(string)
 }
 
 type runtimeSweepStageStats struct {
@@ -155,31 +159,18 @@ func runPeriodicSweep(ctx context.Context, interval time.Duration, sweep func())
 // stale window — that is the original behavior.
 func runRuntimeSweeper(ctx context.Context, queries *db.Queries, liveness handler.LivenessStore, taskSvc *service.TaskService, bus *events.Bus, reconnectGrace time.Duration) {
 	runPeriodicSweep(ctx, sweepInterval, func() {
-		// These stages retain their existing cadence and ordering. Runtime GC runs
-		// in an independent hourly loop; delegated-failure recovery runs as the
-		// delegated_failure_recovery scheduler job.
+		// These stages retain the existing cadence and ordering in PR1 so the
+		// rollout changes no business predicate or recovery semantics. Runtime
+		// GC is the one exception: its seven-day retention work now runs in the
+		// independent hourly loop below and cannot delay this liveness path.
 		sweepStaleRuntimes(ctx, queries, liveness, taskSvc, bus)
 		sweepOfflineRuntimeTasks(ctx, queries, taskSvc, reconnectGrace)
 		sweepExpiredRuntimeReconnectRetries(ctx, queries, taskSvc, reconnectGrace)
 		sweepStaleTasks(ctx, queries, taskSvc, bus, reconnectGrace)
 		sweepExpiredQueuedTasks(ctx, queries, taskSvc, reconnectGrace)
+		sweepPendingDelegatedFailureRecoveries(ctx, taskSvc)
 		sweepDeferredChatFinalizations(ctx, queries, taskSvc)
 	})
-}
-
-type commentDeliveryDrainer interface {
-	DrainCommentDeliveryObligations(context.Context, int32) error
-}
-
-func runCommentDeliveryObligationSweeper(ctx context.Context, drainer commentDeliveryDrainer) {
-	sweep := func() {
-		if err := drainer.DrainCommentDeliveryObligations(ctx, 50); err != nil && ctx.Err() == nil {
-			slog.Warn("comment delivery obligation replay failed", "error", err)
-		}
-	}
-	// Recover durable input at startup, before waiting for the first tick.
-	sweep()
-	runPeriodicSweep(ctx, 5*time.Second, sweep)
 }
 
 func runRuntimeGCSweeper(ctx context.Context, txStarter runtimeGCTxStarter, queries *db.Queries, metrics *obsmetrics.BusinessMetrics, publisher runtimeGCEventPublisher) {
@@ -189,14 +180,11 @@ func runRuntimeGCSweeper(ctx context.Context, txStarter runtimeGCTxStarter, quer
 }
 
 // sweepPendingDelegatedFailureRecoveries retries durable coordinator handoffs
-// that were not acquired by an executable task. It runs independently of
-// stale-task discovery, which is what repairs a recovery dispatch lost before
-// a server restart. It runs as the delegated_failure_recovery scheduler job,
-// one replica per bucket (MUL-11202), and returns how many signals it replayed
-// or exhausted.
-func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *service.TaskService) (int, error) {
+// that were not acquired by an executable task. It runs even when no stale
+// task was found in this tick, which is what repairs a recovery dispatch lost
+// before a server restart.
+func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *service.TaskService) (stats runtimeSweepStageStats) {
 	startedAt := time.Now()
-	var stats runtimeSweepStageStats
 	defer func() {
 		observeRuntimeSweepStage(taskServiceMetrics(taskSvc), obsmetrics.RuntimeSweepStageDelegatedFailureRecovery, startedAt, stats)
 	}()
@@ -210,7 +198,7 @@ func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *servic
 			"exhausted", result.Exhausted,
 			"error", err,
 		)
-		return stats.changed, err
+		return
 	}
 	if result.Replayed > 0 {
 		slog.Info("delegated failure recovery sweeper: replayed pending recoveries", "count", result.Replayed)
@@ -218,7 +206,7 @@ func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *servic
 	if result.Exhausted > 0 {
 		slog.Warn("delegated failure recovery sweeper: automatic attempts exhausted", "count", result.Exhausted)
 	}
-	return stats.changed, nil
+	return
 }
 
 // sweepStaleRuntimes marks runtimes offline if they haven't heartbeated. Task
@@ -313,7 +301,7 @@ func sweepOfflineRuntimeTasks(ctx context.Context, queries *db.Queries, taskSvc 
 		observeRuntimeSweepStage(taskServiceMetrics(taskSvc), obsmetrics.RuntimeSweepStageOfflineTasks, startedAt, stats)
 	}()
 
-	failedTasks, err := taskSvc.FailTasksForOfflineRuntimes(ctx, db.FailTasksForOfflineRuntimesParams{
+	failedTasks, err := queries.FailTasksForOfflineRuntimes(ctx, db.FailTasksForOfflineRuntimesParams{
 		ReconnectGraceSecs: reconnectGrace.Seconds(),
 		MaxPerTick:         offlineTaskFailBatchSize,
 	})
@@ -341,8 +329,9 @@ func sweepExpiredRuntimeReconnectRetries(ctx context.Context, queries *db.Querie
 		observeRuntimeSweepStage(taskServiceMetrics(taskSvc), obsmetrics.RuntimeSweepStageReconnectRetries, startedAt, stats)
 	}()
 
-	failedTasks, err := taskSvc.FailExpiredRuntimeReconnectRetries(ctx, db.FailExpiredRuntimeReconnectRetriesParams{
+	failedTasks, err := queries.FailExpiredRuntimeReconnectRetries(ctx, db.FailExpiredRuntimeReconnectRetriesParams{
 		ReconnectGraceSecs: reconnectGrace.Seconds(),
+		RuntimeStaleSecs:   staleThresholdSeconds,
 		MaxPerTick:         reconnectRetryExpireBatchSize,
 	})
 	if err != nil {
@@ -410,6 +399,52 @@ func gcRuntimesWithBudget(ctx context.Context, txStarter runtimeGCTxStarter, que
 	gcCtx, cancelGC := context.WithTimeout(ctx, budget)
 	defer cancelGC()
 
+	blockedCtx, cancelBlocked := context.WithTimeout(gcCtx, runtimeGCOperationTimeout)
+	blocked, err := queries.CountStaleOfflineRuntimesBlockedByTasks(blockedCtx, db.CountStaleOfflineRuntimesBlockedByTasksParams{
+		StaleSeconds: offlineRuntimeTTLSeconds,
+		MaxRows:      runtimeGCBacklogScanLimit,
+	})
+	cancelBlocked()
+	if err != nil {
+		slog.Warn("runtime GC: failed to count task-blocked runtimes", "error", err)
+		metrics.RecordRuntimeGCBlockedObservationFailed()
+	} else {
+		metrics.SetRuntimeGCBlocked(blocked)
+		if blocked > 0 {
+			slog.Debug("runtime GC: stale runtimes blocked by non-terminal tasks",
+				"count", blocked, "count_capped", blocked == runtimeGCBacklogScanLimit)
+		}
+	}
+
+	countCtx, cancelCount := context.WithTimeout(gcCtx, runtimeGCOperationTimeout)
+	backlog, err := queries.CountStaleOfflineRuntimeGCBacklogByReason(countCtx, db.CountStaleOfflineRuntimeGCBacklogByReasonParams{
+		StaleSeconds: offlineRuntimeTTLSeconds,
+		MaxRows:      runtimeGCBacklogScanLimit,
+	})
+	cancelCount()
+	if err != nil {
+		slog.Warn("runtime GC: failed to classify stale runtime backlog", "error", err)
+		metrics.RecordRuntimeGCBlockedObservationFailed()
+	} else {
+		for _, reason := range []string{
+			obsmetrics.RuntimeGCBacklogActiveAgent,
+			obsmetrics.RuntimeGCBacklogNonTerminalTask,
+			obsmetrics.RuntimeGCBacklogWorkspaceMismatch,
+			obsmetrics.RuntimeGCBacklogEligible,
+		} {
+			metrics.SetRuntimeGCBacklog(reason, 0)
+		}
+		var sampled int64
+		for _, row := range backlog {
+			metrics.SetRuntimeGCBacklog(row.Reason, row.Count)
+			sampled += row.Count
+		}
+		if sampled > 0 {
+			slog.Debug("runtime GC: classified stale runtime backlog",
+				"sampled", sampled, "sample_capped", sampled == runtimeGCBacklogScanLimit)
+		}
+	}
+
 	listCtx, cancelList := context.WithTimeout(gcCtx, runtimeGCOperationTimeout)
 	candidates, err := queries.ListStaleOfflineRuntimeGCCandidates(listCtx, db.ListStaleOfflineRuntimeGCCandidatesParams{
 		StaleSeconds: offlineRuntimeTTLSeconds,
@@ -462,7 +497,6 @@ func gcRuntimesWithBudget(ctx context.Context, txStarter runtimeGCTxStarter, que
 		metrics.RecordRuntimeGCDeleted()
 		gcWorkspaces[result.workspaceID] = true
 		if publisher != nil {
-			publisher.NotifyRuntimeGone(util.UUIDToString(runtimeID))
 			publisher.PublishRuntimeTeardown(gcCtx, result.teardown, result.workspaceID, "system", "", "runtime_gc", false)
 		}
 	}
@@ -517,22 +551,6 @@ func gcRuntime(ctx context.Context, txStarter runtimeGCTxStarter, queries *db.Qu
 	}
 	result.workspaceID = util.UUIDToString(runtime.WorkspaceID)
 
-	// The same drain gate manual retirement takes, before any lock that waits:
-	// a writer already holding this runtime's agent, session or task while it
-	// waits for the runtime makes this round skip instead of deadlocking, and
-	// a system-agent run pinned to another runtime keeps the runtime in place.
-	if err := service.LockRuntimeDependenciesNoWait(ctx, qtx, runtimeID); err != nil {
-		if service.IsLockNotAvailable(err) {
-			result.skipReason = obsmetrics.RuntimeGCSkipDependencyBusy
-			return result, nil
-		}
-		if errors.Is(err, service.ErrRuntimeNotDrained) {
-			result.skipReason = obsmetrics.RuntimeGCSkipNonTerminalTask
-			return result, nil
-		}
-		return result, fmt.Errorf("lock runtime dependencies: %w", err)
-	}
-
 	lockedAgents, err := qtx.ListUserAgentsByRuntimeForUpdate(ctx, runtimeID)
 	if err != nil {
 		return result, fmt.Errorf("lock runtime agents: %w", err)
@@ -574,7 +592,7 @@ func gcRuntime(ctx context.Context, txStarter runtimeGCTxStarter, queries *db.Qu
 		return result, nil
 	}
 
-	teardown, err := service.TeardownRuntime(ctx, qtx, runtimeID, service.RuntimeTeardownOptions{KeepBuilderConversations: true})
+	teardown, err := service.TeardownRuntime(ctx, qtx, runtimeID, service.RuntimeTeardownOptions{CancelNonTerminalTasks: false})
 	if err != nil {
 		if errors.Is(err, service.ErrRuntimeNotDrained) {
 			result.skipReason = obsmetrics.RuntimeGCSkipNonTerminalTask
@@ -586,7 +604,7 @@ func gcRuntime(ctx context.Context, txStarter runtimeGCTxStarter, queries *db.Qu
 		}
 		return result, fmt.Errorf("teardown runtime: %w", err)
 	}
-	if err := service.DeleteAgentRuntime(ctx, qtx, runtimeID); err != nil {
+	if err := qtx.DeleteAgentRuntime(ctx, runtimeID); err != nil {
 		return result, fmt.Errorf("delete runtime: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -603,45 +621,32 @@ func gcRuntime(ctx context.Context, txStarter runtimeGCTxStarter, queries *db.Qu
 // the wall clock with a task-appropriate liveness signal so healthy long
 // runs are preserved:
 //   - dispatched: excludes rows with an active prepare_lease (renewed by
-//     the daemon between claim and StartTask). One whose first dispatch is
-//     older than service.DispatchDeliveryWindow (no longer redelivered) is
-//     failed with an undeliverable reason instead of the generic timeout.
-//   - running: excludes rows whose runtime is 'online', and rows whose
-//     runtime went offline less than the reconnect grace ago.
+//     the daemon between claim and StartTask).
+//   - running: excludes rows whose runtime is 'online' with a fresh
+//     last_seen_at (renewed by the daemon heartbeat ~every 15s).
 //
-// The daemon-dead case is primarily handled upstream by sweepStaleRuntimes,
-// which flips the runtime offline; this function is a defensive backstop
-// (MUL-4107).
+// The daemon-dead case is primarily handled upstream by sweepStaleRuntimes
+// in the same tick; this function is a defensive backstop for the residual
+// edge where a runtime row lingers online-with-stale-heartbeat past the
+// wall clock (MUL-4107).
 func sweepStaleTasks(ctx context.Context, queries *db.Queries, taskSvc *service.TaskService, bus *events.Bus, reconnectGrace time.Duration) (stats runtimeSweepStageStats) {
 	startedAt := time.Now()
 	defer func() {
 		observeRuntimeSweepStage(taskServiceMetrics(taskSvc), obsmetrics.RuntimeSweepStageStaleTasks, startedAt, stats)
 	}()
 
-	// A task whose claim responses kept getting lost is no longer redelivered
-	// after the delivery window. Fail it before FailStaleTasks so it records
-	// that reason instead of the generic dispatch timeout (GH #12028).
-	undelivered, err := taskSvc.FailUndeliveredDispatchedTasks(ctx, db.FailUndeliveredDispatchedTasksParams{
-		DeliveryWindowSecs:        service.DispatchDeliveryWindow.Seconds(),
-		DispatchTimeoutSecs:       dispatchTimeoutSeconds,
-		RuntimeReconnectGraceSecs: reconnectGrace.Seconds(),
-	})
-	if err != nil {
-		slog.Warn("task sweeper: failed to clean up undelivered dispatched tasks", "error", err)
-	} else if len(undelivered) > 0 {
-		slog.Warn("task sweeper: failed undelivered dispatched tasks", "count", len(undelivered))
-	}
-	failedTasks, err := taskSvc.FailStaleTasks(ctx, db.FailStaleTasksParams{
-		DispatchTimeoutSecs:       dispatchTimeoutSeconds,
-		RunningTimeoutSecs:        runningTimeoutSeconds,
+	failedTasks, err := queries.FailStaleTasks(ctx, db.FailStaleTasksParams{
+		DispatchTimeoutSecs: dispatchTimeoutSeconds,
+		RunningTimeoutSecs:  runningTimeoutSeconds,
+		// Reuse the runtime stale window so the running-task backstop
+		// exactly matches what sweepStaleRuntimes considers "not alive".
+		RuntimeStaleSecs:          staleThresholdSeconds,
 		RuntimeReconnectGraceSecs: reconnectGrace.Seconds(),
 	})
 	if err != nil {
 		slog.Warn("task sweeper: failed to clean up stale tasks", "error", err)
+		return
 	}
-	// Both statements committed their own rows, so hand every failed row to
-	// the follow-up pipeline even if the other statement errored.
-	failedTasks = append(undelivered, failedTasks...)
 	stats.candidates = len(failedTasks)
 	stats.changed = len(failedTasks)
 	if len(failedTasks) == 0 {
@@ -667,7 +672,7 @@ func sweepExpiredQueuedTasks(ctx context.Context, queries *db.Queries, taskSvc *
 		observeRuntimeSweepStage(taskServiceMetrics(taskSvc), obsmetrics.RuntimeSweepStageQueuedExpiry, startedAt, stats)
 	}()
 
-	failedTasks, err := taskSvc.ExpireStaleQueuedTasks(ctx, db.ExpireStaleQueuedTasksParams{
+	failedTasks, err := queries.ExpireStaleQueuedTasks(ctx, db.ExpireStaleQueuedTasksParams{
 		ReconnectGraceSecs: reconnectGrace.Seconds(),
 		MaxPerTick:         queuedExpireBatchSize,
 	})
@@ -743,15 +748,12 @@ func broadcastFailedTasks(ctx context.Context, queries *db.Queries, taskSvc *ser
 				workspaceID = util.UUIDToString(issue.WorkspaceID)
 				issueKey := util.UUIDToString(t.IssueID)
 				// Only issues whose status means "an agent is actively working"
-				// get reset, which since MUL-7240 is the fixed in_progress key
-				// alone. in_review and blocked are deliberately excluded — they
-				// mean a human or an external dependency owns the issue now,
-				// and resetting those to todo would re-trigger an agent on work
-				// someone else is holding. A CUSTOM started status is excluded
-				// because custom statuses inherit lifecycle only, not the
-				// active-status recovery rule; Effective() no longer projects a
-				// nonterminal custom key onto a built-in, so this is a key
-				// comparison on purpose. (MUL-6243, MUL-7240)
+				// get reset. in_review and blocked are deliberately excluded —
+				// they mean a human or an external dependency owns the issue
+				// now, and resetting those to todo would re-trigger an agent on
+				// work someone else is holding. A custom status resolves to the
+				// canonical status it inherits, so a custom review gate is
+				// excluded for the same reason In Review is. (MUL-6243)
 				effectiveStatus := issuestatus.Effective(ctx, queries, issue.WorkspaceID, issue.Status)
 				if effectiveStatus == "in_progress" && !processedIssues[issueKey] {
 					processedIssues[issueKey] = true

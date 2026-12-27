@@ -69,6 +69,7 @@ type workerTestQueries struct {
 	claimAvailable  bool
 	invitation      db.WorkspaceInvitation
 	invitationError error
+	stats           []db.SeatCapacityOutboxStatsRow
 	deferredUntil   pgtype.Timestamptz
 	deferredUntils  []pgtype.Timestamptz
 
@@ -165,6 +166,10 @@ func (q *workerTestQueries) MarkClaimedSeatCapacityIntentFailed(_ context.Contex
 	q.failures++
 	q.intent.LeaseToken = pgtype.UUID{}
 	return 1, nil
+}
+
+func (q *workerTestQueries) SeatCapacityOutboxStats(context.Context) ([]db.SeatCapacityOutboxStatsRow, error) {
+	return q.stats, nil
 }
 
 func (q *workerTestQueries) TransitionClaimedSeatCapacityIntent(_ context.Context, arg db.TransitionClaimedSeatCapacityIntentParams) (int64, error) {

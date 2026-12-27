@@ -79,9 +79,9 @@ func completeRunningTask(t *testing.T, fx runningSquadLeaderTaskFixture, output 
 	t.Helper()
 
 	w := httptest.NewRecorder()
-	r := newOwnerDaemonRequest("POST", "/api/daemon/tasks/"+fx.TaskID+"/complete",
+	r := newDaemonTokenRequest("POST", "/api/daemon/tasks/"+fx.TaskID+"/complete",
 		map[string]any{"output": output},
-	)
+		testWorkspaceID, "legit-daemon")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("taskId", fx.TaskID)
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
@@ -112,7 +112,7 @@ func TestCompleteTask_SquadLeaderNoActionDoesNotSynthesizeComment(t *testing.T) 
 	fx := newRunningSquadLeaderTaskFixture(t)
 	recordSquadLeaderEvaluationForTask(t, fx, "no_action")
 
-	completeRunningTask(t, fx, "no_action: member posted a progress update")
+	completeRunningTask(t, fx, "No action needed. Exiting silently.")
 
 	if got := countAgentCommentsForIssue(t, fx.IssueID, fx.LeaderID); got != 0 {
 		t.Fatalf("expected no squad leader comment after no_action completion, got %d", got)
@@ -127,7 +127,7 @@ func TestCompleteTask_SquadLeaderNoActionCanonicalizesTaskID(t *testing.T) {
 	fx := newRunningSquadLeaderTaskFixture(t)
 	recordSquadLeaderEvaluationForTaskWithHeader(t, fx, "no_action", strings.ToUpper(fx.TaskID))
 
-	completeRunningTask(t, fx, "no_action: member posted a progress update")
+	completeRunningTask(t, fx, "No action needed. Exiting silently.")
 
 	if got := countAgentCommentsForIssue(t, fx.IssueID, fx.LeaderID); got != 0 {
 		t.Fatalf("expected no comment when no_action was recorded with uppercase task id header, got %d", got)

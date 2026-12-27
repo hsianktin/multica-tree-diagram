@@ -1,1 +1,0 @@
-DROP INDEX CONCURRENTLY IF EXISTS idx_project_member_chat_workspace;

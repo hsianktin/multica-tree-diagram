@@ -12,10 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/multica-ai/multica/server/internal/testdb"
 )
 
 func TestRedundantIndexMigrationsPreserveCoveringQueryPlansAndRollback(t *testing.T) {
-	t.Parallel()
 	adminPool := openTestPool(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -143,7 +143,7 @@ func TestRedundantIndexMigrationsPreserveCoveringQueryPlansAndRollback(t *testin
 
 func openTestPoolWithSearchPath(t *testing.T, schema string) *pgxpool.Pool {
 	t.Helper()
-	config, err := pgxpool.ParseConfig(testDatabaseURL())
+	config, err := pgxpool.ParseConfig(testdb.URL())
 	if err != nil {
 		t.Fatalf("parse test database URL: %v", err)
 	}

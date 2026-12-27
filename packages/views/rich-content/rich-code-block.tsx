@@ -16,60 +16,58 @@
  * Mermaid never parses a partial diagram and no iframe is created for HTML that
  * is still arriving.
  *
- * Upgraded fences render as dynamic blocks (MermaidBlock / HtmlBlockPreview):
- * one frame with an always-visible title bar, content height and in-place
- * loading and error states (MUL-7649). The frame and its leaves live in
- * `editor/` next to the Tiptap NodeViews that share the leaves. They are
+ * Leaf components (MermaidDiagram / HtmlBlockPreview / lowlight static code)
+ * are surface-agnostic and shared with the Tiptap editor's NodeViews. They are
  * imported by direct path — never through the `editor` barrel — so this module
  * does not pull the editor's Tiptap graph into Chat.
  */
 
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CopyCheckIcon } from "@multica/ui/components/common/copy-check-icon";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { toHtml } from "hast-util-to-html";
+import { Check, Copy } from "lucide-react";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { useT } from "../i18n";
-import { DeferredTooltip } from "../common/deferred-tooltip";
 import {
-  DYNAMIC_BLOCK_CHROME_PX,
-  DYNAMIC_BLOCK_GENERATING_BODY_PX,
-} from "../editor/dynamic-block";
-import {
-  MermaidBlock,
-  MERMAID_BLOCK_DEFAULT_RESERVED_PX,
-  reservedMermaidBlockHeightPx,
-} from "../editor/mermaid-block";
+  MermaidDiagram,
+  MERMAID_SKELETON_HEIGHT_PX,
+  reservedMermaidHeightPx,
+} from "../editor/mermaid-diagram";
 import {
   HtmlBlockPreview,
-  HTML_BLOCK_DEFAULT_RESERVED_PX,
-  reservedHtmlBlockHeightPx,
+  HTML_BLOCK_PREVIEW_HEIGHT_PX,
 } from "../editor/html-block-preview";
-import { highlightCodeHtml } from "../editor/syntax-highlight";
+import {
+  VizBlock,
+  VIZ_BLOCK_INITIAL_HEIGHT_PX,
+  reservedVizHeightPx,
+} from "../editor/viz-block";
+import { highlightCode } from "../editor/syntax-highlight";
 import { LazyRichBlock } from "./lazy-rich-block";
 
 /**
  * Languages that may become a rich block. Anything else — including unknown
  * and absent languages — renders as static highlighted code.
  */
-export type RichFenceLanguage = "mermaid" | "html";
+export type RichFenceLanguage = "mermaid" | "html" | VizFenceLanguage;
 
 /**
- * Extract the full language identifier from a hast `language-*` class token
- * (including hyphens/punctuation, e.g. `language-html-template` → `html-template`).
- * Shared by both `RichPre` and `RichCode` so the two renderers can never
- * disagree on hyphenated or suffixed language names.
+ * Native visual blocks: author HTML/SVG rendered borderless, self-sized and
+ * themed (see editor/viz-document.ts). `svg` is the same block for a bare
+ * <svg> body.
  */
-export function extractFenceLanguage(
-  className: string | undefined,
-): string | undefined {
-  if (!className) return undefined;
-  return /(?:^|\s)language-([^\s]+)/.exec(className)?.[1];
+export type VizFenceLanguage = "viz" | "svg";
+
+export function isVizFenceLanguage(
+  language: string | undefined,
+): language is VizFenceLanguage {
+  return language === "viz" || language === "svg";
 }
 
 export function isRichFenceLanguage(
   language: string | undefined,
 ): language is RichFenceLanguage {
-  return language === "mermaid" || language === "html";
+  return language === "mermaid" || language === "html" || isVizFenceLanguage(language);
 }
 
 /**
@@ -83,32 +81,13 @@ export function shouldUpgradeFence(
   return isRichFenceLanguage(language) && isFenceClosed;
 }
 
-export type RichFenceMode = "preview" | "generating" | "code";
-
-/**
- * Presentation mode for a fenced code block:
- * - `"preview"`    — closed rich fence (`html` / `mermaid`): render live preview.
- * - `"generating"` — open rich fence while streaming: hold calm DynamicBlock frame
- *                    instead of flooding the viewport with raw code (MUL-11654).
- * - `"code"`       — ordinary language, unmatched node, or settled-but-unclosed
- *                    fence (interrupted/malformed): render as static source.
- */
-export function resolveRichFenceMode(
-  language: string | undefined,
-  fence: { closed: boolean } | undefined,
-  phase: "streaming" | "settled",
-): RichFenceMode {
-  if (!isRichFenceLanguage(language) || !fence) return "code";
-  if (fence.closed) return "preview";
-  return phase === "streaming" ? "generating" : "code";
-}
-
 // Memoized on source so appending text elsewhere in a streaming message does
 // not re-run Mermaid's async render or reload an already-mounted iframe. React
 // reconciliation keeps the instance mounted (same element type, same position);
 // memo additionally keeps it from re-rendering.
-const MemoMermaidBlock = memo(MermaidBlock);
+const MemoMermaidDiagram = memo(MermaidDiagram);
 const MemoHtmlBlockPreview = memo(HtmlBlockPreview);
+const MemoVizBlock = memo(VizBlock);
 
 /**
  * Static lowlight-highlighted `<code>`, matching the editable Tiptap code
@@ -118,22 +97,20 @@ export function StaticCodeBody({
   language,
   body,
   className,
-  cacheHighlight = true,
 }: {
   language: string | undefined;
   body: string;
   className?: string;
-  /** Skip writing into the shared highlight LRU while a code fence is still streaming. */
-  cacheHighlight?: boolean;
 }) {
   const html = useMemo(() => {
     const code = body.replace(/\n$/, "");
     try {
-      return highlightCodeHtml(code, language, { cache: cacheHighlight });
+      const tree = highlightCode(code, language);
+      return toHtml(tree);
     } catch {
       return null;
     }
-  }, [body, language, cacheHighlight]);
+  }, [body, language]);
 
   if (html == null) {
     // Highlighter failure must not blank the code — render it unhighlighted.
@@ -165,77 +142,49 @@ export function CodeBlockShell({
 }) {
   const { t } = useT("editor");
   const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLabel = t(($) => $.code_block.copy_code) || "Copy code";
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
 
   const handleCopy = async () => {
     if (!code) return;
     if (await copyText(code)) {
       setCopied(true);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => setCopied(false), 2000);
     }
   };
 
   return (
     <div className="code-block-wrapper group/code relative my-3">
-      <div
-        className={cn(
-          "absolute top-0 right-0 z-10 flex items-center gap-1.5 px-2 py-1.5 opacity-0 transition-opacity duration-150 ease-ui-out motion-reduce:transition-none group-hover/code:opacity-100 focus-within:opacity-100",
-          copied && "opacity-100",
-        )}
-      >
+      <div className="absolute top-0 right-0 z-10 flex items-center gap-1.5 px-2 py-1.5 opacity-0 transition-opacity group-hover/code:opacity-100 focus-within:opacity-100">
         {language && (
           <span className="text-caption text-muted-foreground select-none">
             {language}
           </span>
         )}
-        <DeferredTooltip
-          content={copyLabel}
-          trigger={
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="flex h-6 w-6 items-center justify-center rounded-xs text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-              aria-label={copyLabel}
-            >
-              <CopyCheckIcon copied={copied} />
-            </button>
-          }
-        />
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+          title={copyLabel}
+          aria-label={copyLabel}
+        >
+          {copied ? (
+            <Check className="h-3.5 w-3.5" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+        </button>
       </div>
       {/* No extra right padding: `.rich-text-editor pre` outranks utility
           padding classes anyway, and the editable NodeView uses the same
           1rem — keeping them identical keeps line wrapping identical. */}
-      <pre
-        className={cn(
-          "!m-0 transition-shadow duration-200 ease-ui-out motion-reduce:transition-none",
-          copied && "ring-1 ring-success/40",
-        )}
-      >
-        {children}
-      </pre>
+      <pre className="!m-0">{children}</pre>
     </div>
   );
 }
 
-const GENERATING_RESERVED_PX =
-  DYNAMIC_BLOCK_CHROME_PX + DYNAMIC_BLOCK_GENERATING_BODY_PX;
-
 /**
- * The rich leaf for a dynamic fence (`html` / `mermaid`).
- *
- * When `generating` is true (fence still open in a live stream), the same
- * `DynamicBlock` frame mounts in place with a quiet generating skeleton and no
- * iframe / Mermaid work. When the closing fence arrives, `generating` flips to
- * false on the exact same component instance so the preview replaces the
- * generating body in place without unmounting the frame (MUL-11654).
+ * The rich leaf for an upgraded fence. Only reached when shouldUpgradeFence()
+ * returned true, so the fence is known-closed here.
  *
  * Both leaves are expensive to instantiate (async Mermaid render / sandboxed
  * iframe), so each is wrapped in the near-viewport lazy shell. The reserved
@@ -245,76 +194,78 @@ const GENERATING_RESERVED_PX =
 export function RichFenceBlock({
   language,
   body,
-  title,
-  generating = false,
 }: {
   language: RichFenceLanguage;
   body: string;
-  /** From the fence info string: ```html title="…". */
-  title?: string | null;
-  /** True while this fence is still open in a streaming response. */
-  generating?: boolean;
 }) {
-  const [fromGenerating, setFromGenerating] = useState(generating);
-  if (generating && !fromGenerating) setFromGenerating(true);
-  const reservedHeightPx = useReservedHeightPx(language, body, generating, fromGenerating);
+  // Split into two components so the Mermaid-only height hook is never called
+  // conditionally.
+  if (language === "mermaid") return <MermaidFenceBlock chart={body} />;
+  if (isVizFenceLanguage(language)) return <VizFenceBlock language={language} source={body} />;
+  return <HtmlFenceBlock html={body} />;
+}
+
+/**
+ * Reserved height for a diagram: the skeleton default on the first frame, then
+ * the session-cached real height once mounted.
+ *
+ * The cache lives in sessionStorage, which the server does not have. Reading it
+ * during render therefore produces 280px on the server and the cached height in
+ * a browser with a warm cache — different `style="min-height:…"` on the very
+ * frame React hydrates, which React reports as an attribute mismatch and does
+ * NOT repair. Deferring the read to an effect keeps the first frame identical
+ * everywhere and still gets the zero-shift benefit immediately after.
+ */
+function useReservedMermaidHeightPx(chart: string): number {
+  const [height, setHeight] = useState(MERMAID_SKELETON_HEIGHT_PX);
+  useEffect(() => {
+    const cached = reservedMermaidHeightPx(chart);
+    setHeight((current) => (current === cached ? current : cached));
+  }, [chart]);
+  return height;
+}
+
+function MermaidFenceBlock({ chart }: { chart: string }) {
   return (
-    <LazyRichBlock
-      reservedHeightPx={reservedHeightPx}
-      sourceKey={generating ? undefined : body}
-    >
-      {language === "mermaid" ? (
-        <MemoMermaidBlock chart={body} title={title} generating={generating} />
-      ) : (
-        <MemoHtmlBlockPreview html={body} title={title} generating={generating} />
-      )}
+    <LazyRichBlock reservedHeightPx={useReservedMermaidHeightPx(chart)} sourceKey={chart}>
+      <MemoMermaidDiagram chart={chart} />
     </LazyRichBlock>
   );
 }
 
-const DEFAULT_RESERVED_PX: Record<RichFenceLanguage, number> = {
-  mermaid: MERMAID_BLOCK_DEFAULT_RESERVED_PX,
-  html: HTML_BLOCK_DEFAULT_RESERVED_PX,
-};
-
-const cachedReservedPx: Record<RichFenceLanguage, (body: string) => number> = {
-  mermaid: reservedMermaidBlockHeightPx,
-  html: reservedHtmlBlockHeightPx,
-};
+function HtmlFenceBlock({ html }: { html: string }) {
+  // The preview iframe is a fixed height, so this needs no cache and is already
+  // identical on server and client.
+  return (
+    <LazyRichBlock reservedHeightPx={HTML_BLOCK_PREVIEW_HEIGHT_PX} sourceKey={html}>
+      <MemoHtmlBlockPreview html={html} />
+    </LazyRichBlock>
+  );
+}
 
 /**
- * Reserved height for a block: the default on the first frame, then the
- * session-cached real height once mounted. While `generating` is true — and
- * while loading immediately after a `generating` → closed handoff — holds the
- * generating frame height (`194px`) so Mermaid never jumps to `318px` and HTML
- * never dips to `158px` before the real preview measures.
- *
- * The cache lives in sessionStorage, which the server does not have. Reading it
- * during render therefore produces the default on the server and the cached
- * height in a browser with a warm cache — different `style="min-height:…"` on
- * the very frame React hydrates, which React reports as an attribute mismatch
- * and does NOT repair. Deferring the read to an effect keeps the first frame
- * identical everywhere and still gets the zero-shift benefit immediately after.
+ * Same deferred-read rule as the Mermaid height: the cache is client-only, so
+ * the first frame uses the default everywhere and the cached height follows.
  */
-function useReservedHeightPx(
-  language: RichFenceLanguage,
-  body: string,
-  generating: boolean,
-  fromGenerating: boolean,
-): number {
-  const holdGeneratingHeight = generating || fromGenerating;
-  const [height, setHeight] = useState(
-    holdGeneratingHeight ? GENERATING_RESERVED_PX : DEFAULT_RESERVED_PX[language],
-  );
+function useReservedVizHeightPx(source: string): number {
+  const [height, setHeight] = useState(VIZ_BLOCK_INITIAL_HEIGHT_PX);
   useEffect(() => {
-    if (holdGeneratingHeight) {
-      setHeight((current) =>
-        current === GENERATING_RESERVED_PX ? current : GENERATING_RESERVED_PX,
-      );
-      return;
-    }
-    const cached = cachedReservedPx[language](body);
+    const cached = reservedVizHeightPx(source);
     setHeight((current) => (current === cached ? current : cached));
-  }, [language, body, holdGeneratingHeight]);
+  }, [source]);
   return height;
+}
+
+function VizFenceBlock({
+  language,
+  source,
+}: {
+  language: VizFenceLanguage;
+  source: string;
+}) {
+  return (
+    <LazyRichBlock reservedHeightPx={useReservedVizHeightPx(source)} sourceKey={`${language}:${source}`}>
+      <MemoVizBlock source={source} language={language} />
+    </LazyRichBlock>
+  );
 }

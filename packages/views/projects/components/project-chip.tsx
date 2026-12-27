@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { projectListOptions, projectDetailOptions } from "@multica/core/projects/queries";
+import { INLINE_CHIP } from "../../common/inline-chip";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { ProjectIcon } from "./project-icon";
 import { useT } from "../../i18n";
@@ -9,7 +10,7 @@ import { useT } from "../../i18n";
 /**
  * Compact presentational representation of a project —
  * `<emoji> <title>`, bordered, truncating once it hits its width cap. Mirror of
- * IssueChip, including the `min(18rem, 100%)` cap — see that file for why the
+ * IssueChip, including the `min(18rem, 100% - 0.25rem)` cap — see that file for why the
  * content limit and the container limit are both needed. The two chips share
  * one rendering contract and must not drift.
  *
@@ -24,26 +25,7 @@ export interface ProjectChipProps {
   className?: string;
 }
 
-const BASE_CLASS =
-  "project-chip inline-flex min-w-0 max-w-[min(18rem,100%)] items-center gap-1 rounded-md border border-transparent bg-muted mx-0.5 px-1.5 py-0.5 text-caption";
-
-/** The project a chip shows, from the project list cache or its own query. */
-export function useChipProject(projectId: string) {
-  return useChipProjectQuery(projectId).project;
-}
-
-function useChipProjectQuery(projectId: string) {
-  const wsId = useWorkspaceId();
-  const { data: projects = [] } = useQuery(projectListOptions(wsId));
-  const listProject = projects.find((p) => p.id === projectId);
-
-  const { data: detailProject, isLoading } = useQuery({
-    ...projectDetailOptions(wsId, projectId),
-    enabled: !listProject,
-  });
-
-  return { project: listProject ?? detailProject, isLoading };
-}
+const BASE_CLASS = `project-chip ${INLINE_CHIP}`;
 
 export function ProjectChip({
   projectId,
@@ -51,12 +33,21 @@ export function ProjectChip({
   className,
 }: ProjectChipProps) {
   const { t } = useT("projects");
-  const { project, isLoading } = useChipProjectQuery(projectId);
+  const wsId = useWorkspaceId();
+  const { data: projects = [] } = useQuery(projectListOptions(wsId));
+  const listProject = projects.find((p) => p.id === projectId);
+
+  const { data: detailProject } = useQuery({
+    ...projectDetailOptions(wsId, projectId),
+    enabled: !listProject,
+  });
+
+  const project = listProject ?? detailProject;
   const cls = className ? `${BASE_CLASS} ${className}` : BASE_CLASS;
 
   if (!project) {
     return (
-      <span className={cls} data-awaiting-size={isLoading || undefined}>
+      <span className={cls}>
         <ProjectIcon size="md" />
         <span className="min-w-0 truncate text-muted-foreground">
           {fallbackLabel ?? t(($) => $.chip.fallback_label)}

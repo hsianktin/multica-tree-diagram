@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/multica-ai/multica/server/internal/imagemetadata"
 	"github.com/multica-ai/multica/server/internal/integrations/channel"
 	"github.com/multica-ai/multica/server/internal/integrations/channel/engine"
 )
@@ -52,7 +51,7 @@ func NewFeishuMediaResolver(api APIClient, creds CredentialsResolver, storage me
 }
 
 // HasMedia reports whether the message carries downloadable Feishu resources
-// (standalone image/video/file/audio or post-embedded img/media/file spans). Pure
+// (standalone image/video/file/audio or post-embedded img/media spans). Pure
 // in-memory decode of the already-received payload — it runs on the connector
 // ACK path.
 func (r *feishuMediaResolver) HasMedia(msg channel.InboundMessage) bool {
@@ -121,10 +120,8 @@ func (r *feishuMediaResolver) ResolveMedia(ctx context.Context, inst engine.Reso
 			continue
 		}
 		contentType := mediaContentType(res, got)
-		source := lm
-		source.MessageID = res.messageID
-		filename := mediaFilename(source, res, got, contentType, resIndex)
-		uploadedBytes, imageSize, err := r.uploadResource(ctx, key, got.Body, got.SizeBytes, contentType, filename)
+		filename := mediaFilename(lm, res, got, contentType, resIndex)
+		uploadedBytes, err := r.uploadResource(ctx, key, got.Body, got.SizeBytes, contentType, filename)
 		if err != nil {
 			// The store may still be processing the PUT — deleting here
 			// could reorder with it. The intent row (written above) covers
@@ -137,16 +134,12 @@ func (r *feishuMediaResolver) ResolveMedia(ctx context.Context, inst engine.Reso
 			sizeBytes = uploadedBytes
 		}
 		msg.MediaRefs = append(msg.MediaRefs, channel.MediaRef{
-			Type:              res.kind,
-			StorageKey:        key,
-			StorageURL:        link,
-			Filename:          filename,
-			MimeType:          contentType,
-			SizeBytes:         sizeBytes,
-			ImageSize:         imageSize,
-			InlinePlaceholder: res.placeholder,
-			InlineCount:       res.occurrences,
-			InlineIDOnly:      res.placeholder != "",
+			Type:       res.kind,
+			StorageKey: key,
+			StorageURL: link,
+			Filename:   filename,
+			MimeType:   contentType,
+			SizeBytes:  sizeBytes,
 		})
 	}
 	return msg
@@ -188,40 +181,32 @@ func (r *feishuMediaResolver) downloadResource(ctx context.Context, creds Instal
 	}, nil
 }
 
-func (r *feishuMediaResolver) uploadResource(ctx context.Context, key string, body io.ReadCloser, sizeBytes int64, contentType string, filename string) (int64, imagemetadata.Size, error) {
+func (r *feishuMediaResolver) uploadResource(ctx context.Context, key string, body io.ReadCloser, sizeBytes int64, contentType string, filename string) (int64, error) {
 	defer body.Close()
 	counter := &countingReader{r: body}
 	if streamStorage, ok := r.storage.(mediaStreamStorage); ok && sizeBytes > 0 {
 		_, err := streamStorage.UploadStream(ctx, key, counter, sizeBytes, contentType, filename)
-		size, _ := imagemetadata.Dimensions(counter.head)
-		return counter.n, size, err
+		return counter.n, err
 	}
 	// Unknown-length HTTP bodies cannot be sent through S3 PutObject as a
 	// non-seekable stream. The transport already enforces the 100 MiB resource
 	// cap, so buffer this uncommon fallback and use the seekable Upload path.
 	data, err := io.ReadAll(counter)
 	if err != nil {
-		return counter.n, imagemetadata.Size{}, err
+		return counter.n, err
 	}
 	_, err = r.storage.Upload(ctx, key, data, contentType, filename)
-	size, _ := imagemetadata.Dimensions(data)
-	return int64(len(data)), size, err
+	return int64(len(data)), err
 }
 
-// countingReader counts what passes through it and keeps the start of it, which
-// holds an image's pixel size.
 type countingReader struct {
-	r    io.Reader
-	n    int64
-	head []byte
+	r io.Reader
+	n int64
 }
 
 func (r *countingReader) Read(p []byte) (int, error) {
 	n, err := r.r.Read(p)
 	r.n += int64(n)
-	if room := imagemetadata.HeaderBytes - len(r.head); room > 0 {
-		r.head = append(r.head, p[:min(n, room)]...)
-	}
 	return n, err
 }
 
@@ -237,38 +222,16 @@ func (r *feishuMediaResolver) logMediaWarn(msg string, lm InboundMessage, err er
 }
 
 type larkMediaResource struct {
-	key         string
-	kind        channel.MsgType
-	fetchType   string
-	filename    string
-	mimeType    string
-	sizeBytes   int64
-	messageID   string
-	placeholder string
-	occurrences int
+	key       string
+	kind      channel.MsgType
+	fetchType string
+	filename  string
+	mimeType  string
+	sizeBytes int64
+	messageID string
 }
 
 func mediaResourcesFromMessage(lm InboundMessage) []larkMediaResource {
-	out := currentMediaResources(lm)
-	for _, media := range lm.ContextMedia {
-		if media.MessageID == "" || media.ResourceKey == "" || media.Placeholder == "" || media.Occurrences < 1 {
-			continue
-		}
-		if (media.Type == channel.MsgTypeImage && media.FetchType != "image" && media.FetchType != larkFetchTypeBotImage) ||
-			((media.Type == channel.MsgTypeFile || media.Type == channel.MsgTypeAudio || media.Type == channel.MsgTypeVideo) && media.FetchType != "file") {
-			continue
-		}
-		switch media.Type {
-		case channel.MsgTypeImage, channel.MsgTypeFile, channel.MsgTypeAudio, channel.MsgTypeVideo:
-			out = append(out, larkMediaResource{key: media.ResourceKey, kind: media.Type,
-				fetchType: media.FetchType, messageID: media.MessageID, filename: media.Filename,
-				mimeType: media.MimeType, placeholder: media.Placeholder, occurrences: media.Occurrences})
-		}
-	}
-	return out
-}
-
-func currentMediaResources(lm InboundMessage) []larkMediaResource {
 	var payload struct {
 		ImageKey    string `json:"image_key"`
 		FileKey     string `json:"file_key"`
@@ -343,8 +306,8 @@ func mediaResourcesFromPost(lm InboundMessage) []larkMediaResource {
 	if lm.Content == "" {
 		return nil
 	}
-	doc, err := decodePostContent(lm.Content)
-	if err != nil {
+	var doc larkPostContent
+	if err := json.Unmarshal([]byte(lm.Content), &doc); err != nil {
 		return nil
 	}
 	var out []larkMediaResource
@@ -357,36 +320,37 @@ func mediaResourcesFromPost(lm InboundMessage) []larkMediaResource {
 	seen := make(map[string]bool)
 	for _, para := range doc.Content {
 		for _, span := range para {
-			res, ok := postSpanMediaResource(span, lm.MessageID)
-			if !ok || seen[res.fetchType+"\x00"+res.key] {
-				continue
+			switch span.Tag {
+			case "img":
+				if span.ImageKey == "" || seen["image\x00"+span.ImageKey] {
+					continue
+				}
+				seen["image\x00"+span.ImageKey] = true
+				out = append(out, larkMediaResource{
+					key:       span.ImageKey,
+					kind:      channel.MsgTypeImage,
+					fetchType: "image",
+					filename:  firstNonEmpty(span.FileName, span.Name),
+					mimeType:  span.MimeType,
+					messageID: lm.MessageID,
+				})
+			case "media":
+				if span.FileKey == "" || seen["file\x00"+span.FileKey] {
+					continue
+				}
+				seen["file\x00"+span.FileKey] = true
+				out = append(out, larkMediaResource{
+					key:       span.FileKey,
+					kind:      channel.MsgTypeVideo,
+					fetchType: "file",
+					filename:  firstNonEmpty(span.FileName, span.Name),
+					mimeType:  span.MimeType,
+					messageID: lm.MessageID,
+				})
 			}
-			seen[res.fetchType+"\x00"+res.key] = true
-			out = append(out, res)
 		}
 	}
 	return out
-}
-
-// Share the post resource contract between current-message ingestion and
-// context rendering so a rendered marker always refers to the same resource.
-func postSpanMediaResource(span larkPostSpan, messageID string) (larkMediaResource, bool) {
-	res := larkMediaResource{filename: firstNonEmpty(span.FileName, span.Name), mimeType: span.MimeType, messageID: messageID}
-	switch span.Tag {
-	case "img":
-		res.key, res.kind, res.fetchType = span.ImageKey, channel.MsgTypeImage, "image"
-	case "media", "file":
-		if span.IsFolder {
-			return larkMediaResource{}, false
-		}
-		res.key, res.kind, res.fetchType = span.FileKey, channel.MsgTypeVideo, "file"
-		if span.Tag == "file" {
-			res.kind = channel.MsgTypeFile
-		}
-	default:
-		return larkMediaResource{}, false
-	}
-	return res, res.key != ""
 }
 
 // mediaFilename picks a name for the stored object. index disambiguates the

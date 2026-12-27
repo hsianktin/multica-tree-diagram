@@ -3,15 +3,13 @@
  *
  * Two subscription groups:
  *
- * 1. `inbox:*` events → invalidate the inbox list AND the cross-workspace
- *    unread summary that backs the tab badge (the summary lives under its
- *    own account-level key, so the list invalidation does not reach it).
- *    inbox payloads are small and (apart from inbox:new) rare, so refetching
- *    is cheaper than maintaining per-event patchers. Multi-device parity:
- *    subscribing to inbox:read / inbox:archived means a read/archive on web
- *    reaches mobile within the next WS frame (web's use-realtime-sync
- *    deliberately DOESN'T subscribe to those, but mobile's stricter freshness
- *    wins for multi-device users).
+ * 1. `inbox:*` events → invalidate the inbox query. inbox payloads are
+ *    small and (apart from inbox:new) rare, so refetching is cheaper than
+ *    maintaining per-event patchers. Multi-device parity: subscribing to
+ *    inbox:read / inbox:archived means a read/archive on web reaches
+ *    mobile within the next WS frame (web's use-realtime-sync deliberately
+ *    DOESN'T subscribe to those, but mobile's stricter freshness wins for
+ *    multi-device users).
  *
  * 2. `issue:*` events → patch the inbox cache directly via the dedicated
  *    updaters (inbox-ws-updaters.ts). Required because:
@@ -25,12 +23,11 @@
  * no replay buffer in v1).
  */
 import { useQueryClient } from "@tanstack/react-query";
+import { inboxKeys } from "@/data/queries/inbox";
 import { useWSSubscriptions } from "@/lib/use-ws-subscriptions";
 import {
   dropInboxItemsByIssue,
-  patchInboxIssueProjection,
-  refreshInboxList,
-  refreshInboxUnreadSummary,
+  patchInboxIssueStatus,
 } from "./inbox-ws-updaters";
 
 export function useInboxRealtime() {
@@ -38,16 +35,11 @@ export function useInboxRealtime() {
 
   useWSSubscriptions(
     (ws, wsId) => {
-      const invalidate = () => {
-        // Shared entry points: each cancels an in-flight request before
-        // invalidating, which a plain invalidate cannot do on a first load.
-        // Both caches, because the badge is rendered over the list it counts.
-        void refreshInboxList(qc, wsId);
-        void refreshInboxUnreadSummary(qc);
-      };
+      const invalidate = () =>
+        qc.invalidateQueries({ queryKey: inboxKeys.list(wsId) });
 
       return [
-        // Inbox-domain events: refetch the inbox list and the badge count.
+        // Inbox-domain events: refetch the small inbox list.
         ws.on("inbox:new", invalidate),
         ws.on("inbox:read", invalidate),
         // Mobile has no mark-unread affordance yet (web/desktop right-click
@@ -60,22 +52,20 @@ export function useInboxRealtime() {
         // unarchive there restores the item to THIS list — without refetching,
         // mobile keeps showing the pre-restore list.
         ws.on("inbox:unarchived", invalidate),
-        ws.on("inbox:deleted", invalidate),
         ws.on("inbox:batch-read", invalidate),
         ws.on("inbox:batch-archived", invalidate),
 
         // Cross-cutting: issue events that need to patch inbox state.
         ws.on("issue:updated", (payload) => {
-          patchInboxIssueProjection(
+          patchInboxIssueStatus(
             qc,
             wsId,
             payload.issue.id,
             payload.issue.status,
-            payload.issue.title,
           );
         }),
         ws.on("issue:deleted", (payload) => {
-          void dropInboxItemsByIssue(qc, wsId, payload.issue_id);
+          dropInboxItemsByIssue(qc, wsId, payload.issue_id);
         }),
 
         // After a reconnect we don't know what we missed during the

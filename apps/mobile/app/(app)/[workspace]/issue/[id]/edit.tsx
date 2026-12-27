@@ -18,7 +18,7 @@
  * are NOT edited here — they have dedicated chip pickers on the detail page.
  * This screen only owns the two free-text fields.
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   KeyboardAvoidingView,
@@ -39,13 +39,11 @@ import { issueDetailOptions } from "@/data/queries/issues";
 import { useUpdateIssue } from "@/data/mutations/issues";
 import { buildIssueTextUpdate } from "@/data/issue-edit";
 import { useWorkspaceStore } from "@/data/workspace-store";
-import { useT } from "@/lib/i18n";
 import { useMentionInput } from "@/lib/use-mention-input";
 
 export default function EditIssue() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
-  const { t } = useT("issues");
   const detail = useQuery(issueDetailOptions(wsId, id));
   const update = useUpdateIssue(id);
 
@@ -54,18 +52,22 @@ export default function EditIssue() {
   const [initialDescription, setInitialDescription] = useState("");
   const description = useMentionInput();
   const [seeded, setSeeded] = useState(false);
-  // Seed once when data arrives, before committing the form. Background
-  // refetches must not overwrite edits already in progress.
+  // `useMentionInput` returns `setText` from `useState`, which is a stable
+  // identity across renders. Pulling it out of the hook return lets us list
+  // it explicitly in the seeding effect's dep array without the whole
+  // `description` object (which changes every render) re-triggering the
+  // seed and overwriting in-progress edits.
   const setDescriptionText = description.setText;
 
-  if (detail.data && !seeded) {
+  useEffect(() => {
+    if (!detail.data || seeded) return;
     setTitle(detail.data.title);
     setInitialTitle(detail.data.title);
     const initial = detail.data.description ?? "";
     setDescriptionText(stripChannelMediaMarkers(initial));
     setInitialDescription(initial);
     setSeeded(true);
-  }
+  }, [detail.data, seeded, setDescriptionText]);
 
   const currentDescription = description.serialize();
 
@@ -87,18 +89,18 @@ export default function EditIssue() {
       return;
     }
     Alert.alert(
-      t("form.discard_title"),
-      t("form.discard_message_issue"),
+      "Discard changes?",
+      "Your edits to this issue will be lost.",
       [
-        { text: t("form.keep_editing"), style: "cancel" },
+        { text: "Keep editing", style: "cancel" },
         {
-          text: t("common:actions.discard"),
+          text: "Discard",
           style: "destructive",
           onPress: () => router.back(),
         },
       ],
     );
-  }, [dirty, t]);
+  }, [dirty]);
 
   const onSave = useCallback(() => {
     if (!canSave) return;
@@ -113,20 +115,20 @@ export default function EditIssue() {
       onSuccess: () => router.back(),
       onError: (err) => {
         Alert.alert(
-          t("form.save_failed"),
-          err instanceof Error ? err.message : t("common:states.error"),
+          "Failed to save",
+          err instanceof Error ? err.message : "Unknown error",
         );
       },
     });
-  }, [canSave, title, currentDescription, update, t]);
+  }, [canSave, title, currentDescription, update]);
 
   const headerLeft = useCallback(
     () => (
       <Pressable onPress={onCancel} className="px-1 py-1">
-      <Text className="text-base text-brand">{t("common:actions.cancel")}</Text>
+        <Text className="text-base text-brand">Cancel</Text>
       </Pressable>
     ),
-    [onCancel, t],
+    [onCancel],
   );
 
   const headerRight = useCallback(
@@ -137,11 +139,11 @@ export default function EditIssue() {
         className={canSave ? "px-1 py-1" : "px-1 py-1 opacity-40"}
       >
         <Text className="text-base text-brand font-semibold">
-          {update.isPending ? t("edit.saving") : t("edit.save")}
+          {update.isPending ? "Saving…" : "Save"}
         </Text>
       </Pressable>
     ),
-    [canSave, onSave, update.isPending, t],
+    [canSave, onSave, update.isPending],
   );
 
   return (
@@ -157,16 +159,14 @@ export default function EditIssue() {
           keyboardShouldPersistTaps="handled"
         >
           {!detail.data ? (
-            <Text className="text-sm text-muted-foreground">
-              {t("common:states.loading")}
-            </Text>
+            <Text className="text-sm text-muted-foreground">Loading…</Text>
           ) : (
             <>
-              <Field label={t("common:fields.title")}>
+              <Field label="Title">
                 <TextInput
                   value={title}
                   onChangeText={setTitle}
-                  placeholder={t("new.title_placeholder")}
+                  placeholder="Issue title"
                   placeholderTextColor={MOBILE_PLACEHOLDER_COLOR}
                   className="text-base text-foreground bg-secondary/50 rounded-md px-3 py-2"
                   returnKeyType="next"
@@ -174,7 +174,7 @@ export default function EditIssue() {
                 />
               </Field>
 
-              <Field label={t("common:fields.description")}>
+              <Field label="Description">
                 <DescriptionField
                   description={description}
                   disabled={update.isPending}

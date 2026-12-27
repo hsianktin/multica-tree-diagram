@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -34,7 +33,7 @@ func TestSubtreeUnsubscribe_LosesToConcurrentRevoke(t *testing.T) {
 	ctx := context.Background()
 
 	email := "subtree-revoke-race@multica.test"
-	testPool.Exec(ctx, testutil.DeleteUserByEmail, email)
+	testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
 	var userID string
 	if err := testPool.QueryRow(ctx,
 		`INSERT INTO "user" (name, email) VALUES ($1, $2) RETURNING id`,
@@ -43,7 +42,7 @@ func TestSubtreeUnsubscribe_LosesToConcurrentRevoke(t *testing.T) {
 		t.Fatalf("create user: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), testutil.DeleteUserByEmail, email)
+		testPool.Exec(context.Background(), `DELETE FROM "user" WHERE email = $1`, email)
 	})
 
 	if _, err := testPool.Exec(ctx,
@@ -73,7 +72,6 @@ func TestSubtreeUnsubscribe_LosesToConcurrentRevoke(t *testing.T) {
 		t.Fatalf("begin revoke tx: %v", err)
 	}
 	defer revokeTx.Rollback(context.Background())
-	holderPID := holderBackendPID(t, ctx, revokeTx)
 	rq := testHandler.Queries.WithTx(revokeTx)
 
 	if err := rq.LockSubscriberWrites(ctx, db.LockSubscriberWritesParams{
@@ -109,14 +107,10 @@ func TestSubtreeUnsubscribe_LosesToConcurrentRevoke(t *testing.T) {
 		done <- w.Code
 	}()
 
-	// Parked on the revoke transaction itself, not merely slow.
-	if !waitForWaiterBlockedBy(t, holderPID, 10*time.Second) {
-		select {
-		case code := <-done:
-			t.Fatalf("subtree unsubscribe completed (status %d) while the revoke still held the lock", code)
-		default:
-			t.Fatalf("subtree unsubscribe never blocked on the revoke's subscriber lock (pid %d)", holderPID)
-		}
+	select {
+	case code := <-done:
+		t.Fatalf("subtree unsubscribe completed (status %d) while the revoke still held the lock", code)
+	case <-time.After(400 * time.Millisecond):
 	}
 
 	if err := revokeTx.Commit(context.Background()); err != nil {

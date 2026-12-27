@@ -1,15 +1,8 @@
 "use client";
 
-import { Fragment, type ReactNode } from "react";
-import { ChevronRight, MoreHorizontal } from "@multica/ui/icons";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@multica/ui/components/ui/dropdown-menu";
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@multica/ui/lib/utils";
-import { useT } from "../i18n";
 import { PageHeader } from "./page-header";
 import { AppLink } from "../navigation";
 
@@ -35,36 +28,13 @@ interface BreadcrumbHeaderProps {
   segments: BreadcrumbSegment[];
   /** The current page — non-clickable leaf. Caller controls styling/adornments. */
   leaf: ReactNode;
-  /** Right-side actions. Wrapped in a `shrink-0` flex row; omit for none. */
+  /** Right-side actions. Individual controls can opt into shrinking. */
   actions?: ReactNode;
+  /** Essential controls outside the horizontally scrolling action strip. */
+  pinnedActions?: ReactNode;
   /** Far-left slot; replaces the mobile sidebar trigger. See `PageHeader`. */
   leading?: ReactNode;
-  /**
-   * Maximum ancestor segments shown inline before collapsing intermediate
-   * segments into an interactive `...` overflow menu. Defaults to 3.
-   */
-  maxVisibleSegments?: number;
   className?: string;
-}
-
-function BreadcrumbLink({ segment }: { segment: BreadcrumbSegment }) {
-  return (
-    <>
-      <AppLink
-        href={segment.href}
-        newTabTitle={
-          typeof segment.label === "string" ? segment.label : undefined
-        }
-        className={cn(
-          "text-muted-foreground hover:text-foreground transition-colors",
-          segment.className ?? "shrink-0",
-        )}
-      >
-        {segment.label}
-      </AppLink>
-      <ChevronRight className="h-3 w-3 text-faint-foreground shrink-0" aria-hidden="true" />
-    </>
-  );
 }
 
 /**
@@ -74,78 +44,74 @@ function BreadcrumbLink({ segment }: { segment: BreadcrumbSegment }) {
  * different styles (workspace-name root, `/` separator, back-arrow, raw div).
  * The mental model is identical everywhere: the leading crumbs are the thing's
  * real containers and clicking one navigates up to it.
- *
- * When the ancestor chain exceeds `maxVisibleSegments`, intermediate segments
- * collapse into an interactive `...` menu between the root and immediate parent.
  */
-export function BreadcrumbHeader({
-  segments,
-  leaf,
-  actions,
-  leading,
-  maxVisibleSegments = 3,
-  className,
-}: BreadcrumbHeaderProps) {
-  const { t } = useT("common");
-  const shouldCollapse = maxVisibleSegments >= 2 && segments.length > maxVisibleSegments;
-  const leadingSegment = shouldCollapse ? segments[0] : null;
-  const collapsedSegments = shouldCollapse ? segments.slice(1, -1) : [];
-  const trailingSegment = shouldCollapse ? segments[segments.length - 1] : null;
+export function BreadcrumbHeader({ segments, leaf, actions, pinnedActions, leading, className }: BreadcrumbHeaderProps) {
+  const headerRef = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+
+    // The demo1 Electron wrapper publishes the widths of its overlaid window
+    // controls and menu on the root. Its title-bar probe can miss a header
+    // that grows into that area during a sidebar transition.
+    const root = document.documentElement;
+    const applyInset = () => {
+      const controls = root.style.getPropertyValue("--mc-controls");
+      if (!controls) return;
+
+      const menu = root.style.getPropertyValue("--mc-button");
+      const frameWidth = (parseFloat(controls) || 0) + (parseFloat(menu) || 0);
+      const { right, top } = header.getBoundingClientRect();
+      const inset = top < 48 && frameWidth > 0 && !root.classList.contains("mc-fullscreen")
+        ? Math.max(0, Math.ceil(right - (window.innerWidth - frameWidth - 8)))
+        : 0;
+      // Override the wrapper's probe-based padding, which is also important.
+      header.style.setProperty("padding-right", `max(calc(var(--spacing) * 4), ${inset}px)`, "important");
+    };
+
+    const resize = new ResizeObserver(applyInset);
+    const frame = new MutationObserver(applyInset);
+    resize.observe(header, { box: "border-box" });
+    frame.observe(root, { attributes: true, attributeFilter: ["class", "style"] });
+    window.addEventListener("resize", applyInset);
+    applyInset();
+    return () => {
+      resize.disconnect();
+      frame.disconnect();
+      window.removeEventListener("resize", applyInset);
+      header.style.removeProperty("padding-right");
+    };
+  }, []);
 
   return (
-    <PageHeader leading={leading} className={cn("bg-background text-body", className)}>
-      <div className="flex flex-1 items-center gap-1.5 min-w-0">
-        {shouldCollapse && leadingSegment && trailingSegment ? (
-          <>
-            <BreadcrumbLink segment={leadingSegment} />
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    data-slot="breadcrumb-ellipsis"
-                    aria-label={t(($) => $.more_actions)}
-                    className="inline-flex h-5 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring data-popup-open:bg-surface-selected data-popup-open:text-foreground"
-                  >
-                    <MoreHorizontal className="size-3.5" aria-hidden="true" />
-                  </button>
-                }
-              />
-              <DropdownMenuContent align="start" sideOffset={6} className="min-w-44">
-                {collapsedSegments.map((segment, index) => (
-                  <DropdownMenuItem
-                    key={segment.href}
-                    nativeButton={false}
-                    render={
-                      <AppLink
-                        href={segment.href}
-                        newTabTitle={
-                          typeof segment.label === "string" ? segment.label : undefined
-                        }
-                      />
-                    }
-                    style={index > 0 ? { paddingInlineStart: `${0.5 + Math.min(index, 4) * 0.625}rem` } : undefined}
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5 truncate">
-                      {segment.label}
-                    </span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <ChevronRight className="h-3 w-3 text-faint-foreground shrink-0" aria-hidden="true" />
-            <BreadcrumbLink segment={trailingSegment} />
-          </>
-        ) : (
-          segments.map((segment) => (
-            <Fragment key={segment.href}>
-              <BreadcrumbLink segment={segment} />
-            </Fragment>
-          ))
-        )}
+    <PageHeader ref={headerRef} leading={leading} className={cn("bg-background text-body", className)}>
+      <div className="flex min-w-0 flex-auto items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
+        {segments.map((segment) => (
+          <Fragment key={segment.href}>
+            <AppLink
+              href={segment.href}
+              newTabTitle={
+                typeof segment.label === "string" ? segment.label : undefined
+              }
+              className={cn(
+                "text-muted-foreground hover:text-foreground transition-colors",
+                segment.className ?? "shrink-0",
+              )}
+            >
+              {segment.label}
+            </AppLink>
+            <ChevronRight className="h-3 w-3 text-faint-foreground shrink-0" />
+          </Fragment>
+        ))}
         {leaf}
       </div>
-      {actions ? <div className="flex items-center gap-1 shrink-0">{actions}</div> : null}
+      {actions ? (
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 [scrollbar-width:none]">
+          {actions}
+        </div>
+      ) : null}
+      {pinnedActions && <div className="flex shrink-0 items-center gap-1">{pinnedActions}</div>}
     </PageHeader>
   );
 }

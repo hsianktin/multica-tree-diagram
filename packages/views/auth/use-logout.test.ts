@@ -3,18 +3,26 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { useLogout } from "./use-logout";
 
-// What client state gets erased, and the order it has to happen in, is pinned
-// in core's platform/session-cleanup.test.ts — the session-expiry path runs
-// the same function. What is left for this hook is the logout-only tail:
-// erase, then drop auth, then move the URL.
+// Order of the destructive calls is the contract under test: each in-memory
+// reset is a Zustand setState, and persist middleware writes the reset state
+// straight back to storage under the still-active workspace slug. Resetting
+// AFTER the per-slug key removal therefore resurrects the just-deleted keys
+// (for the issue draft store: with the previous user's lastAssignee inside).
 const calls = vi.hoisted(() => [] as string[]);
-const mockClearClientSessionData = vi.hoisted(() => vi.fn());
+const mockReset = vi.hoisted(() => vi.fn());
+const mockClearWorkspaceStorage = vi.hoisted(() => vi.fn());
 const mockAuthLogout = vi.hoisted(() => vi.fn());
 const mockPush = vi.hoisted(() => vi.fn());
-const queryClient = vi.hoisted(() => ({ id: "query-client" }));
+const mockQueryClientClear = vi.hoisted(() => vi.fn());
 
 vi.mock("@tanstack/react-query", () => ({
-  useQueryClient: () => queryClient,
+  useQueryClient: () => ({
+    getQueryData: () => [
+      { slug: "acme" },
+      { slug: "beta" },
+    ],
+    clear: mockQueryClientClear,
+  }),
 }));
 
 vi.mock("@multica/core/auth", () => ({
@@ -27,8 +35,17 @@ vi.mock("@multica/core/auth", () => ({
   ),
 }));
 
+vi.mock("@multica/core/workspace/queries", () => ({
+  workspaceKeys: { list: () => ["workspaces", "list"] },
+}));
+
 vi.mock("@multica/core/platform", () => ({
-  clearClientSessionData: mockClearClientSessionData,
+  clearWorkspaceStorage: mockClearWorkspaceStorage,
+  defaultStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+}));
+
+vi.mock("@multica/core/drafts/cleanup-registry", () => ({
+  resetAllRegisteredDrafts: mockReset,
 }));
 
 vi.mock("@multica/core/paths", () => ({
@@ -43,20 +60,25 @@ describe("useLogout", () => {
   beforeEach(() => {
     calls.length = 0;
     vi.clearAllMocks();
-    mockClearClientSessionData.mockImplementation(() => calls.push("clear"));
-    mockAuthLogout.mockImplementation(() => calls.push("authLogout"));
-    mockPush.mockImplementation(() => calls.push("push"));
+    mockReset.mockImplementation(() => calls.push("reset"));
+    mockClearWorkspaceStorage.mockImplementation((_a: unknown, slug: string) =>
+      calls.push(`clear:${slug}`),
+    );
   });
 
-  // Erasing after the auth store publishes `unauthenticated` would race the
-  // shells' login redirect, and navigating first would leave the caller on a
-  // workspace URL that renders null.
-  it("erases client state, then drops auth, then navigates to /login", () => {
+  it("resets in-memory drafts BEFORE removing their persisted keys", () => {
     const { result } = renderHook(() => useLogout());
     result.current();
 
-    expect(calls).toEqual(["clear", "authLogout", "push"]);
-    expect(mockClearClientSessionData).toHaveBeenCalledWith(queryClient);
+    expect(calls).toEqual(["reset", "clear:acme", "clear:beta"]);
+  });
+
+  it("still ends by clearing the query cache, auth, and navigating to /login", () => {
+    const { result } = renderHook(() => useLogout());
+    result.current();
+
+    expect(mockQueryClientClear).toHaveBeenCalledTimes(1);
+    expect(mockAuthLogout).toHaveBeenCalledTimes(1);
     expect(mockPush).toHaveBeenCalledWith("/login");
   });
 });

@@ -8,9 +8,6 @@
  * the column defs' render closures — flexRender treats those as component
  * TYPES, so React remounted every cell and the just-opened picker closed.
  */
-import { useMemo, useState } from "react";
-import { useIssueOpeningStore } from "@multica/core/issues/stores/issue-opening-store";
-import { IssuePeekActionsContext } from "../surface/peek-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -35,7 +32,6 @@ import type {
   IssueTableRowsResponse,
 } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
-import { ScrollRestorationProvider } from "../../platform";
 import { IssueSurfaceSelectionProvider } from "../surface/selection-context";
 import type { IssueSurfaceSelection } from "../surface/selection-context";
 import type { IssueCreateDefaults } from "../surface/types";
@@ -209,25 +205,21 @@ function Harness({
   childProgressMap,
   surfaceKey,
   onCreateIssue = () => {},
-  canCreate = true,
-  selectionOverride,
 }: {
   childProgressMap: Map<string, ChildProgress>;
   surfaceKey: string;
   onCreateIssue?: (defaults: IssueCreateDefaults) => void;
-  canCreate?: boolean;
-  selectionOverride?: IssueSurfaceSelection;
 }) {
   return (
     <ViewStoreProvider store={getIssueSurfaceViewStore(surfaceKey)}>
-      <IssueSurfaceSelectionProvider selection={selectionOverride ?? selection}>
+      <IssueSurfaceSelectionProvider selection={selection}>
         <TableView
           serverQuery={serverQuery}
           childProgressMap={childProgressMap}
           search=""
           onSearchChange={() => {}}
           onLoadedIssuesChange={() => {}}
-          onCreateIssue={canCreate ? onCreateIssue : undefined}
+          onCreateIssue={onCreateIssue}
           exportIssues={() => Promise.resolve(serverIssues)}
           resolveExportLookups={() =>
             Promise.resolve({
@@ -286,7 +278,6 @@ describe("TableView cell editors under data refresh", () => {
   let queryClient: QueryClient;
 
   beforeEach(() => {
-    useIssueOpeningStore.setState({ openMode: "page" });
     navigationMocks.push.mockReset();
     navigationMocks.openInNewTab.mockReset();
     navigationMocks.getShareableUrl.mockReset();
@@ -304,6 +295,7 @@ describe("TableView cell editors under data refresh", () => {
       listMembers: async () => [],
       listAgents: async () => [],
       listSquads: async () => [],
+      getAssigneeFrequency: async () => [],
       listIssueStatuses: async () => ({ statuses: [] }),
       listIssueTableRows: async () => ({
         query_fingerprint: "test",
@@ -439,52 +431,6 @@ describe("TableView cell editors under data refresh", () => {
     });
   });
 
-  it("offers no sub-issue creation when the viewer cannot create issues (guest, MUL-9420)", async () => {
-    serverIssues = [makeIssue("a", "Alpha task", "todo")];
-
-    renderWithI18n(
-      <QueryClientProvider client={queryClient}>
-        <Harness
-          childProgressMap={new Map()}
-          surfaceKey={`test-no-sub-issue-${Math.floor(Math.random() * 1e9)}`}
-          canCreate={false}
-        />
-      </QueryClientProvider>,
-    );
-
-    const row = (await screen.findByText("MUL-a")).closest("tr")!;
-    expect(within(row).queryByRole("button", { name: "Create sub-issue" })).toBeNull();
-    // The row's other title action stays.
-    expect(within(row).getByRole("button", { name: "Rename issue" })).toBeInTheDocument();
-  });
-
-  it("uses the preferred peek for both titles and row space; Shift opens the full page instead", async () => {
-    useIssueOpeningStore.getState().setOpenMode("peek");
-    serverIssues = [makeIssue("a", "Alpha task", "todo")];
-    const peek = { open: vi.fn(), toggle: vi.fn(), close: vi.fn(), publishColumns: vi.fn() };
-    renderWithI18n(
-      <QueryClientProvider client={queryClient}>
-        <IssuePeekActionsContext.Provider value={peek}>
-          <Harness childProgressMap={new Map()} surfaceKey="test-preferred-peek" />
-        </IssuePeekActionsContext.Provider>
-      </QueryClientProvider>,
-    );
-    const row = (await screen.findByText("MUL-a")).closest("tr")!;
-    const title = within(row).getByRole("button", { name: "Alpha task" });
-    fireEvent.click(title);
-    fireEvent.click(row);
-    expect(peek.open).toHaveBeenCalledTimes(2);
-    expect(peek.open).toHaveBeenCalledWith("a");
-    expect(navigationMocks.push).not.toHaveBeenCalled();
-    // In preview mode Shift+Click opens the other target: the full page, in place.
-    fireEvent.click(title, { shiftKey: true });
-    expect(navigationMocks.push).toHaveBeenCalledWith("/test/issues/MUL-a");
-    expect(peek.toggle).not.toHaveBeenCalled();
-    fireEvent.click(row, { metaKey: true });
-    expect(navigationMocks.openInNewTab).toHaveBeenCalledWith("/test/issues/MUL-a", "MUL-a");
-    expect(peek.open).toHaveBeenCalledTimes(2);
-  });
-
   it("navigates in place on plain title and row clicks; modifiers open tabs", async () => {
     const user = userEvent.setup({ delay: null, pointerEventsCheck: 0 });
     serverIssues = [makeIssue("a", "Alpha task", "todo")];
@@ -502,25 +448,25 @@ describe("TableView cell editors under data refresh", () => {
     const title = within(row).getByRole("button", { name: "Alpha task" });
 
     await user.click(title);
-    expect(navigationMocks.push).toHaveBeenCalledWith("/test/issues/MUL-a");
+    expect(navigationMocks.push).toHaveBeenCalledWith("/test/issues/a");
     expect(navigationMocks.openInNewTab).not.toHaveBeenCalled();
 
     navigationMocks.push.mockClear();
     await user.click(row);
-    expect(navigationMocks.push).toHaveBeenCalledWith("/test/issues/MUL-a");
+    expect(navigationMocks.push).toHaveBeenCalledWith("/test/issues/a");
     expect(navigationMocks.openInNewTab).not.toHaveBeenCalled();
 
     navigationMocks.push.mockClear();
     fireEvent.click(title, { metaKey: true });
     expect(navigationMocks.openInNewTab).toHaveBeenCalledWith(
-      "/test/issues/MUL-a",
+      "/test/issues/a",
       "MUL-a",
     );
 
     navigationMocks.openInNewTab.mockClear();
     fireEvent.click(row, { metaKey: true, shiftKey: true });
     expect(navigationMocks.openInNewTab).toHaveBeenCalledWith(
-      "/test/issues/MUL-a",
+      "/test/issues/a",
       "MUL-a",
       { activate: true },
     );
@@ -557,82 +503,9 @@ describe("TableView cell editors under data refresh", () => {
     // Dead space on the row still opens a background tab on middle click.
     auxClick(row);
     expect(navigationMocks.openInNewTab).toHaveBeenCalledWith(
-      "/test/issues/MUL-a",
+      "/test/issues/a",
       "MUL-a",
     );
-  });
-
-  it("clicking a row checkbox toggles selection (including Shift+click range) without triggering row navigation", async () => {
-    serverIssues = [
-      makeIssue("a", "Alpha task", "todo"),
-      makeIssue("b", "Beta task", "todo"),
-      makeIssue("c", "Gamma task", "todo"),
-    ];
-
-    function StatefulHarness() {
-      const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-      const statefulSelection = useMemo<IssueSurfaceSelection>(
-        () => ({
-          selectedIds,
-          toggle: (id) =>
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-              if (next.has(id)) next.delete(id);
-              else next.add(id);
-              return next;
-            }),
-          select: (ids) =>
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-              for (const id of ids) next.add(id);
-              return next;
-            }),
-          deselect: (ids) =>
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-              for (const id of ids) next.delete(id);
-              return next;
-            }),
-          clear: () => setSelectedIds(new Set()),
-        }),
-        [selectedIds],
-      );
-      return (
-        <Harness
-          childProgressMap={new Map()}
-          surfaceKey={`test-checkbox-nav-${Math.floor(Math.random() * 1e9)}`}
-          selectionOverride={statefulSelection}
-        />
-      );
-    }
-
-    renderWithI18n(
-      <QueryClientProvider client={queryClient}>
-        <StatefulHarness />
-      </QueryClientProvider>,
-    );
-
-    const rowA = (await screen.findByText("MUL-a")).closest("tr")!;
-    const rowB = screen.getByText("MUL-b").closest("tr")!;
-    const rowC = screen.getByText("MUL-c").closest("tr")!;
-
-    const cbA = within(rowA).getByRole("checkbox");
-    const cbB = within(rowB).getByRole("checkbox");
-    const cbC = within(rowC).getByRole("checkbox");
-
-    // Plain click selects row A without navigating.
-    fireEvent.click(cbA);
-    expect(cbA).toHaveAttribute("aria-checked", "true");
-    expect(navigationMocks.push).not.toHaveBeenCalled();
-    expect(navigationMocks.openInNewTab).not.toHaveBeenCalled();
-
-    // Shift+click on row C range-selects rows A..C without navigating.
-    fireEvent.click(cbC, { shiftKey: true });
-    expect(cbA).toHaveAttribute("aria-checked", "true");
-    expect(cbB).toHaveAttribute("aria-checked", "true");
-    expect(cbC).toHaveAttribute("aria-checked", "true");
-    expect(navigationMocks.push).not.toHaveBeenCalled();
-    expect(navigationMocks.openInNewTab).not.toHaveBeenCalled();
   });
 
   it("without a tab adapter (web), plain click pushes and a modifier click opens a browser tab", async () => {
@@ -655,45 +528,18 @@ describe("TableView cell editors under data refresh", () => {
     const title = within(row).getByRole("button", { name: "Alpha task" });
 
     await user.click(title);
-    expect(navigationMocks.push).toHaveBeenCalledWith("/test/issues/MUL-a");
+    expect(navigationMocks.push).toHaveBeenCalledWith("/test/issues/a");
     expect(windowOpen).not.toHaveBeenCalled();
 
     fireEvent.click(title, { metaKey: true });
     expect(navigationMocks.getShareableUrl).toHaveBeenCalledWith(
-      "/test/issues/MUL-a",
+      "/test/issues/a",
     );
     expect(windowOpen).toHaveBeenCalledWith(
-      "https://app.example/test/issues/MUL-a",
+      "https://app.example/test/issues/a",
       "_blank",
       "noopener,noreferrer",
     );
-  });
-  it("brings the table back to where it was scrolled when it mounts again", async () => {
-    serverIssues = [makeIssue("a", "Alpha task", "todo")];
-    const get = vi.fn((key: string) =>
-      key === "table" ? { top: 820, left: 160, height: 4000 } : undefined,
-    );
-
-    renderWithI18n(
-      <QueryClientProvider client={queryClient}>
-        <ScrollRestorationProvider adapter={{ get }}>
-          <Harness
-            childProgressMap={new Map()}
-            surfaceKey={`test-scroll-restore-${Math.floor(Math.random() * 1e9)}`}
-          />
-        </ScrollRestorationProvider>
-      </QueryClientProvider>,
-    );
-
-    await screen.findByText("MUL-a");
-    const scroller = document.querySelector<HTMLElement>(
-      '[data-tab-scroll-root="table"]',
-    )!;
-    // Marked so the tab coordinator captures it on the way out, and given
-    // both saved offsets back when it attaches.
-    expect(scroller).toContainElement(screen.getByText("MUL-a"));
-    expect(scroller.scrollTop).toBe(820);
-    expect(scroller.scrollLeft).toBe(160);
   });
 });
 

@@ -1,10 +1,6 @@
-import {
-  bindWorkspaceSlugLookup,
-  createQueryClient,
-} from "@multica/core/query-client";
-import { workspaceKeys } from "@multica/core/workspace/queries";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  commentNavigationHref,
   openLink,
   parseWorkspaceEntityLink,
   toInternalAppPath,
@@ -19,16 +15,6 @@ function navigatedPaths(): string[] {
 let dispatched: Event[] = [];
 let openSpy: ReturnType<typeof vi.spyOn>;
 
-let unbindWorkspaces: () => void = () => {};
-
-/** Give the current account membership of `slugs`, as the mounted provider would. */
-function withWorkspaces(slugs: string[]) {
-  const client = createQueryClient();
-  unbindWorkspaces = bindWorkspaceSlugLookup(client);
-  client.setQueryData(workspaceKeys.list(), slugs.map((slug) => ({ slug })));
-  return client;
-}
-
 beforeEach(() => {
   dispatched = [];
   vi.spyOn(window, "dispatchEvent").mockImplementation((e: Event) => {
@@ -39,7 +25,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  unbindWorkspaces();
   vi.restoreAllMocks();
 });
 
@@ -117,6 +102,16 @@ describe("openLink", () => {
     expect(openSpy).toHaveBeenCalled();
   });
 
+  it("keeps the job selection when opening a Compute link", () => {
+    openLink("/compute?job=abcd", "acme", APP_ORIGIN);
+    expect(navigatedPaths()).toEqual(["/acme/compute?job=abcd"]);
+  });
+
+  it("keeps the time window when opening a workspace home link", () => {
+    openLink("/home?window=3d", "acme", APP_ORIGIN);
+    expect(navigatedPaths()).toEqual(["/acme/home?window=3d"]);
+  });
+
   it("prefixes the current slug on a slugless workspace path", () => {
     openLink("/issues/MUL-1", "acme", APP_ORIGIN);
     expect(navigatedPaths()).toEqual(["/acme/issues/MUL-1"]);
@@ -167,15 +162,6 @@ describe("parseWorkspaceEntityLink", () => {
     expect(
       parseWorkspaceEntityLink(`${APP_ORIGIN}/acme/issues/${ISSUE_ID}`, APP_ORIGIN),
     ).toEqual({ kind: "issue", id: ISSUE_ID, slug: "acme" });
-  });
-
-  it("parses a doc URL, the shape the doc page's Copy link produces", () => {
-    expect(
-      parseWorkspaceEntityLink(`${APP_ORIGIN}/acme/docs/${PROJECT_ID}`, APP_ORIGIN),
-    ).toEqual({ kind: "doc", id: PROJECT_ID, slug: "acme" });
-    // A doc's history page and a folder page are not the doc itself.
-    expect(parseWorkspaceEntityLink(`/acme/docs/${PROJECT_ID}/history`)).toBeNull();
-    expect(parseWorkspaceEntityLink(`/acme/docs/folders/${PROJECT_ID}`)).toBeNull();
   });
 
   it("parses a site-relative path without needing an app origin", () => {
@@ -287,36 +273,33 @@ describe("parseWorkspaceEntityLink", () => {
   });
 });
 
+describe("commentNavigationHref", () => {
+  const id = "02b2b197-b0a5-71be-bb7a-88f18d2b1d2d";
+  const link = `/acme/issues/${id}#comment-abc`;
 
-describe("existing reserved-slug workspaces", () => {
-  it("keeps known reserved workspace links internal, including route-name slugs", () => {
-    const client = withWorkspaces(["dingtalk", "issues"]);
-    expect(toInternalAppPath(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, APP_ORIGIN)).toBe(
-      "/dingtalk/issues/MUL-123",
-    );
-    expect(
-      parseWorkspaceEntityLink(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, APP_ORIGIN),
-    ).toEqual({ kind: "issue", id: "MUL-123", slug: "dingtalk" });
-    openLink(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, "acme", APP_ORIGIN);
-    openLink("/issues/issues/MUL-123", "acme", APP_ORIGIN);
-    expect(navigatedPaths()).toEqual(["/dingtalk/issues/MUL-123", "/issues/issues/MUL-123"]);
-    expect(openSpy).not.toHaveBeenCalled();
-    expect(toInternalAppPath(`${APP_ORIGIN}/dingtalk/bind`, APP_ORIGIN)).toBeNull();
-    client.clear();
-    expect(toInternalAppPath(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, APP_ORIGIN)).toBeNull();
+  it("opens a cached issue by key in one navigation, preserving the comment", () => {
+    const lookup = vi.fn(() => "MUL-7");
+    for (const href of [link, APP_ORIGIN + link, link.slice("/acme".length)]) {
+      expect(commentNavigationHref(href, "acme", APP_ORIGIN, lookup))
+        .toBe("/acme/issues/MUL-7#comment-abc");
+    }
+    expect(lookup).toHaveBeenCalledWith(id);
+    expect(commentNavigationHref(link, "acme", APP_ORIGIN, () => undefined)).toBe(link);
   });
 
-  it("still scopes legacy unscoped links whose route is not a reserved slug", () => {
-    withWorkspaces(["acme"]);
-    openLink("/chat", "acme", APP_ORIGIN);
-    openLink("/inbox", "acme", APP_ORIGIN);
-    expect(navigatedPaths()).toEqual(["/acme/chat", "/acme/inbox"]);
-  });
-
-  it("leaves a member workspace named after a route alone", () => {
-    withWorkspaces(["chat"]);
-    openLink("/chat/issues", "acme", APP_ORIGIN);
-    openLink("/chat", "acme", APP_ORIGIN);
-    expect(navigatedPaths()).toEqual(["/chat/issues", "/acme/chat"]);
+  it("does not look up another workspace, origin, or a non-comment destination", () => {
+    const lookup = vi.fn(() => "MUL-7");
+    for (const href of [
+      `https://example.org${link}`,
+      link.replace("acme", "other"),
+      link.replace("issues", "projects"),
+      link.replace(id, "MUL-7"),
+      link.replace("#", "?view=x#"),
+      link.replace("#comment-", "#activity-"),
+      "#comment-abc",
+    ]) {
+      expect(commentNavigationHref(href, "acme", APP_ORIGIN, lookup)).toBe(href);
+    }
+    expect(lookup).not.toHaveBeenCalled();
   });
 });

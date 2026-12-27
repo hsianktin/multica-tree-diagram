@@ -7,8 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 // An unknown project status must fail fast with a 400 and the valid list, not
@@ -95,7 +93,7 @@ func TestUpdateProjectInvalidStatusReturns400(t *testing.T) {
 	}
 }
 
-func TestDeleteProjectDeniesNonCreatorMember(t *testing.T) {
+func TestDeleteProjectRequiresAdminOrOwner(t *testing.T) {
 	memberUserID := createProjectPermissionTestMember(t, "member")
 	project := createProjectPermissionTestProject(t, "delete permission denied project")
 
@@ -147,7 +145,7 @@ func createProjectPermissionTestMember(t *testing.T, role string) string {
 	// The schema uses no foreign keys or cascades, so a leftover member from a
 	// prior run won't disappear when its user is deleted. Drop the member first.
 	_, _ = testPool.Exec(ctx, `DELETE FROM member WHERE user_id IN (SELECT id FROM "user" WHERE email = $1)`, email)
-	_, _ = testPool.Exec(ctx, testutil.DeleteUserByEmail, email)
+	_, _ = testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
 
 	var userID string
 	if err := testPool.QueryRow(ctx, `
@@ -161,7 +159,7 @@ RETURNING id
 		// No cascade in the schema: remove the member row before its user so the
 		// shared test workspace isn't left with an orphaned member record.
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM member WHERE user_id = $1`, userID)
-		_, _ = testPool.Exec(context.Background(), testutil.DeleteUserByID, userID)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, userID)
 	})
 
 	if _, err := testPool.Exec(ctx, `

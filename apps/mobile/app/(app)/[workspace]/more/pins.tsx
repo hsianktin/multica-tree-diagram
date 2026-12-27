@@ -47,13 +47,11 @@ import { useAuthStore } from "@/data/auth-store";
 import { useWorkspaceStore } from "@/data/workspace-store";
 import { useColorScheme } from "@/lib/use-color-scheme";
 import { THEME } from "@/lib/theme";
-import { useT } from "@/lib/i18n";
 
 export default function PinsPage() {
   const wsId = useWorkspaceStore((s) => s.currentWorkspaceId);
   const wsSlug = useWorkspaceStore((s) => s.currentWorkspaceSlug);
   const userId = useAuthStore((s) => s.user?.id ?? null);
-  const { t } = useT("workspace");
 
   const { data, isLoading, error, refetch, isRefetching } = useQuery(
     pinListOptions(wsId, userId),
@@ -78,12 +76,11 @@ export default function PinsPage() {
     return (
       <View className="flex-1 bg-background px-4 gap-3 pt-4">
         <Text className="text-sm text-destructive">
-          {t("pins.errors.load_failed", {
-            message: error instanceof Error ? error.message : "unknown",
-          })}
+          Failed to load pins:{" "}
+          {error instanceof Error ? error.message : "unknown error"}
         </Text>
         <Button variant="outline" onPress={() => refetch()}>
-          <Text>{t("common:actions.retry")}</Text>
+          <Text>Retry</Text>
         </Button>
       </View>
     );
@@ -93,7 +90,8 @@ export default function PinsPage() {
     return (
       <View className="flex-1 items-center justify-center bg-background px-6">
         <Text className="text-sm text-muted-foreground text-center">
-          {t("pins.empty")}
+          No pins yet. Pin an issue or project from its actions menu to
+          surface it here.
         </Text>
       </View>
     );
@@ -197,8 +195,8 @@ function ProjectPinRow({
 function SkeletonRow() {
   return (
     <View className="px-4 py-3 flex-row items-center gap-3">
-      <View className="size-5 rounded-xs bg-muted" />
-      <View className="flex-1 h-4 rounded-xs bg-muted" />
+      <View className="size-5 rounded bg-muted" />
+      <View className="flex-1 h-4 rounded bg-muted" />
     </View>
   );
 }
@@ -218,16 +216,11 @@ function MissingPinRow({
 }) {
   const { colorScheme } = useColorScheme();
   const deletePin = useDeletePin();
-  const { t } = useT("workspace");
   return (
     <Pressable
       onPress={() => deletePin.mutate({ itemType, itemId })}
       className="px-4 py-3 flex-row items-center gap-3 active:bg-secondary opacity-60"
-      accessibilityLabel={
-        itemType === "issue"
-          ? t("pins.unavailable_issue")
-          : t("pins.unavailable_project")
-      }
+      accessibilityLabel={`Unavailable ${itemType}, tap to unpin`}
     >
       <Ionicons
         name="alert-circle-outline"
@@ -235,9 +228,7 @@ function MissingPinRow({
         color={THEME[colorScheme].mutedForeground}
       />
       <Text className="flex-1 text-sm text-muted-foreground" numberOfLines={1}>
-        {itemType === "issue"
-          ? t("pins.unavailable_issue")
-          : t("pins.unavailable_project")}
+        Unavailable {itemType} — tap to unpin
       </Text>
     </Pressable>
   );

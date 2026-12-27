@@ -9,7 +9,7 @@
     "durationMs": 6115,
     "agentMeta": {
       "sessionId": "4dcd853a-6e6d-45af-977d-092f909a7a99",
-      "sessionFile": "/Users/joey/.openclaw/agents/main/sessions/4dcd853a-6e6d-45af-977d-092f909a7a99.jsonl",
+      "sessionFile": "/Users/example/.openclaw/agents/main/sessions/4dcd853a-6e6d-45af-977d-092f909a7a99.jsonl",
       "provider": "openrouter",
       "model": "anthropic/claude-opus-4.7",
       "contextTokens": 1000000,
@@ -37,7 +37,7 @@
       "sessionKey": "agent:main:main",
       "provider": "openrouter",
       "model": "anthropic/claude-opus-4.7",
-      "workspaceDir": "/Users/joey/dev/red/workspace",
+      "workspaceDir": "/Users/example/dev/red/workspace",
       "bootstrapMaxChars": 32000,
       "bootstrapTotalMaxChars": 200000,
       "bootstrapTruncation": {
@@ -59,7 +59,7 @@
       "injectedWorkspaceFiles": [
         {
           "name": "AGENTS.md",
-          "path": "/Users/joey/dev/red/workspace/AGENTS.md",
+          "path": "/Users/example/dev/red/workspace/AGENTS.md",
           "missing": false,
           "rawChars": 4245,
           "injectedChars": 4245,
@@ -67,7 +67,7 @@
         },
         {
           "name": "SOUL.md",
-          "path": "/Users/joey/dev/red/workspace/SOUL.md",
+          "path": "/Users/example/dev/red/workspace/SOUL.md",
           "missing": false,
           "rawChars": 6772,
           "injectedChars": 6772,
@@ -75,7 +75,7 @@
         },
         {
           "name": "TOOLS.md",
-          "path": "/Users/joey/dev/red/workspace/TOOLS.md",
+          "path": "/Users/example/dev/red/workspace/TOOLS.md",
           "missing": false,
           "rawChars": 13263,
           "injectedChars": 13263,
@@ -83,7 +83,7 @@
         },
         {
           "name": "IDENTITY.md",
-          "path": "/Users/joey/dev/red/workspace/IDENTITY.md",
+          "path": "/Users/example/dev/red/workspace/IDENTITY.md",
           "missing": false,
           "rawChars": 930,
           "injectedChars": 930,
@@ -91,7 +91,7 @@
         },
         {
           "name": "USER.md",
-          "path": "/Users/joey/dev/red/workspace/USER.md",
+          "path": "/Users/example/dev/red/workspace/USER.md",
           "missing": false,
           "rawChars": 4475,
           "injectedChars": 4475,
@@ -99,7 +99,7 @@
         },
         {
           "name": "HEARTBEAT.md",
-          "path": "/Users/joey/dev/red/workspace/HEARTBEAT.md",
+          "path": "/Users/example/dev/red/workspace/HEARTBEAT.md",
           "missing": false,
           "rawChars": 1683,
           "injectedChars": 1683,
@@ -107,7 +107,7 @@
         },
         {
           "name": "BOOTSTRAP.md",
-          "path": "/Users/joey/dev/red/workspace/BOOTSTRAP.md",
+          "path": "/Users/example/dev/red/workspace/BOOTSTRAP.md",
           "missing": true,
           "rawChars": 0,
           "injectedChars": 0,
@@ -115,7 +115,7 @@
         },
         {
           "name": "MEMORY.md",
-          "path": "/Users/joey/dev/red/workspace/MEMORY.md",
+          "path": "/Users/example/dev/red/workspace/MEMORY.md",
           "missing": false,
           "rawChars": 23433,
           "injectedChars": 23433,

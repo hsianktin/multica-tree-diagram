@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/multica-ai/multica/server/internal/middleware"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -40,7 +39,7 @@ func seedDraftRestoreRaceFixture(t *testing.T, slug string) draftRestoreRaceFixt
 	t.Helper()
 	ctx := context.Background()
 
-	_, _ = testPool.Exec(ctx, testutil.DeleteWorkspaceBySlug, slug)
+	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
 
 	var wsID string
 	if err := testPool.QueryRow(ctx, `
@@ -111,7 +110,7 @@ func seedDraftRestoreRaceFixture(t *testing.T, slug string) draftRestoreRaceFixt
 	t.Cleanup(func() {
 		cleanupCtx := context.Background()
 		testPool.Exec(cleanupCtx, `DELETE FROM chat_draft_restore WHERE chat_session_id = $1`, sessionID)
-		testPool.Exec(cleanupCtx, testutil.DeleteWorkspaceByID, wsID)
+		testPool.Exec(cleanupCtx, `DELETE FROM workspace WHERE id = $1`, wsID)
 	})
 
 	return draftRestoreRaceFixture{workspaceID: wsID, chatSessionID: sessionID, taskID: taskID}

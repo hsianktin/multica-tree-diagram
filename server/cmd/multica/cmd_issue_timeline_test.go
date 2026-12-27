@@ -200,7 +200,7 @@ func TestTimelineDetail(t *testing.T) {
 			want:  "member:abcdefgh → (none)",
 		},
 		{
-			name:  "activity without from/to falls back to key=value",
+			name:  "task_completed carries no from/to and falls back",
 			entry: map[string]any{"type": "activity", "details": map[string]any{"task_id": "t1"}},
 			want:  "task_id=t1",
 		},
@@ -237,20 +237,17 @@ func TestTimelineDetail(t *testing.T) {
 func TestTimelineActorSystemWithoutIDRendersType(t *testing.T) {
 	var actors actorDisplayLookup
 
-	if got := timelineActor("system", "", "", actors, false); got != "system" {
+	if got := timelineActor("system", "", actors, false); got != "system" {
 		t.Fatalf("system actor = %q, want %q", got, "system")
 	}
-	if got := timelineActor("", "", "", actors, false); got != "" {
+	if got := timelineActor("", "", actors, false); got != "" {
 		t.Fatalf("empty actor = %q, want empty", got)
 	}
-	if got := timelineActor("member", "abcdefgh1234", "", actors, false); got != "member:abcdefgh" {
+	if got := timelineActor("member", "abcdefgh1234", actors, false); got != "member:abcdefgh" {
 		t.Fatalf("member actor = %q, want member:abcdefgh", got)
 	}
-	if got := timelineActor("member", "abcdefgh1234", "", actors, true); got != "member:abcdefgh1234" {
+	if got := timelineActor("member", "abcdefgh1234", actors, true); got != "member:abcdefgh1234" {
 		t.Fatalf("member actor with --full-id = %q, want the full id", got)
-	}
-	if got := timelineActor("member", "abcdefgh1234", "Former Member", actors, false); got != "member:Former Member" {
-		t.Fatalf("hydrated former member = %q, want member:Former Member", got)
 	}
 }
 
@@ -282,7 +279,9 @@ func TestWarnTimelineTruncated(t *testing.T) {
 func TestRunIssueTimelineReportsTruncationOnStderr(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/issues/MUL-6253/timeline":
+		case "/api/issues/MUL-6253":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "issue-uuid", "identifier": "MUL-6253"})
+		case "/api/issues/issue-uuid/timeline":
 			w.Header().Set("X-Timeline-Truncated", "activity")
 			_ = json.NewEncoder(w).Encode(timelineFixture())
 		default:
@@ -302,14 +301,12 @@ func TestRunIssueTimelineReportsTruncationOnStderr(t *testing.T) {
 	errR, errW, _ := os.Pipe()
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = outW, errW
-	outCh, errCh := make(chan []byte, 1), make(chan []byte, 1)
-	go func() { b, _ := io.ReadAll(outR); outCh <- b }()
-	go func() { b, _ := io.ReadAll(errR); errCh <- b }()
 	err := runIssueTimeline(cmd, []string{"MUL-6253"})
 	_ = outW.Close()
 	_ = errW.Close()
 	os.Stdout, os.Stderr = oldOut, oldErr
-	stdout, stderr := <-outCh, <-errCh
+	stdout, _ := io.ReadAll(outR)
+	stderr, _ := io.ReadAll(errR)
 	if err != nil {
 		t.Fatalf("runIssueTimeline: %v", err)
 	}
@@ -330,7 +327,9 @@ func TestRunIssueTimelineReportsTruncationOnStderr(t *testing.T) {
 func TestRunIssueTimelineSilentWhenNotTruncated(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/issues/MUL-6253/timeline":
+		case "/api/issues/MUL-6253":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "issue-uuid", "identifier": "MUL-6253"})
+		case "/api/issues/issue-uuid/timeline":
 			_ = json.NewEncoder(w).Encode(timelineFixture())
 		default:
 			http.NotFound(w, r)
@@ -349,20 +348,51 @@ func TestRunIssueTimelineSilentWhenNotTruncated(t *testing.T) {
 	errR, errW, _ := os.Pipe()
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = outW, errW
-	outCh, errCh := make(chan []byte, 1), make(chan []byte, 1)
-	go func() { b, _ := io.ReadAll(outR); outCh <- b }()
-	go func() { b, _ := io.ReadAll(errR); errCh <- b }()
 	err := runIssueTimeline(cmd, []string{"MUL-6253"})
 	_ = outW.Close()
 	_ = errW.Close()
 	os.Stdout, os.Stderr = oldOut, oldErr
-	<-outCh
-	stderr := <-errCh
+	_, _ = io.ReadAll(outR)
+	stderr, _ := io.ReadAll(errR)
 	if err != nil {
 		t.Fatalf("runIssueTimeline: %v", err)
 	}
 	if len(stderr) != 0 {
 		t.Fatalf("stderr = %q, want nothing when the response is complete", string(stderr))
+	}
+}
+
+// The help text is the discovery surface: this command is deliberately absent
+// from the runtime brief, so an agent only finds it by scanning `issue --help`
+// for the question it is trying to answer. These anchors are the contract.
+func TestIssueTimelineHelpCarriesDiscoveryContract(t *testing.T) {
+	if want := "how long it has been stuck"; !strings.Contains(issueTimelineCmd.Short, want) {
+		t.Errorf("timeline Short missing %q, got: %s", want, issueTimelineCmd.Short)
+	}
+
+	for _, want := range []string{
+		// Points back at the authoritative current state, so nobody
+		// reconstructs "now" from history.
+		"issue get",
+		"authoritative",
+		// Why comments alone cannot answer this.
+		"never a comment",
+		// The truncation caveat must be discoverable, not just printed.
+		"truncated",
+	} {
+		if !strings.Contains(issueTimelineCmd.Long, want) {
+			t.Errorf("timeline Long missing %q, got:\n%s", want, issueTimelineCmd.Long)
+		}
+	}
+
+	// The action list must stay honest about what the server actually writes;
+	// omitting the task events is what made the first cut of this command
+	// misdescribe --activity-only.
+	help := issueTimelineCmd.Flags().FlagUsages()
+	for _, want := range []string{"task_completed", "task_failed", "status_changed", "Implies --activity-only"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("timeline rendered flag help missing %q, got:\n%s", want, help)
+		}
 	}
 }
 
@@ -385,7 +415,13 @@ func TestRunIssueTimelineRequestsFlatShapeAndFilters(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPaths = append(gotPaths, r.URL.Path)
 		switch r.URL.Path {
-		case "/api/issues/MUL-6253/timeline":
+		case "/api/issues/MUL-6253":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":         "issue-uuid",
+				"identifier": "MUL-6253",
+				"title":      "timeline CLI",
+			})
+		case "/api/issues/issue-uuid/timeline":
 			gotRawQuery = r.URL.RawQuery
 			_ = json.NewEncoder(w).Encode(timelineFixture())
 		default:
@@ -405,12 +441,10 @@ func TestRunIssueTimelineRequestsFlatShapeAndFilters(t *testing.T) {
 	old := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
-	drainCh := make(chan []byte, 1)
-	go func() { b, _ := io.ReadAll(r); drainCh <- b }()
 	err := runIssueTimeline(cmd, []string{"MUL-6253"})
 	_ = w.Close()
 	os.Stdout = old
-	out := <-drainCh
+	out, _ := io.ReadAll(r)
 	if err != nil {
 		t.Fatalf("runIssueTimeline: %v", err)
 	}
@@ -418,9 +452,8 @@ func TestRunIssueTimelineRequestsFlatShapeAndFilters(t *testing.T) {
 	if gotRawQuery != "" {
 		t.Fatalf("timeline query = %q, want empty (any pagination param changes the response shape)", gotRawQuery)
 	}
-	// The endpoint takes the key, so no resolve GET precedes it (MUL-11037).
-	want := []string{"/api/issues/MUL-6253/timeline"}
-	if strings.Join(gotPaths, ",") != strings.Join(want, ",") {
+	want := []string{"/api/issues/MUL-6253", "/api/issues/issue-uuid/timeline"}
+	if len(gotPaths) != len(want) || gotPaths[0] != want[0] || gotPaths[1] != want[1] {
 		t.Fatalf("paths = %v, want %v", gotPaths, want)
 	}
 
@@ -436,7 +469,9 @@ func TestRunIssueTimelineRequestsFlatShapeAndFilters(t *testing.T) {
 func TestRunIssueTimelineEmptyResultPrintsEmptyJSONArray(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/issues/MUL-6253/timeline":
+		case "/api/issues/MUL-6253":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "issue-uuid", "identifier": "MUL-6253"})
+		case "/api/issues/issue-uuid/timeline":
 			_ = json.NewEncoder(w).Encode([]map[string]any{})
 		default:
 			http.NotFound(w, r)
@@ -454,12 +489,10 @@ func TestRunIssueTimelineEmptyResultPrintsEmptyJSONArray(t *testing.T) {
 	old := os.Stdout
 	r, w, _ := os.Pipe()
 	os.Stdout = w
-	drainCh := make(chan []byte, 1)
-	go func() { b, _ := io.ReadAll(r); drainCh <- b }()
 	err := runIssueTimeline(cmd, []string{"MUL-6253"})
 	_ = w.Close()
 	os.Stdout = old
-	out := <-drainCh
+	out, _ := io.ReadAll(r)
 	if err != nil {
 		t.Fatalf("runIssueTimeline: %v", err)
 	}
@@ -470,24 +503,5 @@ func TestRunIssueTimelineEmptyResultPrintsEmptyJSONArray(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("entries = %v, want empty", entries)
-	}
-}
-
-func TestIssueTimelineTableKeepsTimeZones(t *testing.T) {
-	entries := []map[string]any{
-		{"created_at": "2026-10-30T13:15:22.123Z"},
-		{"created_at": "2026-10-30T21:15:22+08:00"},
-	}
-	out, err := captureStdout(t, func() error {
-		printIssueTimelineTable(entries, actorDisplayLookup{}, false)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"2026-10-30T13:15Z", "2026-10-30T21:15+08:00"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q in timeline:\n%s", want, out)
-		}
 	}
 }

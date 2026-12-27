@@ -29,9 +29,8 @@ const originTelegramChat = "telegram_chat"
 
 // NewTelegramResolverSet assembles the Telegram ResolverSet. Pass a nil
 // replier to disable outbound verdict notices; typing (sendChatAction) is
-// enabled when deps carry a decrypter. A nil media resolver (no object
-// storage) ingests photos and files as their placeholder text only.
-func NewTelegramResolverSet(q *db.Queries, tx engine.TxStarter, replier engine.OutboundReplier, typing engine.TypingNotifier, media engine.MediaResolver) engine.ResolverSet {
+// enabled when deps carry a decrypter.
+func NewTelegramResolverSet(q *db.Queries, tx engine.TxStarter, replier engine.OutboundReplier, typing engine.TypingNotifier) engine.ResolverSet {
 	return engine.ResolverSet{
 		Installation: &installationResolver{q: q},
 		Identity:     &identityResolver{q: q},
@@ -41,7 +40,6 @@ func NewTelegramResolverSet(q *db.Queries, tx engine.TxStarter, replier engine.O
 			Direct:   "Telegram direct message",
 			Fallback: "Telegram chat",
 		})},
-		Media:      media,
 		Audit:      &auditor{q: q},
 		Replier:    replier,
 		Typing:     typing,
@@ -126,32 +124,6 @@ func (r *installationResolver) ResolveInstallation(ctx context.Context, msg chan
 		Active:          inst.Status == "active",
 		Platform:        inst,
 	}, nil
-}
-
-// ---- chat id change ----
-
-// ChatMover moves the conversation a bot has in one chat to another chat id.
-type ChatMover func(ctx context.Context, botID, fromChatID, toChatID string) error
-
-// NewChatMover builds the ChatMover on the channel_* tables.
-func NewChatMover(q *db.Queries) ChatMover {
-	return func(ctx context.Context, botID, fromChatID, toChatID string) error {
-		inst, err := q.GetChannelInstallationByAppID(ctx, db.GetChannelInstallationByAppIDParams{
-			ChannelType: string(TypeTelegram), AppID: botID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("telegram: move chat: %w", err)
-		}
-		if _, err := q.MoveChannelChat(ctx, db.MoveChannelChatParams{
-			InstallationID: inst.ID, OldChatID: fromChatID, NewChatID: toChatID,
-		}); err != nil {
-			return fmt.Errorf("telegram: move chat: %w", err)
-		}
-		return nil
-	}
 }
 
 // ---- identity ----
@@ -255,7 +227,7 @@ func (r *sessionBinder) StartSession(ctx context.Context, p engine.StartSessionP
 			BindingKey: bindingKey, BindingConfig: config, ChatType: p.Message.Source.ChatType,
 		},
 		Initiator: p.Sender,
-		Body:      p.Message.Text, CommandText: p.Message.CommandText, MessageID: p.Message.MessageID, ThreadID: replyThread,
+		Body:      p.Message.Text, MessageID: p.Message.MessageID, ThreadID: replyThread,
 		ClaimToken: p.ClaimToken, MediaPendingSeconds: p.MediaPendingSeconds,
 		PersistMessage: p.PersistMessage, HistoryBoundaryPending: p.HistoryBoundaryPending,
 		BeforeCommit: p.BeforeCommit,
@@ -291,18 +263,12 @@ func (r *sessionBinder) AppendMessage(ctx context.Context, p engine.AppendParams
 }
 
 func (r *sessionBinder) BindMedia(ctx context.Context, p engine.BindMediaParams) (engine.BindMediaResult, error) {
-	// The issue fields carry /issue's files onto the issue it created; without
-	// them they bind to the chat message only.
 	in := engine.BindMediaInput{
-		MessageID:            p.MessageID,
-		SessionID:            p.SessionID,
-		WorkspaceID:          p.WorkspaceID,
-		Sender:               p.Sender,
-		IssueID:              p.IssueID,
-		IssueDescriptionBase: p.IssueDescriptionBase,
-		IssueCommandText:     p.IssueCommandText,
-		Body:                 p.Body,
-		MediaRefs:            p.MediaRefs,
+		MessageID:   p.MessageID,
+		SessionID:   p.SessionID,
+		WorkspaceID: p.WorkspaceID,
+		Sender:      p.Sender,
+		MediaRefs:   p.MediaRefs,
 	}
 	if richer, ok := r.session.(interface {
 		BindMediaRefsWithResult(context.Context, engine.BindMediaInput) (engine.BindMediaResult, error)
@@ -350,7 +316,7 @@ func NewTypingNotifier(decrypt Decrypter, apiBase string, client *http.Client, l
 	return &typingNotifier{decrypt: decrypt, apiBase: apiBase, client: client, logger: logger}
 }
 
-func (n *typingNotifier) OnIngested(ctx context.Context, inst engine.ResolvedInstallation, msg channel.InboundMessage, sessionID pgtype.UUID, chatMessageID pgtype.UUID) {
+func (n *typingNotifier) OnIngested(ctx context.Context, inst engine.ResolvedInstallation, msg channel.InboundMessage, sessionID pgtype.UUID) {
 	row, ok := inst.Platform.(db.ChannelInstallation)
 	if !ok {
 		return
@@ -373,5 +339,4 @@ func (n *typingNotifier) OnIngested(ctx context.Context, inst engine.ResolvedIns
 	}
 }
 
-func (n *typingNotifier) OnSettled(ctx context.Context, sessionID pgtype.UUID, scope engine.TypingSettlement) {
-}
+func (n *typingNotifier) OnSettled(ctx context.Context, sessionID pgtype.UUID) {}

@@ -25,26 +25,11 @@ import (
 )
 
 type fakeTelegramOutboundQueries struct {
-	// Routing is faked; reply-delivery ownership is not. Every query the
-	// ownership state machine runs is the real generated one, against the test
-	// database. An in-memory stand-in for that state machine is a second
-	// implementation of it: the first version of this feature had one, it
-	// disagreed with the SQL about a single column, and the whole suite passed
-	// while the final answer never reached Telegram.
-	*db.Queries
-
 	deliveryErr   error
 	channelOrigin bool
 	binding       db.ChannelChatSessionBinding
 	bindings      map[[16]byte]db.ChannelChatSessionBinding
 	installation  db.ChannelInstallation
-	// attachments is what the reply's assistant message has bound to it; the
-	// attachment hop reads it instead of the real attachment table.
-	attachments []db.Attachment
-}
-
-func (f *fakeTelegramOutboundQueries) ListAttachmentsByChatMessage(context.Context, db.ListAttachmentsByChatMessageParams) ([]db.Attachment, error) {
-	return f.attachments, nil
 }
 
 func (f *fakeTelegramOutboundQueries) GetChannelTaskDelivery(_ context.Context, taskID pgtype.UUID) (db.ChannelTaskDelivery, error) {
@@ -119,7 +104,6 @@ func sendTerminalReplySynchronouslyForTest(ctx context.Context, o *Outbound, e e
 
 func telegramTestBinding(chatID int64) db.ChannelChatSessionBinding {
 	return db.ChannelChatSessionBinding{
-		ID:             telegramTestUUID(byte(chatID)),
 		InstallationID: telegramTestUUID(1),
 		ChannelChatID:  strconv.FormatInt(chatID, 10),
 		Config:         []byte(fmt.Sprintf(`{"chat_id":"%d"}`, chatID)),
@@ -127,23 +111,9 @@ func telegramTestBinding(chatID int64) db.ChannelChatSessionBinding {
 	}
 }
 
-func newTelegramOutboundQueries(t *testing.T) *fakeTelegramOutboundQueries {
-	t.Helper()
-	if testPool == nil {
-		t.Skip("reply-delivery ownership runs real SQL; start this checkout's environment and run via make test")
-	}
-	// Cases in this package reuse fixed task ids, and a turn id is a task id,
-	// so rows left by an earlier case would collide. Scoped to this
-	// installation rather than the whole table: other packages run alongside
-	// this one against the same database.
-	if _, err := testPool.Exec(context.Background(),
-		`DELETE FROM channel_reply_delivery WHERE installation_id = $1`, telegramTestUUID(1)); err != nil {
-		t.Fatalf("reset channel_reply_delivery: %v", err)
-	}
+func newTelegramOutboundQueries() *fakeTelegramOutboundQueries {
 	return &fakeTelegramOutboundQueries{
-		Queries: db.New(testPool),
 		binding: db.ChannelChatSessionBinding{
-			ID:             telegramTestUUID(7),
 			InstallationID: telegramTestUUID(1),
 			ChannelChatID:  "42",
 			Config:         []byte(`{"chat_id":"42"}`),
@@ -158,7 +128,7 @@ func newTelegramOutboundQueries(t *testing.T) *fakeTelegramOutboundQueries {
 }
 
 func TestResolveTargetFailsClosedWhenDeliveryLookupFails(t *testing.T) {
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.deliveryErr = errors.New("database unavailable")
 	o := NewOutbound(q, nil, "", nil, nil)
 
@@ -168,7 +138,7 @@ func TestResolveTargetFailsClosedWhenDeliveryLookupFails(t *testing.T) {
 }
 
 func TestResolveTargetSkipsDirectTaskOnBoundTelegramSession(t *testing.T) {
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	o := NewOutbound(q, nil, "", nil, nil)
 
 	target, err := o.resolveTarget(context.Background(), telegramTestEvent(), false)
@@ -181,7 +151,7 @@ func TestResolveTargetSkipsDirectTaskOnBoundTelegramSession(t *testing.T) {
 }
 
 func TestResolveTargetDeliversChannelTaskReply(t *testing.T) {
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, "", nil, nil)
 
@@ -195,7 +165,7 @@ func TestResolveTargetDeliversChannelTaskReply(t *testing.T) {
 }
 
 func TestResolveTargetIsolatesConcurrentTasksInOneSession(t *testing.T) {
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, "", nil, nil)
 
@@ -244,7 +214,7 @@ func TestOutboundStreamsBySendingThenEditingTheSameQuotedMessage(t *testing.T) {
 		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		requests = append(requests, requestRecord{method: method, body: body})
 		w.Header().Set("Content-Type", "application/json")
-		if method == "sendRichMessage" {
+		if method == "sendMessage" {
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":99,"chat":{"id":42,"type":"private"},"date":0,"text":"hello"}}`))
 			return
 		}
@@ -252,14 +222,13 @@ func TestOutboundStreamsBySendingThenEditingTheSameQuotedMessage(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	taskID := telegramTestEvent().TaskID
 	partial := events.Event{
-		TaskID:        taskID,
-		ChatSessionID: telegramTestEvent().ChatSessionID,
-		Type:          protocol.EventTaskMessage,
+		TaskID: taskID,
+		Type:   protocol.EventTaskMessage,
 		Payload: protocol.TaskMessagePayload{
 			TaskID:  taskID,
 			Type:    "text",
@@ -268,7 +237,7 @@ func TestOutboundStreamsBySendingThenEditingTheSameQuotedMessage(t *testing.T) {
 	}
 
 	o.handleTaskMessage(partial)
-	if len(requests) != 1 || requests[0].method != "sendRichMessage" {
+	if len(requests) != 1 || requests[0].method != "sendMessage" {
 		t.Fatalf("first partial requests = %+v", requests)
 	}
 	reply, ok := requests[0].body["reply_parameters"].(map[string]any)
@@ -291,7 +260,7 @@ func TestOutboundStreamsBySendingThenEditingTheSameQuotedMessage(t *testing.T) {
 	if len(requests) != 2 || requests[1].method != "editMessageText" {
 		t.Fatalf("second partial requests = %+v", requests)
 	}
-	if requests[1].body["message_id"] != float64(99) || sentText(requests[1].body) != "hello world" {
+	if requests[1].body["message_id"] != float64(99) || requests[1].body["text"] != "hello world" {
 		t.Fatalf("second partial body = %#v", requests[1].body)
 	}
 
@@ -310,7 +279,7 @@ func TestOutboundStreamsBySendingThenEditingTheSameQuotedMessage(t *testing.T) {
 	if len(requests) != 3 || requests[2].method != "editMessageText" {
 		t.Fatalf("final requests = %+v", requests)
 	}
-	if requests[2].body["message_id"] != float64(99) || sentText(requests[2].body) != "hello world!" {
+	if requests[2].body["message_id"] != float64(99) || requests[2].body["text"] != "hello world!" {
 		t.Fatalf("final body = %#v", requests[2].body)
 	}
 	if _, exists := o.streams[taskID]; exists {
@@ -327,14 +296,14 @@ func TestOutboundThrottlesConcurrentTasksPerChat(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	first := telegramTestEvent().TaskID
 	second := "00000000-0000-0000-0000-000000000005"
 	for _, taskID := range []string{first, second} {
 		o.handleTaskMessage(events.Event{
-			TaskID: taskID, ChatSessionID: telegramTestEvent().ChatSessionID, Type: protocol.EventTaskMessage,
+			TaskID: taskID, Type: protocol.EventTaskMessage,
 			Payload: protocol.TaskMessagePayload{TaskID: taskID, Type: "text", Content: taskID},
 		})
 	}
@@ -350,7 +319,7 @@ func TestOutboundThrottlesConcurrentTasksPerChat(t *testing.T) {
 }
 
 func TestOutboundCancellationClearsStateAndKeepsPartialMessage(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	taskID := telegramTestEvent().TaskID
 	o.mu.Lock()
 	schedule := o.retainChatLocked("bot-a", 42)
@@ -359,7 +328,7 @@ func TestOutboundCancellationClearsStateAndKeepsPartialMessage(t *testing.T) {
 
 	bus := events.New()
 	o.Register(bus)
-	bus.Publish(events.Event{Type: protocol.EventTaskCancelled, TaskID: taskID, ChatSessionID: telegramTestEvent().ChatSessionID})
+	bus.Publish(events.Event{Type: protocol.EventTaskCancelled, TaskID: taskID})
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -372,7 +341,7 @@ func TestOutboundCancellationClearsStateAndKeepsPartialMessage(t *testing.T) {
 }
 
 func TestOutboundRetainsScheduleAcrossSequentialTasks(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 
@@ -388,7 +357,7 @@ func TestOutboundRetainsScheduleAcrossSequentialTasks(t *testing.T) {
 }
 
 func TestOutboundExpiresIdleScheduleAfterTTL(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 
@@ -405,7 +374,7 @@ func TestOutboundExpiresIdleScheduleAfterTTL(t *testing.T) {
 }
 
 func TestOutboundCancellationPreservesActiveRetryAfter(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 	taskID := telegramTestEvent().TaskID
@@ -421,7 +390,7 @@ func TestOutboundCancellationPreservesActiveRetryAfter(t *testing.T) {
 	o.streams[taskID] = &streamState{chatID: 42, schedule: schedule}
 	o.mu.Unlock()
 
-	o.handleTaskCancelled(events.Event{Type: protocol.EventTaskCancelled, TaskID: taskID, ChatSessionID: telegramTestEvent().ChatSessionID})
+	o.handleTaskCancelled(events.Event{Type: protocol.EventTaskCancelled, TaskID: taskID})
 
 	o.mu.Lock()
 	reused := o.retainChatLocked("bot-a", 42)
@@ -432,7 +401,7 @@ func TestOutboundCancellationPreservesActiveRetryAfter(t *testing.T) {
 }
 
 func TestOutboundChatScheduleCacheIsBounded(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 
@@ -449,7 +418,7 @@ func TestOutboundChatScheduleCacheIsBounded(t *testing.T) {
 }
 
 func TestOutboundIdleSchedulePreservesBackoffBeyondTTL(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 
@@ -471,7 +440,7 @@ func TestOutboundIdleSchedulePreservesBackoffBeyondTTL(t *testing.T) {
 }
 
 func TestOutboundCapacityPruningPreservesActiveBackoff(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 
@@ -491,7 +460,7 @@ func TestOutboundCapacityPruningPreservesActiveBackoff(t *testing.T) {
 	protected.mu.Lock()
 	protected.setBackoffTill(current.Add(time.Hour))
 	protected.mu.Unlock()
-	current = current.Add(privateEditInterval)
+	current = current.Add(editInterval)
 
 	o.mu.Lock()
 	for chatID := int64(maxChatSchedules + 1); chatID <= maxChatSchedules+20; chatID++ {
@@ -521,14 +490,14 @@ func TestOutboundCapacityEvictionPreservesRecentChatCooldown(t *testing.T) {
 		backoffFor time.Duration
 		wantRoom   bool
 	}{
-		{name: "cooldown without retry after", idleFor: privateEditInterval - time.Millisecond},
-		{name: "retry after shorter than cooldown", idleFor: privateEditInterval / 2, backoffFor: privateEditInterval / 4},
-		{name: "cooldown elapsed", idleFor: privateEditInterval, backoffFor: time.Second, wantRoom: true},
+		{name: "cooldown without retry after", idleFor: editInterval - time.Millisecond},
+		{name: "retry after shorter than cooldown", idleFor: time.Second, backoffFor: time.Second},
+		{name: "cooldown elapsed", idleFor: editInterval, backoffFor: time.Second, wantRoom: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+			o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 			candidateKey := chatScheduleKey{botKey: "bot-a", chatID: 1}
 			candidate := &chatSchedule{key: candidateKey, idleSince: current.Add(-tt.idleFor)}
 			if tt.backoffFor > 0 {
@@ -557,7 +526,7 @@ func TestOutboundCapacityEvictionPreservesRecentChatCooldown(t *testing.T) {
 }
 
 func TestOutboundManyActiveBackoffsKeepTotalScheduleCacheBounded(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 
@@ -574,7 +543,7 @@ func TestOutboundManyActiveBackoffsKeepTotalScheduleCacheBounded(t *testing.T) {
 		o.mu.Lock()
 		o.releaseChatLocked(schedule, chatID)
 		o.mu.Unlock()
-		current = current.Add(privateEditInterval)
+		current = current.Add(editInterval)
 	}
 	o.mu.Lock()
 	got := len(o.chats)
@@ -590,7 +559,7 @@ func TestOutboundManyActiveBackoffsKeepTotalScheduleCacheBounded(t *testing.T) {
 }
 
 func TestOutboundCompressedChatInheritsBotFallback(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.now = func() time.Time { return current }
 	backoffTill := current.Add(time.Hour)
@@ -605,7 +574,7 @@ func TestOutboundCompressedChatInheritsBotFallback(t *testing.T) {
 		o.mu.Lock()
 		o.releaseChatLocked(schedule, chatID)
 		o.mu.Unlock()
-		current = current.Add(privateEditInterval)
+		current = current.Add(editInterval)
 	}
 	o.mu.Lock()
 	newSchedule := o.retainChatLocked("bot-a", maxChatSchedules+1)
@@ -632,7 +601,7 @@ func TestOutboundCompressedChatInheritsBotFallback(t *testing.T) {
 }
 
 func TestOutboundExpiredBotFallbackIsRemoved(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.mu.Lock()
 	o.botFallbackBackoff["bot-a"] = current.Add(time.Minute)
@@ -651,7 +620,7 @@ func TestOutboundExpiredBotFallbackIsRemoved(t *testing.T) {
 }
 
 func TestOutboundBotFallbackDoesNotThrottleAnotherInstallation(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	o.mu.Lock()
 	o.botFallbackBackoff["bot-a"] = current.Add(time.Hour)
@@ -683,7 +652,7 @@ func TestOutboundCompletionWaitsForRetryAfterBackoff(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
@@ -696,7 +665,7 @@ func TestOutboundCompletionWaitsForRetryAfterBackoff(t *testing.T) {
 	}
 	taskID := telegramTestEvent().TaskID
 	partial := events.Event{
-		TaskID: taskID, ChatSessionID: telegramTestEvent().ChatSessionID, Type: protocol.EventTaskMessage,
+		TaskID: taskID, Type: protocol.EventTaskMessage,
 		Payload: protocol.TaskMessagePayload{TaskID: taskID, Type: "text", Content: "hello"},
 	}
 	o.handleTaskMessage(partial)
@@ -711,7 +680,7 @@ func TestOutboundCompletionWaitsForRetryAfterBackoff(t *testing.T) {
 	if err := sendTerminalReplySynchronouslyForTest(context.Background(), o, done); err != nil {
 		t.Fatalf("finish chat after 429: %v", err)
 	}
-	if strings.Join(methods, ",") != "sendRichMessage,editMessageText,editMessageText" {
+	if strings.Join(methods, ",") != "sendMessage,editMessageText,editMessageText" {
 		t.Fatalf("methods = %v", methods)
 	}
 	if len(waited) != 1 || waited[0] != 2*time.Second {
@@ -728,7 +697,7 @@ func TestOutboundTerminalWorkerDeliversLongMultiChunkReply(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
@@ -771,7 +740,7 @@ func TestOutboundTerminalDeliveryHasNoFixedRetryAfterBudget(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
@@ -810,7 +779,7 @@ func TestOutboundChatDoneDoesNotBlockRealtimeFanout(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -888,7 +857,7 @@ func TestOutboundLegacyLaneCollisionDoesNotBlockAnotherSession(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	q.bindings = map[[16]byte]db.ChannelChatSessionBinding{
 		{15: 2}: telegramTestBinding(42),
@@ -925,12 +894,14 @@ func TestOutboundSameSessionSecondReplyCannotOvertakeFirst(t *testing.T) {
 	var firstOnce sync.Once
 	var secondOnce sync.Once
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
+		var body struct {
+			Text string `json:"text"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if sentText(body) == "first" {
+		if body.Text == "first" {
 			firstOnce.Do(func() { close(firstStarted) })
 			<-releaseFirst
-		} else if sentText(body) == "second" {
+		} else if body.Text == "second" {
 			secondOnce.Do(func() { close(secondStarted) })
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -938,7 +909,7 @@ func TestOutboundSameSessionSecondReplyCannotOvertakeFirst(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -992,7 +963,7 @@ func TestOutboundBackoffSessionsDoNotExhaustWorkers(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	q.bindings = make(map[[16]byte]db.ChannelChatSessionBinding)
 	for i := byte(1); i <= terminalWorkerCount+2; i++ {
@@ -1051,7 +1022,7 @@ func TestOutboundShutdownAbandonsQueuedRetryWaitingAndInflightJobs(t *testing.T)
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	q.bindings = map[[16]byte]db.ChannelChatSessionBinding{
 		{15: 2}: telegramTestBinding(42),
@@ -1094,9 +1065,11 @@ func TestOutboundRetryResumesAtFailedChunkWithoutRepeatingSuccess(t *testing.T) 
 	var sequence []byte
 	var requests atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
+		var body struct {
+			Text string `json:"text"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		sequence = append(sequence, sentText(body)[0])
+		sequence = append(sequence, body.Text[0])
 		request := requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if request == 2 {
@@ -1107,7 +1080,7 @@ func TestOutboundRetryResumesAtFailedChunkWithoutRepeatingSuccess(t *testing.T) 
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	current := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
@@ -1130,7 +1103,7 @@ func TestOutboundRetryResumesAtFailedChunkWithoutRepeatingSuccess(t *testing.T) 
 }
 
 func TestOutboundTerminalSchedulerPreservesSessionFIFO(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	first := telegramTestEvent()
 	second := telegramTestEvent()
 	second.TaskID = "00000000-0000-0000-0000-000000000005"
@@ -1153,7 +1126,7 @@ func TestOutboundTerminalSchedulerPreservesSessionFIFO(t *testing.T) {
 }
 
 func TestOutboundRejectsSixtyFifthQueuedTerminalReply(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	for i := byte(0); i < maxQueuedTerminalReplies; i++ {
 		sessionByte := i/byte(maxQueuedTerminalRepliesPerSession) + 1
 		o.enqueueTerminalReply(telegramTestEventFor(sessionByte, i+20, "queued"))
@@ -1171,7 +1144,7 @@ func TestOutboundRejectsSixtyFifthQueuedTerminalReply(t *testing.T) {
 }
 
 func TestOutboundRejectsNinthQueuedTerminalReplyInSession(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	for i := byte(0); i < maxQueuedTerminalRepliesPerSession; i++ {
 		o.enqueueTerminalReply(telegramTestEventFor(3, i+20, "queued"))
 	}
@@ -1187,7 +1160,7 @@ func TestOutboundRejectsNinthQueuedTerminalReplyInSession(t *testing.T) {
 }
 
 func TestOutboundRejectsTerminalReplyBeyondByteLimit(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	e := telegramTestEventFor(3, 2, strings.Repeat("x", maxQueuedTerminalReplyBytes+1))
 	o.enqueueTerminalReply(e)
 
@@ -1201,7 +1174,7 @@ func TestOutboundRejectsTerminalReplyBeyondByteLimit(t *testing.T) {
 }
 
 func TestOutboundCompletedTerminalReplyReleasesCapacityImmediately(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	e := telegramTestEventFor(3, 2, "reply")
 	o.enqueueTerminalReply(e)
 
@@ -1227,7 +1200,7 @@ func TestOutboundCompletedTerminalReplyReleasesCapacityImmediately(t *testing.T)
 }
 
 func TestOutboundShutdownClearsTerminalReplyCapacity(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	o.enqueueTerminalReply(telegramTestEventFor(3, 2, "first"))
 	o.enqueueTerminalReply(telegramTestEventFor(7, 5, "second"))
 	o.stopTerminalScheduler()
@@ -1245,7 +1218,7 @@ func TestOutboundShutdownClearsTerminalReplyCapacity(t *testing.T) {
 func TestOutboundRejectedTerminalReplyReleasesStreamSchedule(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, logger)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, logger)
 	e := telegramTestEventFor(3, 2, "rejected")
 	schedule := &chatSchedule{key: chatScheduleKey{botKey: "bot", chatID: 42}, refs: 1}
 	o.streams[e.TaskID] = &streamState{chatID: 42, schedule: schedule}
@@ -1266,50 +1239,30 @@ func TestOutboundRejectedTerminalReplyReleasesStreamSchedule(t *testing.T) {
 	}
 }
 
-// An empty completion has no answer to deliver, but it still ends the turn: it
-// releases local state at once and queues the close that stops a late text
-// frame from reopening the reply. The close is a database write, so it runs on
-// a worker rather than on the synchronous bus.
-func TestOutboundEmptyTerminalReplyClearsStreamAndQueuesTheClose(t *testing.T) {
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, nil)
+func TestOutboundEmptyTerminalReplySkipsQueueAndClearsStream(t *testing.T) {
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, nil)
 	e := telegramTestEventFor(3, 2, "")
 	schedule := &chatSchedule{key: chatScheduleKey{botKey: "bot", chatID: 42}, refs: 1}
 	o.streams[e.TaskID] = &streamState{chatID: 42, schedule: schedule}
 	o.chats[schedule.key] = schedule
 
 	o.enqueueTerminalReply(e)
+	o.terminalMu.Lock()
+	count := o.queuedTerminalReplyCount
+	o.terminalMu.Unlock()
 	o.mu.Lock()
 	_, streamExists := o.streams[e.TaskID]
 	refs := schedule.refs
 	o.mu.Unlock()
-	if streamExists || refs != 0 {
-		t.Fatalf("empty reply left local state behind: stream=%v schedule refs=%d", streamExists, refs)
-	}
-
-	o.terminalMu.Lock()
-	queued := o.terminalSessions[e.ChatSessionID]
-	o.terminalMu.Unlock()
-	if queued == nil || len(queued.queue) != 1 {
-		t.Fatalf("empty reply did not queue its close: %+v", queued)
-	}
-	reply := queued.queue[0]
-	if reply.kind != terminalKindClose || reply.settleReason != "empty_reply" {
-		t.Fatalf("queued reply is not a close: kind=%v reason=%q", reply.kind, reply.settleReason)
-	}
-	if reply.byteSize != 0 {
-		t.Fatalf("empty reply charged %d bytes to the queue budget", reply.byteSize)
-	}
-
-	// The close must settle the reply without asking Telegram for anything.
-	if result := o.sendNextTerminalRequest(context.Background(), reply); !result.done || result.err != nil {
-		t.Fatalf("close did not settle: %+v", result)
+	if count != 0 || streamExists || refs != 0 {
+		t.Fatalf("empty reply count=%d stream=%v schedule refs=%d", count, streamExists, refs)
 	}
 }
 
 func TestOutboundInvalidTerminalReplyIdentityFailsFast(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	o := NewOutbound(newTelegramOutboundQueries(t), nil, "", nil, logger)
+	o := NewOutbound(newTelegramOutboundQueries(), nil, "", nil, logger)
 	e := telegramTestEvent()
 	e.TaskID = "invalid-task"
 	e.ChatSessionID = "invalid-session"
@@ -1325,54 +1278,6 @@ func TestOutboundInvalidTerminalReplyIdentityFailsFast(t *testing.T) {
 	}
 }
 
-// countingDeliveryQueries counts the lookups that ask whether a run answers a
-// Telegram message. Nothing else is reachable for a run that does not.
-type countingDeliveryQueries struct {
-	outboundQueries
-	lookups int
-}
-
-func (q *countingDeliveryQueries) GetChannelTaskDelivery(context.Context, pgtype.UUID) (db.ChannelTaskDelivery, error) {
-	q.lookups++
-	return db.ChannelTaskDelivery{}, pgx.ErrNoRows
-}
-
-// Every run on the server publishes these events, and most of them work on
-// issues. Those must cost no query per line of output, and a failed or
-// cancelled one is not a fault in the Telegram integration.
-func TestOutboundIgnoresRunsOutsideAChat(t *testing.T) {
-	var logs bytes.Buffer
-	q := &countingDeliveryQueries{}
-	o := NewOutbound(q, nil, "", nil, slog.New(slog.NewTextHandler(&logs, nil)))
-	bus := events.New()
-	o.Register(bus)
-
-	const taskID = "0199a4e8-22ce-7b01-bba5-000000000001"
-	publish := func(eventType, chatSessionID string, payload any) {
-		bus.Publish(events.Event{Type: eventType, TaskID: taskID, ChatSessionID: chatSessionID, Payload: payload})
-	}
-	text := protocol.TaskMessagePayload{TaskID: taskID, Type: "text", Content: "working on it"}
-	for range 3 {
-		publish(protocol.EventTaskMessage, "", text)
-		publish(protocol.EventTaskMessage, "", protocol.TaskMessagePayload{TaskID: taskID, Type: "tool_use", Tool: "Bash"})
-	}
-	publish(protocol.EventTaskFailed, "", map[string]any{"task_id": taskID, "retry_pending": false})
-	publish(protocol.EventTaskCancelled, "", map[string]any{"task_id": taskID})
-
-	if q.lookups != 0 {
-		t.Errorf("an issue run cost %d delivery lookups, want 0", q.lookups)
-	}
-	if logs.Len() != 0 {
-		t.Errorf("an issue run was logged: %s", logs.String())
-	}
-
-	// A chat run still has to be looked up: it may have come from Telegram.
-	publish(protocol.EventTaskMessage, "0199a4e8-22ce-7b01-bba5-000000000002", text)
-	if q.lookups != 1 {
-		t.Errorf("a chat run cost %d delivery lookups, want 1", q.lookups)
-	}
-}
-
 func TestOutboundTerminalReplyUsesPayloadTaskIDFromProductionEvent(t *testing.T) {
 	delivered := make(chan struct{})
 	var deliveredOnce sync.Once
@@ -1383,7 +1288,7 @@ func TestOutboundTerminalReplyUsesPayloadTaskIDFromProductionEvent(t *testing.T)
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1414,7 +1319,7 @@ func TestOutboundRetryPendingFailureCleansStreamWithoutNotice(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	taskID := telegramTestEvent().TaskID
@@ -1424,7 +1329,7 @@ func TestOutboundRetryPendingFailureCleansStreamWithoutNotice(t *testing.T) {
 	o.mu.Unlock()
 
 	o.handleTaskFailed(events.Event{
-		Type: protocol.EventTaskFailed, TaskID: taskID, ChatSessionID: telegramTestEvent().ChatSessionID,
+		Type: protocol.EventTaskFailed, TaskID: taskID,
 		Payload: map[string]any{"retry_pending": true},
 	})
 
@@ -1448,45 +1353,14 @@ func TestOutboundTerminalFailureSendsNotice(t *testing.T) {
 	}))
 	defer api.Close()
 
-	q := newTelegramOutboundQueries(t)
+	q := newTelegramOutboundQueries()
 	q.channelOrigin = true
 	o := NewOutbound(q, nil, api.URL, api.Client(), nil)
 	e := telegramTestEvent()
 	e.Type = protocol.EventTaskFailed
 	e.Payload = map[string]any{"retry_pending": false}
 	o.handleTaskFailed(e)
-	// The notice is terminal work now: it waits for the turn's lease like the
-	// answer does, so it is delivered by the queue rather than inline.
-	drainTerminalQueueForTest(t, o, e.ChatSessionID)
 	if requests != 1 {
 		t.Fatalf("terminal failure requests = %d, want 1", requests)
-	}
-}
-
-// drainTerminalQueueForTest runs one session's queued terminal work to
-// completion, the way the workers would.
-func drainTerminalQueueForTest(t *testing.T, o *Outbound, sessionID string) {
-	t.Helper()
-	ctx := context.Background()
-	for {
-		o.terminalMu.Lock()
-		session := o.terminalSessions[sessionID]
-		if session == nil || len(session.queue) == 0 {
-			o.terminalMu.Unlock()
-			return
-		}
-		reply := session.queue[0]
-		session.queue = session.queue[1:]
-		o.terminalMu.Unlock()
-		for i := 0; i < 25; i++ {
-			result := o.sendNextTerminalRequest(ctx, reply)
-			if result.done {
-				o.cleanupTerminalReply(reply)
-				break
-			}
-			if d := result.retryAt.Sub(o.now()); d > 0 {
-				_ = o.wait(ctx, d)
-			}
-		}
 	}
 }

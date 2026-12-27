@@ -12,7 +12,6 @@ import type {
   NotificationPreferenceResponse,
   NotificationPreferences,
 } from "../types";
-import { issueKeys } from "../issues/queries";
 import { useUpdateNotificationPreferences } from "./mutations";
 import { notificationPreferenceKeys } from "./queries";
 
@@ -103,7 +102,7 @@ describe("useUpdateNotificationPreferences", () => {
     queryClient.setQueryData(notificationPreferenceKeys.all(WORKSPACE_ID), {
       workspace_id: WORKSPACE_ID,
       preferences: {
-        assignments: "muted",
+        status_changes: "muted",
         comments: "muted",
       },
     });
@@ -118,7 +117,7 @@ describe("useUpdateNotificationPreferences", () => {
 
     await waitFor(() => {
       expect(updateNotificationPreferences).toHaveBeenCalledWith(
-        { assignments: "all" },
+        { status_changes: "all" },
         WORKSPACE_SLUG,
       );
     });
@@ -170,14 +169,14 @@ describe("useUpdateNotificationPreferences", () => {
     );
 
     act(() => {
-      result.current.mutate({ assignments: "muted" });
+      result.current.mutate({ status_changes: "muted" });
     });
     await waitFor(() => {
       expect(
         queryClient.getQueryData<NotificationPreferenceResponse>(
           notificationPreferenceKeys.all(WORKSPACE_ID),
         )?.preferences,
-      ).toEqual({ assignments: "muted" });
+      ).toEqual({ status_changes: "muted" });
     });
 
     rerender();
@@ -198,13 +197,13 @@ describe("useUpdateNotificationPreferences", () => {
     rerender();
     first.resolve({
       workspace_id: WORKSPACE_ID,
-      preferences: { assignments: "muted" },
+      preferences: { status_changes: "muted" },
     });
     await waitFor(() => {
       expect(updateNotificationPreferences).toHaveBeenCalledTimes(2);
     });
     expect(updateNotificationPreferences.mock.calls[1]).toEqual([
-      { assignments: "all" },
+      { status_changes: "all" },
       WORKSPACE_SLUG,
     ]);
 
@@ -262,13 +261,7 @@ describe("useUpdateNotificationPreferences", () => {
       preferences: { comments: "muted", updates: "muted" },
     });
     await waitFor(() => {
-      expect(invalidateQueries).toHaveBeenCalledTimes(2);
+      expect(invalidateQueries).toHaveBeenCalledTimes(1);
     });
-    // Subscriber lists carry the server's delivery tier, which reads
-    // others_issues, so they refetch with the preferences.
-    expect(invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
-      notificationPreferenceKeys.all(WORKSPACE_ID),
-      issueKeys.subscribersAll(),
-    ]);
   });
 });

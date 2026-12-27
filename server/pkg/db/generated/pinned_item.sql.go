@@ -13,8 +13,7 @@ import (
 
 const createPinnedItem = `-- name: CreatePinnedItem :one
 INSERT INTO pinned_item (workspace_id, user_id, item_type, item_id, position)
-SELECT $1, $2, $3, $4, $5
-WHERE EXISTS (SELECT 1 FROM workspace WHERE workspace.id = $1 FOR KEY SHARE)
+VALUES ($1, $2, $3, $4, $5)
 RETURNING id, workspace_id, user_id, item_type, item_id, position, created_at
 `
 
@@ -26,7 +25,6 @@ type CreatePinnedItemParams struct {
 	Position    float64     `json:"position"`
 }
 
-// Takes the workspace write fence (see LockWorkspaceForDelete).
 func (q *Queries) CreatePinnedItem(ctx context.Context, arg CreatePinnedItemParams) (PinnedItem, error) {
 	row := q.db.QueryRow(ctx, createPinnedItem,
 		arg.WorkspaceID,
@@ -67,6 +65,21 @@ func (q *Queries) DeletePinnedItem(ctx context.Context, arg DeletePinnedItemPara
 		arg.ItemType,
 		arg.ItemID,
 	)
+	return err
+}
+
+const deletePinnedItemsByItem = `-- name: DeletePinnedItemsByItem :exec
+DELETE FROM pinned_item
+WHERE item_type = $1 AND item_id = $2
+`
+
+type DeletePinnedItemsByItemParams struct {
+	ItemType string      `json:"item_type"`
+	ItemID   pgtype.UUID `json:"item_id"`
+}
+
+func (q *Queries) DeletePinnedItemsByItem(ctx context.Context, arg DeletePinnedItemsByItemParams) error {
+	_, err := q.db.Exec(ctx, deletePinnedItemsByItem, arg.ItemType, arg.ItemID)
 	return err
 }
 

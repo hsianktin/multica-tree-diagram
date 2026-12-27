@@ -8,12 +8,10 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useReducedMotion } from "@multica/core/appearance";
-import { usePanelRef, type Layout, type PanelSize } from "react-resizable-panels";
+import { motion } from "motion/react";
+import type { Layout, PanelSize } from "react-resizable-panels";
 import {
   isEditableShortcutTarget,
-  isPortalLayerShortcutTarget,
-  isShortcutSafeInEditable,
   shortcutMatchesEvent,
   useShortcut,
 } from "@multica/core/shortcuts";
@@ -22,9 +20,17 @@ import { cn } from "@multica/ui/lib/utils";
 
 export const rightSidebarPanelMotionProps = {
   "data-right-sidebar-panel": "true",
-  // The group clips at the right edge. Let the closing scroller slide over
-  // the newly available space even though its panel already occupies zero.
-  style: { position: "relative", overflow: "visible" },
+  style: { overflowX: "hidden" },
+} as const;
+
+const RIGHT_SIDEBAR_PANEL_TRANSITION_MS = 220;
+const RIGHT_SIDEBAR_PANEL_SETTLE_MS = RIGHT_SIDEBAR_PANEL_TRANSITION_MS + 80;
+
+const rightSidebarTransition = {
+  type: "spring",
+  stiffness: 420,
+  damping: 38,
+  mass: 0.8,
 } as const;
 
 export function getAnimatedRightSidebarInitialOpen(
@@ -36,33 +42,60 @@ export function getAnimatedRightSidebarInitialOpen(
   return typeof restoredSize === "number" ? restoredSize > 0 : defaultOpen;
 }
 
+function isRightSidebarPanelOpen(size: PanelSize) {
+  return size.asPercentage > 0 || size.inPixels > 0;
+}
+
 export function useAnimatedRightSidebarState(initialOpen: boolean) {
-  const panelRef = usePanelRef();
-  const contentRef = useRef<HTMLDivElement>(null);
-  // Changing defaultSize re-registers the panel and drops its expand-to size.
-  const [defaultOpen] = useState(initialOpen);
   const [open, setOpen] = useState(initialOpen);
+  const [visualOpen, setVisualOpen] = useState(initialOpen);
+  const [motionEnabled, setMotionEnabled] = useState(false);
+  const toggleTargetRef = useRef<boolean | null>(null);
+  const settleTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const toggle = useCallback(() => {
-    const panel = panelRef.current;
-    if (!panel) return;
-    const nextOpen = panel.isCollapsed();
-    const content = contentRef.current;
-    if (content && !nextOpen) {
-      // Freeze only the outgoing surface. The next open (and every drag)
-      // follows the live panel width. No frame-by-frame measurement.
-      content.style.setProperty("--exit-width", `${content.offsetWidth}px`);
-    }
-    if (nextOpen) panel.expand();
-    else panel.collapse();
+  const beginToggle = useCallback((nextOpen: boolean) => {
+    // Read on each toggle so a changed OS preference also applies to reversals.
+    const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    toggleTargetRef.current = animate ? nextOpen : null;
+    setMotionEnabled(animate);
     setOpen(nextOpen);
-  }, [panelRef]);
+    setVisualOpen(nextOpen);
 
-  const handleResize = useCallback((size: PanelSize) => {
-    setOpen(size.asPercentage > 0 || size.inPixels > 0);
+    if (settleTimeoutRef.current) {
+      clearTimeout(settleTimeoutRef.current);
+      settleTimeoutRef.current = null;
+    }
+    if (!animate) return;
+
+    settleTimeoutRef.current = setTimeout(() => {
+      toggleTargetRef.current = null;
+      settleTimeoutRef.current = null;
+      setMotionEnabled(false);
+    }, RIGHT_SIDEBAR_PANEL_SETTLE_MS);
   }, []);
 
-  return { open, defaultOpen, panelRef, contentRef, toggle, handleResize };
+  const handleResize = useCallback((size: PanelSize) => {
+    const nextOpen = isRightSidebarPanelOpen(size);
+    const toggleTarget = toggleTargetRef.current;
+
+    if (toggleTarget === null) {
+      setOpen(nextOpen);
+      setVisualOpen(nextOpen);
+      return;
+    }
+
+    setOpen(toggleTarget);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (settleTimeoutRef.current) {
+        clearTimeout(settleTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  return { open, visualOpen, motionEnabled, beginToggle, handleResize };
 }
 
 /** Toggle the right sidebar only for the visible detail page that owns it. */
@@ -75,13 +108,8 @@ export function useRightSidebarShortcut(
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || isImeComposing(event)) return;
+      if (isEditableShortcutTarget(event.target)) return;
       if (!shortcutMatchesEvent(shortcut, event)) return;
-      // Typing must never toggle the sidebar, nor may a field in a dialog
-      // toggle the page behind it.
-      if (
-        isEditableShortcutTarget(event.target) &&
-        (!isShortcutSafeInEditable(shortcut) || isPortalLayerShortcutTarget(event.target))
-      ) return;
 
       const target = targetRef.current;
       if (!target || target.getClientRects().length === 0) return;
@@ -97,33 +125,28 @@ export function useRightSidebarShortcut(
 
 export function AnimatedRightSidebar({
   open,
-  contentRef,
+  motionEnabled,
   children,
   className,
-  contentClassName = "p-4",
 }: {
   open: boolean;
-  contentRef: RefObject<HTMLDivElement | null>;
+  motionEnabled?: boolean;
   children: ReactNode;
   className?: string;
-  contentClassName?: string;
 }) {
-  const reduceMotion = useReducedMotion();
   return (
-    <div
-      ref={contentRef}
-      data-sidebar-scroller=""
-      inert={!open}
-      // This scroller is also the containing block for absolute descendants
-      // (including screen-reader labels in the execution log, MUL-8100).
+    <motion.div
+      animate={{ opacity: open ? 1 : 0, x: open ? 0 : 12 }}
+      data-right-sidebar-content={open ? "open" : "closed"}
       className={cn(
-        "absolute inset-y-0 right-0 w-full overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] border-l",
-        !reduceMotion && "transition-[translate] duration-(--duration-ui-standard) ease-ui-out motion-reduce:transition-none",
-        !open && "pointer-events-none w-[var(--exit-width,0px)] translate-x-full bg-page-canvas",
+        "h-full overflow-x-hidden overflow-y-auto border-l",
+        !open && "pointer-events-none",
         className,
       )}
+      initial={false}
+      transition={motionEnabled ? rightSidebarTransition : { duration: 0 }}
     >
-      <div className={contentClassName}>{children}</div>
-    </div>
+      <div className="p-4">{children}</div>
+    </motion.div>
   );
 }

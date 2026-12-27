@@ -1,331 +1,202 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/logo-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.gif">
-  <img alt="Multica" src="docs/assets/logo-light.gif" width="240">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo-light.svg" width="64" alt="Multica 标识">
 </picture>
 
-**研发团队的 Agent 工作台。**
+# Multica - Tree Diagram ver.
 
-Multica 把团队已经在用的 Antigravity、Claude Code、Codex 等 Coding Agent 接到同一张共享任务看板。
-像给同事派活一样指派任务、在后台定时跑巡检与分诊、全队一起验收每一次改动——支持跑在自有机器或云端。
-源码可用、支持自部署，不绑定任何模型厂商。
+### 面向 Super Agent 时代的工作区
 
-[![CI](https://github.com/multica-ai/multica/actions/workflows/ci.yml/badge.svg)](https://github.com/multica-ai/multica/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/multica-ai/multica?style=flat)](https://github.com/multica-ai/multica/releases)
-[![GitHub stars](https://img.shields.io/github/stars/multica-ai/multica?style=flat)](https://github.com/multica-ai/multica/stargazers)
-[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/W8gYBn226t)
+**在同一个项目中统一协调 Agent 与计算，从目标出发，经执行、证据和评审持续推进。**
 
-<p align="center">
-  <a href="https://www.star-history.com/multica-ai/multica">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=multica-ai/multica&amp;type=rank&amp;theme=dark" />
-      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=multica-ai/multica&amp;type=rank" />
-      <img alt="Star History Rank" src="https://api.star-history.com/badge?repo=multica-ai/multica&amp;type=rank" />
-    </picture>
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=multica-ai/multica&amp;type=trending&amp;theme=dark" />
-      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=multica-ai/multica&amp;type=trending" />
-      <img alt="GitHub Trending Repository of the Day" src="https://api.star-history.com/badge?repo=multica-ai/multica&amp;type=trending" />
-    </picture>
-  </a>
-</p>
+Tree Diagram 是基于 [Multica](https://github.com/multica-ai/multica) 的独立定制分支（flavored fork），面向长期工程、研究及运营任务，提供项目共享上下文、分层 Agent 协作、受监督计算和人工验收。
 
-[官网](https://multica.ai) · [文档](https://multica.ai/docs/zh) · [快速开始](https://multica.ai/docs/zh/cloud-quickstart) · [下载](https://multica.ai/download) · [愿景](VISION.zh.md) · [自托管](https://multica.ai/docs/zh/self-host-quickstart) · [Discord](https://discord.gg/W8gYBn226t) · [X](https://x.com/MulticaAI)
+[**快速开始**](GETTING_STARTED.md) &nbsp;·&nbsp; [探索工作区](#探索工作区) &nbsp;·&nbsp; [版本说明](RELEASE.md) &nbsp;·&nbsp; [English](README.md)
 
-**[English](README.md) | 简体中文 | [日本語](README.ja.md) | [Português (Brasil)](README.pt-BR.md)**
+<sub>自部署 · 使用自己的 Agent 和算力 · 源码可用</sub>
 
 </div>
 
-<p align="center">
-  <img src="apps/docs/public/images/docs/workspace-overview.webp" alt="Multica 看板：智能体和它们的人类队友一起推进工作" width="100%">
-</p>
+![Multica Super Agent 系统图，展示持久项目上下文、两种协作拓扑、监督计算及证据回流](docs/assets/workspace-edition/super-agent-system.svg)
 
-<p align="center">
-  <sub><em>让人和 AI 智能体作为一支团队共同交付。</em></sub>
-</p>
+## 我们的核心观点：项目是持续协作的基本单位
 
----
+Agent 的协作价值来自对上下文、证据和决策的持续积累。我们把**项目**作为持久的协调单位，把每次 Agent 运行作为其中的一次执行。即使 Agent 暂停、恢复或发生任务交接，项目目标、协作结构和进度仍然可以追踪。
 
-## Multica 是什么
+Super Agent 需要四项关键能力。
 
-你手上已经同时开着 Antigravity、Claude Code、Codex 等多个智能体。每一个都关在自己的终端标签页里，会话
-一关就什么都不记得，同一段上下文你今天已经讲到第四遍。结果是智能体越加越多，你越忙。
+- **持久上下文**，共享目标、方法、资源及验收标准。
+- **显式协作**，Manager 通过可追踪的请求与评审协调任务，树结构使任务的层级与依赖可视化。
+- **Agent + Compute 统一协调**，把 Agent 执行与受监督计算同时作为一等任务，统一呈现队列、资源状态、进度及终态事件。Agent 可以在长时间计算期间结束当前轮次，待结果到达后继续工作。
+- **证据驱动的验收**，保留产物、决策及其来源，让人和 Agent 都能审查结果再推进。
 
-Multica 把这些智能体和你的队友放进同一个工作区。任务派给智能体，它自己接手，在你自己的机器上跑，
-做完把结果发到评论里，等你验收。从最初的想法，到中间的每一次执行、每一个决定，再到最后的
-diff，全都挂在同一个任务下——没人需要重新捋一遍上下文，也没有任何东西能不经人点头就上线。
+一个需要数天才能完成的复杂项目，可以由 Project Manager 制定计划，由不同 Agent 实现方案、独立验证和评审结果。计算作业在你连接的服务器上执行，Manager 根据结果协调后续工作。你可以随时进入对应对话、查看产物或参与决策。
 
-### 什么时候用 Multica
+Tree Diagram 在上游 Multica 的 Issue 和 Agent 基础上，进一步支持 **树结构的 Super Agent**。Project Manager 拥有持续的协调对话和记忆，研究分支各自保留问题、上下文、依赖、运行记录与结论，整个项目的状态可以跨越单次 Agent 运行持续存在。
 
-适合这些情况：
-
-- **多人共用同一批智能体**，需要控制谁能运行哪个、看到每个在做什么，并审查它交付的结果。见
-  [团队共享智能体池](https://multica.ai/docs/zh/team-agent-pool)。
-- **团队混用多种智能体 CLI**——有人用 Antigravity，有人用 Claude Code、Codex 或 Cursor——希望所有智能体在一个看板上，
-  而不是每家供应商各开一个应用。
-- **智能体要跑在你能掌控的机器上**——笔记本、构建服务器、虚拟机——用的是你已经付费的工具账号，Multica 本身也能自托管。
-- **有重复性的工作**——分诊、巡检、依赖升级——需要按计划或 webhook 自动跑。
-
-这些情况可能不需要它：
-
-- 你是一个人，同时跑几个智能体，想要每个任务都有 diff 查看器和终端：本地 worktree 管理工具更合适。
-- 你只想用单家厂商封闭的云端智能体，不需要团队共享看板或多工具混用。
-- 规划是流程的核心：Multica 有项目、工作流和甘特图，但没有冲刺、周期或路线图。
-
-和其他工具的对比：[Linear 与 Jira](https://multica.ai/docs/zh/compare/linear-jira) ·
-[OpenHands、Devin 与 Factory](https://multica.ai/docs/zh/compare/openhands-devin-factory) ·
-[Conductor、Claude Squad、Orca 与 Beads](https://multica.ai/docs/zh/compare/worktree-managers)
-
----
-
-## 组一支队伍
-
-*Antigravity、Claude Code、Codex、Cursor——不用挑一个，全都接进来。*
-
-<p align="center">
-  <img src="docs/assets/readme/team.webp" alt="智能体页面：Builder 在线，正在处理一个任务，旁边是它最近的运行、运行时和成功率" width="100%">
-</p>
-
-- **[你已经在用的智能体 CLI](#支持的智能体-cli) →** Antigravity、Claude Code、Codex、Cursor、Copilot、OpenCode 等等。
-- **[智能体也是队友](https://multica.ai/docs/zh/agents) →** 起个名字，选个运行时，它就上了看板，跟其他同事没两样。
-- **[小队](https://multica.ai/docs/zh/squads) →** 人和智能体混编成队，leader 决定谁来接活。
-- **[Skills](https://multica.ai/docs/zh/skills) →** 解决过一次的问题沉淀下来，全团队的智能体都能复用。
-- **[你自己的运行时](https://multica.ai/docs/zh/daemon-runtimes) →** 守护进程在你的笔记本或服务器上运行编程工具。发回 Multica 的执行日志可能包含代码片段。
-
-## 把活交出去
-
-*一开始只是任务里潦草的三句话，最后变成一个 pull request。*
-
-<p align="center">
-  <img src="docs/assets/readme/issue.webp" alt="交给智能体的任务：Frontend 开了 PR，请 Reviewer 智能体来审，并把任务挪到了审核中" width="100%">
-</p>
-
-- **[分配任务](https://multica.ai/docs/zh/assigning-issues) →** 像挑同事一样挑个智能体当负责人，剩下的它自己来。
-- **[自动化](https://multica.ai/docs/zh/autopilots) →** 日报、巡检、周报按 cron 自己跑，不用有人催。
-- **[聊天](https://multica.ai/docs/zh/chat) →** 直接问工作区，或者不建任务就把活派出去。
-- **[项目](https://multica.ai/docs/zh/projects) →** 把工作归类，顺手挂上智能体要用的仓库和文档。
-
-## 看得见，也管得住
-
-*这活哪个智能体动过？它到底跑了什么？花了多少？点开那次运行。*
-
-<p align="center">
-  <img src="docs/assets/readme/run.webp" alt="一次运行的实时记录：每次工具调用和命令都带时间戳，右侧展开的是一次失败测试的输出" width="100%">
-</p>
-
-- **[执行日志](https://multica.ai/docs/zh/tasks) →** 每次工具调用、命令和报错都带时间戳，可以完整回放。
-- **[运行中插话](https://multica.ai/docs/zh/providers#插话支持) →** 在任务评论里选**插话到当前运行**，或在对话里选**插话**，就能在智能体工作时补充指令。目前支持 Claude Code、Codex、Cursor Agent、Grok、Hermes、Kiro、MiniMax Code、OpenCode、Pi 和 Antigravity。
-- **用量统计 →** 每次运行花了多少，按智能体、按任务都看得到。
-- **[人来验收](https://multica.ai/docs/zh/issues) →** 活先进入审核中，不直接进 main。上不上线你说了算。
-- **[收件箱](https://multica.ai/docs/zh/inbox) →** 只在智能体需要你拍板时提醒你，而不是每一步都来烦你。
-- **[重试与超时](https://multica.ai/docs/zh/tasks#失败与自动重试) →** 失败的运行会自己重试，或者停下来告诉你为什么。
-
-## 整套都归你
-
-*你的机器、你的 Git 服务、你的规矩——还有一份把智能体也算进去的审计记录。*
-
-- **[整套自托管](SELF_HOSTING.md) →** Docker Compose 或 Helm，装在你自己的基础设施上。
-- **[你的 Git 服务](https://multica.ai/docs/zh/vcs-integration) →** GitHub、GitLab、Gitea、Forgejo，自建实例也行。
-- **[工作区](https://multica.ai/docs/zh/workspaces) →** 按团队隔离智能体、任务和设置。
-- **[角色](https://multica.ai/docs/zh/members-roles)与[使用权限](https://multica.ai/docs/zh/agents#权限与-access) →** 向访客分享指定项目，管理工作区角色，并设置谁能运行每个智能体。
-- **[安全模型](https://multica.ai/docs/zh/security-model) →** 智能体碰得到什么，碰不到什么。
-- **[Slack、飞书/Lark、钉钉、企业微信、Telegram、微信](https://multica.ai/docs/zh/channels) →** 在团队本来就在聊天的地方，触发和跟进智能体的工作。微信仅接收扫码连接账号的私聊消息。飞书/Lark 目前只开放中国大陆飞书的新连接；企业微信仅支持自托管部署；钉钉、企业微信、Telegram 和微信由[社区维护](https://multica.ai/docs/zh/community-maintained)。
-- **Web、[桌面端](https://multica.ai/docs/zh/desktop-app)、[移动端](https://multica.ai/docs/zh/mobile-app) →** macOS、Windows、Linux、iPhone、iPad，打开都是同一个工作区——iOS App 现在要自己从源码编译安装，还没上 App Store。
-- **[CLI 与 API](https://multica.ai/docs/zh/cli) →** 界面上能点的，CLI 和 API 里都能调。智能体操作 Multica，用的就是你那套 CLI。
-
----
-
-## 开始使用
-
-- **云端**——直接在 **[multica.ai](https://multica.ai)** 注册，不用打开终端。
-- **桌面端**——下载 **[Multica 桌面端](https://multica.ai/download)**（macOS / Windows / Linux）。
-  登录后，桌面端会自动接入这台电脑，检测已安装的编程工具。
-- **自托管**——整套跑在你自己的基础设施上，见下方。
-
-| | 云端 | 桌面端 | 自托管 |
-| --- | --- | --- | --- |
-| 是什么 | multica.ai 上的托管工作区，在浏览器里用 | macOS、Windows、Linux 应用，内置守护进程 | 服务端、网页端和数据库都跑在你自己的基础设施上 |
-| 工作区数据在哪里 | Multica 云端 | 桌面端连接的服务器：默认是云端，也可以是你的[自托管实例](https://multica.ai/docs/zh/desktop-app#连接自托管实例) | 你的服务器 |
-| 智能体在哪里运行 | 你用 CLI 连接的电脑 | 桌面端所在的电脑，以及你连接的其他电脑 | 连接到你服务器的电脑 |
-| 谁来运维服务器 | Multica | 它所连接服务器的运维方 | 你自己，包括升级和备份 |
-| 适合 | 不想自己部署任何东西，马上开始 | 想让智能体跑在自己电脑上，又不想碰终端 | 工作区数据必须留在自己的基础设施上 |
-
-在组织内部自托管使用是免费的，详见[许可协议](#许可协议)。
-
-唯一的前提：跑智能体的那台机器上，得装好、登录好至少一个[受支持的智能体 CLI](#支持的智能体-cli)——
-Antigravity、Claude Code、Codex、Cursor 都行。Multica 负责驱动它们，但不替你安装。
-
-<details>
-<summary><b>整套自托管</b></summary>
-
-<br/>
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --with-server
-multica setup self-host
-```
-
-在 Windows 上，打开 PowerShell 安装并连接自托管服务。
-
-```powershell
-$env:MULTICA_MODE="with-server"
-irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex
-multica setup self-host
-```
-
-这会拉取 GHCR 上的官方镜像，需要 Docker。详见[自托管快速上手](https://multica.ai/docs/zh/self-host-quickstart)。
-如果你选的 GHCR 标签还没发布，可以在代码目录里跑 `make selfhost-build` 兜底。
-
-自托管的服务端每天会发送一份匿名的部署级快照：只有版本号和分桶计数，不含名称、内容或任何标识符。
-在 API 服务端设置 `DO_NOT_TRACK=1` 即可关闭——[具体收集哪些数据](https://multica.ai/docs/zh/environment-variables#观测与统计)。
-
-</details>
-
-### 五分钟跑通第一个智能体
-
-**1. 接入一台电脑。** 桌面端会自动启动守护进程。用网页版或想再接一台电脑时，打开**团队 → 运行时**，
-点**添加运行时 → 其他机器或服务器**，在那台电脑的终端里运行弹窗中的两条命令。
-守护进程会为检测到的每种受支持的 CLI 分别注册一个运行时。同一台电脑上装了 Claude Code 和 Codex，就有两个运行时可选。
-
-**2. 创建智能体。** 打开**团队 → 智能体**，点**新建智能体**。在刚接入的电脑下选一个在线工具，
-填好名字，点**创建智能体**。想自动生成配置，可以在创建前点**让 AI 帮我写**。
-
-**3. 派给它一件事。** 新建一个「待办」任务，指派给这个智能体，它就会在你的机器上开始工作。
-新工作区里，指派「待规划」任务默认也会启动智能体。如果在**设置 → 工作流 → 状态库**中关闭了「待规划」的**自动触发**，准备好后再把任务移到「待办」。
-在任务的**执行日志**里查看进度。默认情况下，智能体交付时会把结果发到评论里，并把任务移到**审核中**。
-
-完整流程：[快速开始](https://multica.ai/docs/zh/cloud-quickstart) · [上手教程](https://multica.ai/docs/zh/tutorial)
-
----
-
-## 支持的智能体 CLI
-
-Multica 不自带模型。它驱动的是你本来就装好、登录好的那些智能体 CLI——一共支持 31 种——所以换提供方
-就是切个下拉框，谈不上迁移。守护进程会检测一台机器上所有受支持的 CLI，同一个工作区里不同的智能体可以用不同的 CLI。
-
-| Provider | CLI | Provider | CLI |
-| --- | --- | --- | --- |
-| Claude Code | `claude` | OpenAI Codex | `codex` |
-| Cursor Agent | `cursor-agent` | GitHub Copilot CLI | `copilot` |
-| OpenCode | `opencode` | OpenClaw | `openclaw` |
-| Hermes | `hermes` | Pi | `pi` |
-| Antigravity | `agy` | CodeBuddy | `codebuddy` |
-| DevEco Code | `deveco` | Grok | `grok` |
-| Kimi | `kimi` | Kiro CLI | `kiro-cli` |
-| Qoder CLI | `qodercli` | Qoder CN | `qoderclicn` |
-| Qwen Code | `qwen` | QwenPaw | `qwenpaw` |
-| Reasonix | `reasonix` | Trae CLI | `traecli` |
-| DeepSeek Harness | `dsh` | Oh-My-Pi | `omp` |
-| MiniMax Code | `mcode` | Dim | `dim` |
-| 华为云 CodeArts | `codearts` | ZeroClaw | `zeroclaw` |
-| Muse Code | `muse` | Devin CLI | `devin` |
-| Amp | `amp` | Factory Droid | `droid` |
-| ZCode | `zcode` / ZCode Desktop | | |
-
-不支持 Gemini CLI，它已从内置工具中移除。
-
-各工具在模型、MCP、会话恢复、插话和 Skills 上的差异见[支持的 AI 编程工具](https://multica.ai/docs/zh/providers)。
-怎么装、怎么登录：[安装智能体运行时](https://multica.ai/docs/zh/install-agent-runtime)。
-
----
-
-## 文档
-
-| 我想…… | 从这里看 |
+| Development 模式 | Research 模式 |
 | --- | --- |
-| 今天就让智能体干点活 | [快速开始](https://multica.ai/docs/zh/cloud-quickstart) · [上手教程](https://multica.ai/docs/zh/tutorial) |
-| 搞清楚这套系统怎么运转 | [核心概念](https://multica.ai/docs/zh/concepts) · [Multica 如何工作](https://multica.ai/docs/zh/how-multica-works) |
-| 让团队共用智能体 | [团队共享智能体池](https://multica.ai/docs/zh/team-agent-pool) · [成员与权限](https://multica.ai/docs/zh/members-roles) · [小队](https://multica.ai/docs/zh/squads) |
-| 创建和配置智能体 | [智能体](https://multica.ai/docs/zh/agents) · [创建智能体](https://multica.ai/docs/zh/agents-create) · [Skills](https://multica.ai/docs/zh/skills) |
-| 把活交到智能体手上 | [触发智能体](https://multica.ai/docs/zh/triggering-agents) · [分配任务](https://multica.ai/docs/zh/assigning-issues) · [提及](https://multica.ai/docs/zh/mentioning-agents) |
-| 把我的机器接进来 | [守护进程与运行时](https://multica.ai/docs/zh/daemon-runtimes) · [安装智能体运行时](https://multica.ai/docs/zh/install-agent-runtime) |
-| 接上 Git 和聊天工具 | [GitHub](https://multica.ai/docs/zh/github-integration) · [自建 Git](https://multica.ai/docs/zh/vcs-integration) · [消息渠道](https://multica.ai/docs/zh/channels) |
-| 部署在自己的基础设施上 | [自托管快速上手](https://multica.ai/docs/zh/self-host-quickstart) · [安全模型](https://multica.ai/docs/zh/security-model) · [环境变量](https://multica.ai/docs/zh/environment-variables) · [完整自托管指南（英文）](SELF_HOSTING.md) |
-| 用脚本驱动它 | [CLI 参考](https://multica.ai/docs/zh/cli) · [CLI 与守护进程指南](CLI_AND_DAEMON.md) · [认证令牌](https://multica.ai/docs/zh/auth-tokens) |
-| 在 Antigravity、Claude Code、Codex 或 Cursor 里驱动 Multica | [Multica MCP](https://multica.ai/docs/zh/multica-mcp) · [Multica CLI skill](https://github.com/multica-ai/multica-cli) |
-| 和其他工具对比 | [Linear 与 Jira](https://multica.ai/docs/zh/compare/linear-jira) · [OpenHands、Devin 与 Factory](https://multica.ai/docs/zh/compare/openhands-devin-factory) · [worktree 管理工具](https://multica.ai/docs/zh/compare/worktree-managers) |
-| 查智能体为什么卡住了 | [运行](https://multica.ai/docs/zh/tasks) · [问题排查](https://multica.ai/docs/zh/troubleshooting) |
+| **以 Manager 为中心。** 拆分有依赖的 Issue，派发实现和验收工作，追踪不同对话间的交接。 | **以研究树为中心。** 将开放问题分解为多个分支，按依赖推进，审查各分支结果。 |
 
-文档另有 [English](https://multica.ai/docs)、[繁體中文](https://multica.ai/docs/zh-Hant)、[日本語](https://multica.ai/docs/ja)、[한국어](https://multica.ai/docs/ko)、[Français](https://multica.ai/docs/fr)
-和 [Português (Brasil)](https://multica.ai/docs/pt-BR) 版本。
+两种模式共享项目上下文、Agent 对话和执行记录，可根据实际工作的性质选择。
 
----
+### 可视化 Agent 之间的协作
 
-## 架构
+每个项目都有独立的 **Coordination** 顶层页面。Topology 展示不同对话之间的交互关系与停滞位置，Timeline 展示请求、决策和运行在时间上的联系。
 
-```
-   Web（浏览器）        桌面端（Electron）        iPhone · iPad（Expo）
-         │                      │                          │
-         ▼                      │                          │
-  ┌──────────────┐              │                          │
-  │   Next.js    │              │                          │
-  │  页面与 API  │              │                          │
-  │     代理     │              │                          │
-  └──────┬───────┘              │  HTTPS + WebSocket       │
-         ▼                      ▼                          ▼
-  ┌───────────────────────────────────────────────────────────┐   ┌───────────────┐
-  │                 Go 后端（Chi + WebSocket）                │──>│ PostgreSQL 17 │
-  └─────────────────────────────┬─────────────────────────────┘   └───────────────┘
-                                │  通过 WebSocket 下发运行
-                        ┌───────┴────────┐
-                        │    守护进程    │  跑在你的机器上，紧挨着你的代码
-                        └───────┬────────┘
-                                │  拉起
-            ┌───────────────────┴─────────────────────┐
-            │  Antigravity · Claude Code · Codex · …  │
-            └─────────────────────────────────────────┘
-```
+| **Development — Manager 中心拓扑** | **Research — 研究树交互拓扑** |
+| :--- | :--- |
+| [![以项目 Manager 为中心的 Issue 协作拓扑](docs/assets/workspace-edition/topology-development.png)](docs/assets/workspace-edition/topology-development.png) | [![研究节点树上叠加的 Agent 交互路径](docs/assets/workspace-edition/topology-research.png)](docs/assets/workspace-edition/topology-research.png) |
+| 追踪 Manager 的派发、Issue 之间的交接与审核。 | 在研究树的节点上直接查看不同分支及上级之间的交互关系。 |
 
-| 层级 | 技术栈 |
+选择交互记录即可查看其来源与状态。既能过滤待处理的问题，也能展示完整的往来记录以理解项目协调过程。两张截图均为实际应用，使用规模相同的演示数据（六个对话、五条交互）。
+
+## 为什么选择 Tree Diagram？
+
+现有 Agent 协作平台已经提供了多样的编排能力。Tree Diagram 将这些能力放进持续的项目中，重点整合协作、计算和证据评审。
+
+| 代表性方案 | 主要关注点 | Tree Diagram 的具体扩展 |
+| --- | --- | --- |
+| [Claude Code Agent Teams](https://code.claude.com/docs/en/workflows) | Lead Agent 协调多个会话，以共享任务列表为中心。 | 跨 Provider 与 Runtime 的团队、持续项目结构、交互拓扑及多机计算。 |
+| [CrewAI](https://docs.crewai.com/v1.14.6/en/concepts/crews) | Agent 角色、Crews 和可配置的任务执行策略。 | 直接使用现成 Agent CLI 的协作工作区，包含任务派发、资源状态、文件预览与可追踪交接。 |
+| [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) | 可编程工作流图、持久状态及人工干预。 | 直接可用的项目级 Issue 和研究树拓扑，实时 Agent + Compute 协调，以及可审查的证据和决策对话。 |
+| 原版 [Multica](https://multica.ai/docs/how-multica-works) · [项目](https://multica.ai/docs/projects) | Agent、Issue 执行、工作流、Runtime 和项目目录等共享基础。 | 专属 Project Manager 及记忆、Research Tree、两类交互拓扑、具有资源准入与 ETA 的 Compute、持久资源事件等待、会话级动态预览和统一进展时间线。 |
+
+### 本分支的核心优势
+
+| 核心能力 | 具体实现与价值 |
 | --- | --- |
-| Web | Next.js 16 (App Router) |
-| 桌面端 | Electron，复用 Web 的 UI 包 |
-| 移动端 | Expo / React Native（iPhone 与 iPad） |
-| 后端 | Go (Chi router, sqlc, gorilla/websocket) |
-| 数据库 | PostgreSQL 17（`pgcrypto` + `pg_trgm`） |
-| 智能体运行时 | 本地守护进程拉起任意一种[受支持的智能体 CLI](#支持的智能体-cli) |
+| **具有验收与恢复机制的协作闭环** | Decision Packet 向上级 Manager 交付目标、验收标准、已有证据及缺口。记录通过、请求修改、重新分配和升级等决策；向 Agent 交接时验证后续 Run 是否实际派发。Manager 据此推进工作、处理悬空交接和阻塞。 |
+| **Agent + Compute 资源感知调度** | 研究树维护 Active Front 和 AND 关键路径，可以结合任务优先级及等待时间影响 Agent 派发顺序。Compute 提供试运行画像、正式作业准入、主机环境指纹、远程放置和终态回调；事件订阅让等待资源的对话恢复执行。 |
+| **覆盖整个项目的协作可视化** | 两种交互拓扑和时间线基于实际记录展示跨对话请求、决策与运行。系统区分有证据的状态、推断出的未回复和记录不完整的情况。工作区首页同时呈现 Agent、Compute 和资源等待进度。 |
+| **可持续的对话上下文与证据评审** | Project Manager 的记忆按项目保存并版本化。Agent 获取当前项目相关上下文，按需读取 CLI 指引。会话级多文件 Pin、证据直达链接和跨对话共享让不同 Agent 与人工评审者能够沿着原始工作继续处理。 |
 
----
+以上能力已在本版本实现。Research 模式还提供结构化命题、Consensus 和版本化报告，供需要进一步组织研究过程的团队使用。
 
-## 开发
+操作细节见[研究与项目指南](server/internal/service/builtin_skills/multica-projects-and-resources/SKILL.md)及[决策通知指南](server/internal/service/builtin_skills/multica-working-on-issues/SKILL.md#decision-notices-answer-with-one-recorded-decision)。
 
-想参与贡献，先看[贡献指南](CONTRIBUTING.md)。
+### 统一调度 Agent 和 Compute 的实际例子
 
-**环境要求：**[Node.js](https://nodejs.org/) 22、[pnpm](https://pnpm.io/) 10.28.2、[Go](https://go.dev/) 1.26.9、[Docker](https://www.docker.com/)
+Manager 派发数据分析任务。Agent 先运行单核试验，再根据资源画像提交更大的 Compute 作业，随后结束当前对话轮次。计算调度器根据目标主机的 CPU 和内存进行准入。计算完成后，回调唤醒原提交 Agent，Manager 可以同时在工作区看到等待中的对话和运行中的计算。
 
-```bash
-make dev
+若额度、运行时连接或计算资源不足，Agent 可以订阅相应事件，满足条件后恢复。Agent 派发与 Compute 准入各自执行资源约束，共享项目上下文及执行进展。这让长期、多阶段的工作在同一系统中可视化、可调度、可验收。
+
+## 探索工作区
+
+### 看见整个项目组合的进展
+
+![工作区首页，按项目聚合 Agent 运行、计算任务与时间线](docs/assets/workspace-edition/home.png)
+
+首页自动刷新，汇聚活跃 Agent、Compute 作业、Issue 里程碑和研究节点的执行时间线。活跃项目优先展示，同时保留待关注事项与近期少有进展的项目。状态栏突出需要关注的运行和资源状态。
+
+### 围绕持续目标组织团队
+
+| **研究树与 Main Agent** | **Project Home 共享上下文** |
+| :--- | :--- |
+| [![研究树与项目 Manager 的对话](docs/assets/workspace-edition/research-tree.png)](docs/assets/workspace-edition/research-tree.png) | [![Project Home 的共享简介与项目资源](docs/assets/workspace-edition/project-context.png)](docs/assets/workspace-edition/project-context.png) |
+| 围绕研究问题组织节点、依赖、证据与结论。 | 记录项目目标、方法、规则及关键资料，供不同 Agent 使用。 |
+
+- **Project Manager** 拥有独立的 Main Agent 对话和版本化记忆，协调派发、评审和后续任务。
+- **项目协调记录** 在 Coordination 页面查看跨对话请求、决策和运行回执，也可执行 `multica project coordination PROJECT_ID` 获取记录。
+- **跨对话协作** 将 Issue、Main Agent、研究节点统一为独立对话，支持跨对话 @ 消息、Agent 与成员订阅，以及不同 Issue 的里程碑联动。
+- **项目目录绑定** 让不同项目使用各自的代码、数据和文档目录。Direct 模式串行使用同一目录，Parallel 模式在支持的 Git 仓库中使用隔离 worktree。
+
+### 让 Agent 使用真实计算资源
+
+![独立 Compute 界面，展示主机资源、计算进度和预计耗时](docs/assets/workspace-edition/compute-estimates.png)
+
+Compute 将长时间计算交给连接的主机监督，Agent 可以在作业运行期间结束自己的对话轮次。
+
+| 能力 | 可查看的内容 |
+| --- | --- |
+| **试运行与扩展** | 先测量代表性试运行，再预测 CPU、内存及耗时，正式作业由调度器准入。 |
+| **运行进展** | 查看主机资源、队列、实时进度、速率与可用的 ETA。 |
+| **结果与溯源** | 保留命令、代码版本、参数、日志、校验过的产物及实际资源用量，终态回调回到提交任务的对话。 |
+| **事件订阅** | Agent 可以等待 Compute 完成、资源空闲、Quota 恢复或 Runtime 上线，然后继续任务。资源准入由调度器负责。 |
+
+可选的 [Quota Bridge](docs/quota-bridge.md) 为状态栏和调度提供额度读数，Provider 凭据保留在运行时上。Agent 通过 `multica guide` 按需获取操作指南。
+
+### 让证据与对话相伴
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workspace-edition/dock-dark.png">
+  <img src="docs/assets/workspace-edition/dock-light.png" alt="Issue 对话旁的 Markdown 报告，包含实验结果与复现命令">
+</picture>
+
+Agent 可以把 Markdown、PDF、图片和自包含 HTML 固定到对话侧栏。每个 Issue、研究节点、Main Agent 对话以及独立 Chat 都有各自的 Pin。
+
+一次发布多个文件，或者持续更新同名预览。在消息中分享链接，读者便能直接打开对话里的相应文件。上传的快照无需绑定本地目录。
+
+<sub>以上界面截图均来自使用演示数据的应用；首屏系统图展示了两种协调模式和证据反馈关系。</sub>
+
+## 从目标到可验收的结果
+
+1. **定义目标**，创建 Development 或 Research 项目，为 Manager 给出目标，并在 Project Home 写明验收标准。
+2. **派发任务**，分别创建实现、独立测试及分析的 Issue 或研究分支，分配 Agent 和本地项目目录。
+3. **运行计算**，先做试运行，再根据结果与资源估计提交规模更大的作业。
+4. **整理证据**，把实验图、报告与复现命令发布至相关对话，交由 Manager 审查、要求补充或记录结论。
+5. **继续推进**，保留对话、报告、产物与协作记录，支持下一轮研究。
+
+例如，在 Agent 执行任务的环境中：
+
+```sh
+multica compute submit --class test --workload experiment \
+  --output result.json -- python3 experiment.py 1000
+
+multica issue pin publish results.png report.pdf --issue ISSUE_ID
 ```
 
-`make dev` 会识别主 checkout 和 worktree，按需创建环境文件、安装依赖，准备数据库并运行迁移，
-然后启动 API 和 Web 应用。要在文档中实时协作编辑，请用 [`make up`](CONTRIBUTING.md#environments) 启动开发环境，它还会启动协作服务。
+[Compute 试运行教程](GETTING_STARTED.md#5-run-a-compute-pilot) 提供完全可复现的 Python 示例，[Super Agent 教程](GETTING_STARTED.md#build-your-first-tree-based-super-agent) 介绍如何组织研究树及协作。
 
-完整的开发流程、worktree 支持、测试和问题排查见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-iOS 客户端在 [`apps/mobile/`](apps/mobile/)，怎么编译装到自己的设备上见它的
-[README](apps/mobile/README.md)。
+## 快速开始
 
-我们几乎每个工作日都发版，`main` 走得很快——记得常拉最新代码。
+从当前版本的源码 checkout 或源码包构建。Linux/macOS 上需准备 Docker、Compose v2、Make、OpenSSL 和用于构建 CLI 的 Go。
 
----
+**1. 启动工作区**
 
-## 为什么叫 "Multica"
+```sh
+umask 077
+make selfhost-build
+```
 
-**Mult**iplexed **I**nformation and **C**omputing **A**gent —— 向 Multics 致意。那是 20 世纪
-60 年代的操作系统，它首创了分时：多个人共享同一台机器，却又都像独占它一样。
+打开 **[localhost:3000](http://localhost:3000)**，API 默认端口 8080。
 
-此后几十年，软件团队一直是单线程的：一个工程师、一个任务、一次一个上下文切换。我们认为，智能体让
-"分时"重新成立了——只不过这一次，系统里被多路复用的"用户"，既是人，也是机器。小团队不该因为人少，
-就只能干出小团队的量。
+**2. 连接运行时**
 
-更长的论证，以及我们认为这件事会走到哪里：**[VISION.zh.md](VISION.zh.md)**。
+安装并登录支持的 Agent CLI（例如 Claude Code 或 Codex），再从当前版本源码构建并安装 Multica CLI。
 
----
+```sh
+make build
+mkdir -p "$HOME/.local/bin"
+install -m 755 server/bin/multica "$HOME/.local/bin/multica"
+export PATH="$HOME/.local/bin:$PATH"
 
-## 许可协议
+multica --profile workspace-edition setup self-host \
+  --server-url http://localhost:8080 \
+  --app-url http://localhost:3000
+```
 
-[Multica License](LICENSE) —— Apache License 2.0 全文并入，外加针对托管服务、商业嵌入和品牌标识的
-附加条件。自托管、改代码、在它之上做东西都可以；准确条款以 [LICENSE](LICENSE) 为准，署名信息见
-[NOTICE](NOTICE)。
+**3. 让 Agent 开始工作**
+
+创建工作区和 Development 或 Research 项目，在已连接的运行时注册 Agent，再为它分配 Issue 或研究分支。
+
+完整安装、登录、目录绑定、研究树、文件预览和计算示例见 [Getting Started](GETTING_STARTED.md)。上游安装器和预构建镜像对应上游 Multica 版本，请使用本分支源码。
+
+## 更多文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [Getting Started](GETTING_STARTED.md) | 安装、运行时及首次任务 |
+| [版本说明](RELEASE.md) | 特性、兼容性及升级 |
+| [CLI 与 Daemon](CLI_AND_DAEMON.md) · [事件订阅](CLI_AND_DAEMON.md#event-subscriptions-for-agents) | 命令、任务执行、事件等待 |
+| [Quota Bridge](docs/quota-bridge.md) | 可选额度桥接协议 |
+| [自部署](SELF_HOSTING.md) · [高级配置](SELF_HOSTING_ADVANCED.md) | 部署与主机参数 |
+| [上游文档](https://multica.ai/docs) | Multica 基础功能与社区 |
+
+## 上游与许可证
+
+Tree Diagram 是 [Multica（Multica, Inc.）](https://github.com/multica-ai/multica) 的独立定制分支，感谢上游贡献者。本版本保留原产品名称、标识、版权和署名。
+
+本版本提供源码供使用和分发，并遵循完整的 [Multica License](LICENSE) 和 [NOTICE](NOTICE)，包括 Part I 中关于第三方托管、商业嵌入和品牌的附加条件。分发源码时请同时保留这两份文件。

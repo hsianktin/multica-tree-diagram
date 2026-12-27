@@ -210,8 +210,8 @@ func (d *Daemon) tryAutoUpdate(ctx context.Context) {
 	// HTTPS call to GitHub, and there is no point paying that cost (or the
 	// rate-limit budget) when we already know we are going to defer. A task
 	// that starts between this load and the barrier check below is caught
-	// by the strict re-check under claimMu inside trySetClaimBarrier.
-	if running := d.activeTasks.Load(); running > 0 {
+	// by the strict re-check under claimMu inside trySetRestartBarrier.
+	if running := d.activeTasks.Load(); running > 0 || d.settlesPending.Load() > 0 {
 		d.logger.Debug("auto-update: skip — tasks running", "active", running)
 		return
 	}
@@ -246,18 +246,18 @@ func (d *Daemon) tryAutoUpdate(ctx context.Context) {
 	// Strict barrier: between the cheap pre-fetch idle check and now the
 	// release fetch took anywhere from tens of milliseconds (typical) to
 	// seconds (slow link, GitHub hiccup), plenty of time for a poller to
-	// claim a fresh task. trySetClaimBarrier checks claimsInFlight +
+	// claim a fresh task. trySetRestartBarrier checks claimsInFlight +
 	// activeTasks under claimMu and only flips pauseClaims to true if both
 	// are zero, so once it returns true we can run the upgrade knowing that
 	// no in-flight task will be cancelled by triggerRestart.
-	if !d.trySetClaimBarrier() {
-		d.logger.Info("auto-update: deferring — task or claim in flight at barrier check")
+	if !d.trySetRestartBarrier() {
+		d.logger.Info("auto-update: deferring — agent or compute work in flight at barrier check")
 		return
 	}
 	barrierReleased := false
 	defer func() {
 		if !barrierReleased {
-			d.releaseClaimBarrier()
+			d.releaseRestartBarrier()
 		}
 	}()
 
@@ -311,7 +311,7 @@ func (d *Daemon) tryAutoUpdate(ctx context.Context) {
 // disable_auto_reload) rather than riding on MULTICA_DAEMON_AUTO_UPDATE.
 //
 // Restart mechanics are shared with tryAutoUpdate rather than reinvented:
-// the same trySetClaimBarrier keeps a running task from being interrupted, and
+// the same trySetRestartBarrier keeps a running task from being interrupted, and
 // the same triggerRestart performs the handoff. There is deliberately no
 // pending-restart state machine and no drain hook — a busy daemon just defers
 // to the next tick, so the check cannot leave claiming paused while waiting for
@@ -387,14 +387,14 @@ func (d *Daemon) trySelfReload(ctx context.Context) {
 	reason := fmt.Sprintf("multica binary on disk reports %s, running %s", onDisk, d.cfg.CLIVersion)
 	d.setReloadPending(reason)
 
-	if !d.trySetClaimBarrier() {
-		d.logger.Info("auto-reload: deferring — task or claim in flight at barrier check", "reason", reason)
+	if !d.trySetRestartBarrier() {
+		d.logger.Info("auto-reload: deferring — agent or compute work in flight at barrier check", "reason", reason)
 		return
 	}
 	barrierReleased := false
 	defer func() {
 		if !barrierReleased {
-			d.releaseClaimBarrier()
+			d.releaseRestartBarrier()
 		}
 	}()
 

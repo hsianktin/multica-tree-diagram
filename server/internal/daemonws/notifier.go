@@ -6,7 +6,6 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/multica-ai/multica/server/internal/realtime"
-	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // RelayNotifier sends daemon wakeup hints to the local daemon hub and, when
@@ -22,29 +21,17 @@ func NewRelayNotifier(local *Hub, relay realtime.RelayPublisher) *RelayNotifier 
 }
 
 func (n *RelayNotifier) NotifyTaskAvailable(runtimeID, taskID string) {
-	n.notifyTask(protocol.EventDaemonTaskAvailable, runtimeID, taskID)
-}
-
-func (n *RelayNotifier) NotifyTaskSupplementAvailable(runtimeID, taskID string) {
-	n.notifyTask(protocol.EventDaemonTaskSupplementAvailable, runtimeID, taskID)
-}
-
-func (n *RelayNotifier) NotifyTaskTerminal(runtimeID, taskID string) {
-	n.notifyTask(protocol.EventDaemonTaskTerminal, runtimeID, taskID)
-}
-
-func (n *RelayNotifier) notifyTask(eventType, runtimeID, taskID string) {
-	if runtimeID == "" || (taskWakeupNeedsTaskID(eventType) && taskID == "") {
+	if runtimeID == "" {
 		return
 	}
 	eventID := ulid.Make().String()
 	if n.local != nil {
-		n.local.notifyTask(eventType, runtimeID, taskID, eventID)
+		n.local.notifyTaskAvailable(runtimeID, taskID, eventID)
 	}
 	if n.relay == nil {
 		return
 	}
-	frame, err := taskWakeupFrame(eventType, runtimeID, taskID)
+	frame, err := taskAvailableFrame(runtimeID, taskID)
 	if err != nil {
 		M.WakeupPublishErrors.Add(1)
 		return
@@ -55,7 +42,7 @@ func (n *RelayNotifier) notifyTask(eventType, runtimeID, taskID string) {
 	}
 	if err := n.relay.PublishWithID(realtime.ScopeDaemonRuntime, shardKey, "", frame, eventID); err != nil {
 		M.WakeupPublishErrors.Add(1)
-		slog.Warn("daemon websocket wakeup publish failed", "type", eventType, "error", err, "runtime_id", runtimeID, "task_id", taskID)
+		slog.Warn("daemon websocket wakeup publish failed", "error", err, "runtime_id", runtimeID, "task_id", taskID)
 		return
 	}
 	M.WakeupPublishedTotal.Add(1)
@@ -142,28 +129,30 @@ func (n *RelayNotifier) NotifyPendingWork(runtimeID, kind string) {
 	M.WakeupPublishedTotal.Add(1)
 }
 
-// NotifyRuntimeGone invalidates a deleted runtime on the local daemon
-// connection and on any connection held by another API node.
-func (n *RelayNotifier) NotifyRuntimeGone(runtimeID string) {
-	if runtimeID == "" {
+// NotifyRunCancel fans daemon.run.cancel out to the local hub and, when Redis
+// is configured, through the relay to the API node holding the daemon's
+// socket. Sharded by runtime ID like NotifyPendingWork. Best-effort: the
+// daemon's cancellation poll still stops the run if the hint is lost.
+func (n *RelayNotifier) NotifyRunCancel(runtimeID string, runIDs []string, reason string) {
+	if runtimeID == "" || len(runIDs) == 0 {
 		return
 	}
 	eventID := ulid.Make().String()
 	if n.local != nil {
-		n.local.notifyRuntimeGone(runtimeID, eventID)
+		n.local.notifyRunCancel(runtimeID, runIDs, reason, eventID)
 	}
 	if n.relay == nil {
 		return
 	}
-	frame, err := runtimeGoneFrame(runtimeID)
+	frame, err := runCancelFrame(runtimeID, runIDs, reason)
 	if err != nil {
-		M.RuntimeGonePublishErrors.Add(1)
+		M.WakeupPublishErrors.Add(1)
 		return
 	}
 	if err := n.relay.PublishWithID(realtime.ScopeDaemonRuntime, runtimeID, "", frame, eventID); err != nil {
-		M.RuntimeGonePublishErrors.Add(1)
-		slog.Warn("daemon websocket runtime-gone publish failed", "error", err, "runtime_id", runtimeID)
+		M.WakeupPublishErrors.Add(1)
+		slog.Warn("daemon websocket run cancel publish failed", "error", err, "runtime_id", runtimeID, "runs", len(runIDs))
 		return
 	}
-	M.RuntimeGonePublishedTotal.Add(1)
+	M.WakeupPublishedTotal.Add(1)
 }
