@@ -168,11 +168,28 @@ func (h *Handler) GetPropositionTree(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ctx := r.Context()
+	member, err := h.getWorkspaceMember(ctx, scope.userID, scope.workspaceID.String())
+	if err != nil {
+		writePropositionError(w, err)
+		return
+	}
+	allowed, ok := h.accessibleAgentIDs(ctx, scope.workspaceID.String(), "member", scope.userID, member.Role)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "cannot resolve resource wait access")
+		return
+	}
+	var taskScope db.AgentTaskQueue
+	if r.Header.Get("X-Actor-Source") == "task_token" {
+		_, _, taskScope, ok = h.eventActor(w, r)
+		if !ok {
+			return
+		}
+	}
 	tx, q, ok := h.beginPropositionTx(w, r, scope, false)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
 	defer tx.Rollback(ctx)
 	nodes, err := q.ListPropositionNodes(ctx, db.ListPropositionNodesParams{WorkspaceID: scope.workspaceID, ProjectID: scope.projectID})
 	if err != nil {
@@ -192,7 +209,7 @@ func (h *Handler) GetPropositionTree(w http.ResponseWriter, r *http.Request) {
 		writePropositionError(w, err)
 		return
 	}
-	activity, err := h.researchActivity(ctx, q, scope, pgtype.UUID{})
+	activity, err := h.researchActivity(ctx, q, tx, scope, pgtype.UUID{}, allowed)
 	if err != nil {
 		writePropositionError(w, err)
 		return
@@ -219,7 +236,22 @@ func (h *Handler) GetPropositionTree(w http.ResponseWriter, r *http.Request) {
 	if !commitPropositionTx(w, r, tx) {
 		return
 	}
-	writeJSON(w, http.StatusOK, propositionTreeResponse{Proofs: proofs, IssueActivity: activity, NodeStates: researchNodeStates(nodes, activity, front), Nodes: nodes, Gates: gates, Redirects: redirects, References: references, FrontSnapshot: front})
+	states := researchNodeStates(nodes, activity, front)
+	if taskScope.ID.Valid {
+		// Project managers still need the aggregate work state. A task token
+		// cannot use the tree to read another conversation's subscription IDs.
+		for i := range activity {
+			visible := activity[i].ResourceWaits[:0]
+			for _, wait := range activity[i].ResourceWaits {
+				if wait.AgentID == uuidToString(taskScope.AgentID) && wait.IssueID == uuidToString(taskScope.IssueID) &&
+					wait.ChatSessionID == uuidToString(taskScope.ChatSessionID) {
+					visible = append(visible, wait)
+				}
+			}
+			activity[i].ResourceWaits = visible
+		}
+	}
+	writeJSON(w, http.StatusOK, propositionTreeResponse{Proofs: proofs, IssueActivity: activity, NodeStates: states, Nodes: nodes, Gates: gates, Redirects: redirects, References: references, FrontSnapshot: front})
 }
 
 type propositionNodeInput struct {

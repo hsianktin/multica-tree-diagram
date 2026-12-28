@@ -274,7 +274,7 @@ describe("parseWorkspaceEntityLink", () => {
 });
 
 describe("commentNavigationHref", () => {
-  const id = "02b2b197-b0a5-71be-bb7a-88f18d2b1d2d";
+  const id = "02b00000-0000-7000-8000-00000000000c";
   const link = `/acme/issues/${id}#comment-abc`;
 
   it("opens a cached issue by key in one navigation, preserving the comment", () => {

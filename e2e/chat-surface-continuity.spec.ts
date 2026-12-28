@@ -13,6 +13,16 @@ async function readingAnchor(list: Locator) {
   });
 }
 
+// How far the anchored row moved. Asking which row is topmost instead fails on a
+// 3px shift when the anchor sits at a row's last pixels.
+async function anchorShift(list: Locator, anchor: { key?: string; offset: number }) {
+  return list.evaluate((node, { key, offset }) => {
+    const row = Array.from(node.querySelectorAll<HTMLElement>("[data-conversation-row]"))
+      .find((item) => item.dataset.conversationRow === key);
+    return row ? Math.abs(node.getBoundingClientRect().top - row.getBoundingClientRect().top - offset) : Infinity;
+  }, anchor);
+}
+
 test("floating and full Chat share the session, draft and reading anchor", async ({ page }) => {
   const api = await createTestApi();
   const workspace = (await api.getWorkspaces())[0]!;
@@ -66,8 +76,7 @@ test("floating and full Chat share the session, draft and reading anchor", async
     await expect(page).toHaveURL(new RegExp(`/chat\\?session=${sessionId}$`), { timeout: 60000 });
     await expect(openFull).toHaveCount(0);
     await expect(composer).toContainText("Half a thought from the floating window", { timeout: 30000 });
-    await expect.poll(async () => (await readingAnchor(list))?.key, { timeout: 15000 }).toBe(anchor?.key);
-    expect(Math.abs((await readingAnchor(list))!.offset - anchor!.offset)).toBeLessThan(12);
+    await expect.poll(() => anchorShift(list, anchor!), { timeout: 15000 }).toBeLessThan(12);
 
     await page.getByRole("link", { name: "Issues", exact: true }).click();
     await expect(openFull).toHaveCount(1, { timeout: 30000 });
@@ -76,8 +85,7 @@ test("floating and full Chat share the session, draft and reading anchor", async
     await expect(page).toHaveURL(new RegExp(`/chat\\?session=${sessionId}$`), { timeout: 60000 });
     await expect(openFull).toHaveCount(0);
     await expect(composer).toContainText("Half a thought from the floating window", { timeout: 30000 });
-    await expect.poll(async () => (await readingAnchor(list))?.key, { timeout: 15000 }).toBe(anchor?.key);
-    expect(Math.abs((await readingAnchor(list))!.offset - anchor!.offset)).toBeLessThan(12);
+    await expect.poll(() => anchorShift(list, anchor!), { timeout: 15000 }).toBeLessThan(12);
   } finally {
     if (sessionId) {
       await db.query("DELETE FROM chat_message WHERE chat_session_id=$1", [sessionId]);

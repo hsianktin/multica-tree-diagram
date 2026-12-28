@@ -16,7 +16,7 @@ import { ResearchProjectRenderContextProvider } from "../projects/research-proje
 
 const PROJECT = "8f14e45f-ceea-4d0e-a1a2-9b1c0d3e4f5a";
 const OTHER_PROJECT = "11111111-2222-4333-8444-555555555555";
-const ENTRY = "4c59f621-4e8a-45b7-a4a2-dc1a958018d5";
+const ENTRY = "f1c71001-0000-4000-8000-000000000001";
 const TWIN_A = "abcdef01-0000-4000-8000-000000000001";
 const TWIN_B = "abcdef01-0000-4000-8000-000000000002";
 
@@ -216,8 +216,8 @@ describe("consensus references", () => {
   });
 
   it("resolves a unique short id to the full entry", async () => {
-    renderContent("Relies on consensus 4c59f621.");
-    const anchor = await link("consensus 4c59f621");
+    renderContent("Relies on consensus f1c71001.");
+    const anchor = await link("consensus f1c71001");
     expect(anchor).toHaveClass("inline-reference", "align-middle", "inline-flex");
     expect(anchor.getAttribute("href")).toContain(`entity=${ENTRY}`);
   });
@@ -225,8 +225,8 @@ describe("consensus references", () => {
   // Each miss is asserted after a resolvable reference in the same text has
   // become a link, so the data has arrived and "no link" is a real answer.
   it("keeps an ambiguous short id as plain text", async () => {
-    const { container } = renderContent("Relies on consensus abcdef01 and consensus 4c59f621.");
-    await link("consensus 4c59f621");
+    const { container } = renderContent("Relies on consensus abcdef01 and consensus f1c71001.");
+    await link("consensus f1c71001");
     expect(container.querySelectorAll("a")).toHaveLength(1);
     expect(container.textContent).toContain("consensus abcdef01 and");
   });

@@ -53,8 +53,8 @@ export function useSaveProjectFile(wsId: string, id: string) {
     gcTime: 0,
     onSettled: async (_, __, { path }) => {
       const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
-      await Promise.all([folder, path].map((name) =>
-        qc.invalidateQueries({ queryKey: projectKeys.files(wsId, id, name) }),
+      await Promise.all([projectKeys.files(wsId, id, folder), projectKeys.fileContent(wsId, id, path)].map((queryKey) =>
+        qc.invalidateQueries({ queryKey }),
       ));
     },
   });
@@ -210,6 +210,13 @@ export function useCreateProject() {
   });
 }
 
+export function usePreviewProjectMode() {
+  return useMutation({
+    mutationFn: ({ id, mode }: { id: string; mode: NonNullable<Project["mode"]> }) =>
+      api.previewProjectMode(id, mode),
+  });
+}
+
 export function useUpdateProject() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
@@ -240,6 +247,8 @@ export function useUpdateProject() {
         projects: old.projects.map((item) => item.id === project.id ? { ...item, mode: project.mode } : item),
       });
       void qc.invalidateQueries({ queryKey: projectTelemetryBillingKeys.detail(wsId, vars.id) });
+      void qc.invalidateQueries({ queryKey: projectKeys.tree(wsId, vars.id) });
+      void qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.prevList) qc.setQueryData(projectKeys.list(wsId), ctx.prevList);

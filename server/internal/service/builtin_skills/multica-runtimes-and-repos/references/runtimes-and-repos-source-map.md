@@ -46,3 +46,10 @@
 - `server/internal/handler/issue_input_schedule.go`: issue-description scheduling and replacement on directive changes.
 - `packages/views/issues/components/comment-trigger-chips.tsx`, `issue-input-schedule-hint.tsx`, and `execution-log-section.tsx`: time previews, errors, scheduled rows and existing cancellation control.
 - `scripts/input-schedule-browser-smoke.mjs` and `server/internal/handler/input_schedule_browser_test.go`: real rich-text editor/preview submission against isolated PostgreSQL; no model calls.
+
+### Cache reuse status
+
+- CLI `cache status`: `server/cmd/multica/cmd_cache.go`.
+- Workspace read endpoint GET `/api/cache/status`: `server/internal/handler/cache_prediction.go` and `server/cmd/server/router.go`.
+- Posterior calculation: `server/internal/cacheprediction/posterior.go`.
+- Task-start forecast persistence: `server/internal/handler/daemon.go`, `server/internal/handler/cache_prediction.go`, migrations `540_task_cache_prediction` and `541_cache_observation_received`. The CLI requests the readable summary format; the frontend decodes sparse, compressed posterior grids and compact session rows using `packages/core/api/cache-prediction-schema.ts`.

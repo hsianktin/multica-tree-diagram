@@ -445,7 +445,7 @@ func TestLockReusablePriorEnvRootNeverWritesOutsideWorkspacesRoot(t *testing.T) 
 		{
 			name: "managed-looking shape but no provenance",
 			build: func(t *testing.T, workspacesRoot, outside string) string {
-				dir := filepath.Join(workspacesRoot, "ws-1", "0123456789ab", "workdir")
+				dir := filepath.Join(workspacesRoot, "ws-1", "000000000002", "workdir")
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatalf("seed: %v", err)
 				}
@@ -470,7 +470,7 @@ func TestLockReusablePriorEnvRootNeverWritesOutsideWorkspacesRoot(t *testing.T) 
 			d.cfg.WorkspacesRoot = workspacesRoot
 
 			claim, _, _, ok := d.lockReusablePriorEnvRoot(Task{
-				ID:           "02b01ec0-e69d-7000-8000-0123456789ab",
+				ID:           "02b00000-0000-7000-8000-000000000002",
 				WorkspaceID:  "ws-1",
 				AgentID:      "agent-1",
 				IssueID:      "issue-1",

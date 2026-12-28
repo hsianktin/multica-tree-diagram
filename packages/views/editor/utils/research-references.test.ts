@@ -11,7 +11,7 @@ import { preprocessMarkdown } from "./preprocess";
  * @multica/ui/markdown (no test runner there), exercised here. Resolution and
  * navigation are covered in rich-content/research-reference-links.test.tsx.
  */
-const ID = "4c59f621-4e8a-45b7-a4a2-dc1a958018d5";
+const ID = "f1c71001-0000-4000-8000-000000000001";
 
 describe("preprocessResearchReferences", () => {
   it("recognizes full node IDs only in prose and preserves the label", () => {
@@ -30,8 +30,8 @@ describe("preprocessResearchReferences", () => {
   });
 
   it("accepts the entry form, a colon, the 8-character short id and upper-case hex", () => {
-    expect(preprocessResearchReferences("Consensus entry 4C59F621.")).toBe(
-      "[Consensus entry 4C59F621](mention://consensus/4c59f621).",
+    expect(preprocessResearchReferences("Consensus entry F1C71001.")).toBe(
+      "[Consensus entry F1C71001](mention://consensus/f1c71001).",
     );
     expect(preprocessResearchReferences(`consensus: ${ID}`)).toBe(
       `[consensus: ${ID}](mention://consensus/${ID})`,
@@ -49,7 +49,7 @@ describe("preprocessResearchReferences", () => {
 
   it("leaves prose that only looks like a reference alone", () => {
     for (const text of [
-      "node 4c59f621",
+      "node f1c71001",
       `node ${ID.slice(0, -1)}`,
       `node ${ID}-extra`,
       `anode ${ID}`,
@@ -59,7 +59,7 @@ describe("preprocessResearchReferences", () => {
       "final report S3",
       "status report v0",
       "consensus about 4c59f62",
-      "consensus 4c59f621a",
+      "consensus f1c71001a",
       "status report v3.1",
       "status report v3x",
       "reached consensus quickly",
@@ -93,7 +93,7 @@ describe("parseResearchReferenceHref", () => {
   it("round-trips the hrefs the preprocessor writes", () => {
     expect(parseResearchReferenceHref(`mention://node/${ID}`)).toEqual({ kind: "node", id: ID });
     expect(parseResearchReferenceHref(`mention://consensus/${ID}`)).toEqual({ kind: "consensus", id: ID });
-    expect(parseResearchReferenceHref("mention://consensus/4c59f621")).toEqual({ kind: "consensus", id: "4c59f621" });
+    expect(parseResearchReferenceHref("mention://consensus/f1c71001")).toEqual({ kind: "consensus", id: "f1c71001" });
     expect(parseResearchReferenceHref("mention://report/final/3")).toEqual({
       kind: "report",
       reportKind: "final",
@@ -103,7 +103,7 @@ describe("parseResearchReferenceHref", () => {
 
   it("rejects anything else", () => {
     for (const href of [
-      "mention://node/4c59f621",
+      "mention://node/f1c71001",
       `mention://node/${ID}/extra`,
       `mention://node/${ID}?issue=1`,
       `mention://node/${ID}#fragment`,

@@ -445,15 +445,15 @@ it("shows issue-only agent updates immediately and keeps distinct posts with the
 });
 
 it.each([["a", "issue-a"], [null, "manager"]] as const)("streams native steps only for active runs in %s", async (node, issue) => {
-  const id = "02b277b4-5067-7d2f-bee5-0b45a74ac6db";
+  const id = "02b00000-0000-7000-8000-000000000007";
   const task = { id, issue_id: issue, status: "queued", agent_id: "analyst", created_at: time };
   const { rerender } = renderWithI18n(chat(node));
   await screen.findByText("Comment on " + issue);
   expect(api.listTaskMessages).not.toHaveBeenCalled();
   act(() => client.setQueryData(issueKeys.tasks(issue), [
     task,
-    { ...task, id: "02b277b4-5067-7d2f-bee5-0b45a74ac6dc", issue_id: "wrong" },
-    { ...task, id: "02b277b4-5067-7d2f-bee5-0b45a74ac6dd", status: "completed" },
+    { ...task, id: "02b00000-0000-7000-8000-000000000008", issue_id: "wrong" },
+    { ...task, id: "02b00000-0000-7000-8000-000000000009", status: "completed" },
   ]));
   const log = within(screen.getByRole("log"));
   expect(await log.findByText("Queued")).toBeVisible();

@@ -4,12 +4,14 @@ package proptree
 // are separate from the scientific status: a node keeps the status "running"
 // from its first run until its verdict, including while nobody works on it.
 const (
-	WorkRunning = "running"
-	WorkIdle    = "idle"
-	WorkReview  = "review"
-	WorkBlocked = "blocked"
-	WorkPending = "pending"
-	WorkBacklog = "backlog"
+	WorkRunning         = "running"
+	WorkResourceWaiting = "resource_waiting"
+	WorkQueued          = "queued"
+	WorkIdle            = "idle"
+	WorkReview          = "review"
+	WorkBlocked         = "blocked"
+	WorkPending         = "pending"
+	WorkBacklog         = "backlog"
 )
 
 // IssueWorkState maps a canonical issue status to its work state. active
@@ -60,8 +62,10 @@ func NodeWorkStates(nodes []Node, issues map[string][]string, live map[string]bo
 		}
 	}
 	type result struct {
-		active bool
-		state  string
+		active  bool
+		waiting bool
+		queued  bool
+		state   string
 	}
 	memo := make(map[string]result, len(nodes))
 	var visit func(n Node) result
@@ -76,11 +80,15 @@ func NodeWorkStates(nodes []Node, issues map[string][]string, live map[string]bo
 		r := result{active: live[n.ID]}
 		for _, s := range issues[n.ID] {
 			r.active = r.active || s == WorkRunning
+			r.waiting = r.waiting || s == WorkResourceWaiting
+			r.queued = r.queued || s == WorkQueued
 		}
 		var branches []string
 		for _, c := range children[n.ID] {
 			child := visit(c)
 			r.active = r.active || child.active
+			r.waiting = r.waiting || child.waiting
+			r.queued = r.queued || child.queued
 			branches = append(branches, child.state)
 		}
 		if IsOpen(n.Status) {
@@ -95,6 +103,10 @@ func NodeWorkStates(nodes []Node, issues map[string][]string, live map[string]bo
 			switch {
 			case r.active:
 				r.state = WorkRunning
+			case r.waiting:
+				r.state = WorkResourceWaiting
+			case r.queued:
+				r.state = WorkQueued
 			case pending && r.state == "":
 				r.state = WorkPending
 			case !pending && (r.state == "" || r.state == WorkPending):

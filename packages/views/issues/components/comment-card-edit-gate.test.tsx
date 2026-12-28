@@ -210,7 +210,7 @@ beforeEach(() => {
 });
 
 describe("comment milestone", () => {
-  const message = { ...entry, id: "02b2b1cc-92ac-7423-9602-c9aa118c1d18", comment_type: "comment" };
+  const message = { ...entry, id: "02b00000-0000-7000-8000-00000000000d", comment_type: "comment" };
 
   async function openMenu() {
     fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));

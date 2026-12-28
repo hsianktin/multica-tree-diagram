@@ -18,7 +18,7 @@ import (
 )
 
 const eventLock = "multica:event-subscriptions"
-const eventFields = "id,workspace_id,creator_user_id,agent_id,issue_id,chat_session_id,source_task_id,condition,resource_key,idempotency_key,status,evidence,task_id,created_at,next_check_at,expires_at,finished_at"
+const eventFields = "id,workspace_id,creator_user_id,agent_id,issue_id,chat_session_id,source_task_id,condition,resource_key,idempotency_key,status,evidence,task_id,created_at,next_check_at,expires_at,finished_at,priority,priority_bypasses"
 
 type eventCondition struct {
 	Kind                string  `json:"kind"`
@@ -34,6 +34,7 @@ type eventCondition struct {
 }
 
 type eventSubscribeRequest struct {
+	Priority       string         `json:"priority,omitempty"`
 	Condition      eventCondition `json:"condition"`
 	IssueID        string         `json:"issue_id,omitempty"`
 	ChatSessionID  string         `json:"chat_session_id,omitempty"`
@@ -43,23 +44,25 @@ type eventSubscribeRequest struct {
 }
 
 type eventSubscription struct {
-	ID             pgtype.UUID        `json:"id"`
-	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
-	CreatorUserID  pgtype.UUID        `json:"creator_user_id"`
-	AgentID        pgtype.UUID        `json:"agent_id"`
-	IssueID        pgtype.UUID        `json:"issue_id"`
-	ChatSessionID  pgtype.UUID        `json:"chat_session_id"`
-	SourceTaskID   pgtype.UUID        `json:"source_task_id"`
-	Condition      eventCondition     `json:"condition"`
-	ResourceKey    string             `json:"-"`
-	IdempotencyKey pgtype.Text        `json:"idempotency_key"`
-	Status         string             `json:"status"`
-	Evidence       json.RawMessage    `json:"evidence"`
-	TaskID         pgtype.UUID        `json:"task_id"`
-	CreatedAt      time.Time          `json:"created_at"`
-	NextCheckAt    time.Time          `json:"next_check_at"`
-	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
-	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+	ID               pgtype.UUID        `json:"id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	CreatorUserID    pgtype.UUID        `json:"creator_user_id"`
+	AgentID          pgtype.UUID        `json:"agent_id"`
+	IssueID          pgtype.UUID        `json:"issue_id"`
+	ChatSessionID    pgtype.UUID        `json:"chat_session_id"`
+	SourceTaskID     pgtype.UUID        `json:"source_task_id"`
+	Condition        eventCondition     `json:"condition"`
+	ResourceKey      string             `json:"-"`
+	IdempotencyKey   pgtype.Text        `json:"idempotency_key"`
+	Status           string             `json:"status"`
+	Evidence         json.RawMessage    `json:"evidence"`
+	TaskID           pgtype.UUID        `json:"task_id"`
+	CreatedAt        time.Time          `json:"created_at"`
+	NextCheckAt      time.Time          `json:"next_check_at"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
+	PriorityBypasses int32              `json:"-"`
+	Priority         pgtype.Int4        `json:"priority"`
+	FinishedAt       pgtype.Timestamptz `json:"finished_at"`
 }
 
 type eventScanner interface{ Scan(...any) error }
@@ -67,7 +70,7 @@ type eventScanner interface{ Scan(...any) error }
 func scanEvent(row eventScanner) (eventSubscription, error) {
 	var s eventSubscription
 	var condition []byte
-	err := row.Scan(&s.ID, &s.WorkspaceID, &s.CreatorUserID, &s.AgentID, &s.IssueID, &s.ChatSessionID, &s.SourceTaskID, &condition, &s.ResourceKey, &s.IdempotencyKey, &s.Status, &s.Evidence, &s.TaskID, &s.CreatedAt, &s.NextCheckAt, &s.ExpiresAt, &s.FinishedAt)
+	err := row.Scan(&s.ID, &s.WorkspaceID, &s.CreatorUserID, &s.AgentID, &s.IssueID, &s.ChatSessionID, &s.SourceTaskID, &condition, &s.ResourceKey, &s.IdempotencyKey, &s.Status, &s.Evidence, &s.TaskID, &s.CreatedAt, &s.NextCheckAt, &s.ExpiresAt, &s.FinishedAt, &s.Priority, &s.PriorityBypasses)
 	if err == nil {
 		err = json.Unmarshal(condition, &s.Condition)
 	}
@@ -117,6 +120,14 @@ func (h *Handler) SubscribeEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := eventSubscription{ID: dbid.NewV7(), WorkspaceID: ws, CreatorUserID: user, SourceTaskID: source.ID, Condition: req.Condition}
+	if req.Priority != "" {
+		value, valid := waitPriority(req.Priority)
+		if !valid {
+			writeError(w, 400, "invalid priority")
+			return
+		}
+		s.Priority = pgtype.Int4{Int32: value, Valid: true}
+	}
 	if req.IdempotencyKey != "" {
 		s.IdempotencyKey = pgtype.Text{String: req.IdempotencyKey, Valid: true}
 	}
@@ -207,7 +218,7 @@ func (h *Handler) SubscribeEvent(w http.ResponseWriter, r *http.Request) {
 	if s.IdempotencyKey.Valid {
 		old, e := scanEvent(tx.QueryRow(ctx, "SELECT "+eventFields+" FROM event_subscription WHERE workspace_id=$1 AND creator_user_id=$2 AND agent_id=$3 AND issue_id IS NOT DISTINCT FROM $4 AND chat_session_id IS NOT DISTINCT FROM $5 AND idempotency_key=$6", s.WorkspaceID, s.CreatorUserID, s.AgentID, s.IssueID, s.ChatSessionID, s.IdempotencyKey))
 		if e == nil {
-			if old.Condition != s.Condition || old.ExpiresAt.Valid != s.ExpiresAt.Valid || (old.ExpiresAt.Valid && !old.ExpiresAt.Time.Equal(s.ExpiresAt.Time)) {
+			if old.Condition != s.Condition || (s.Priority.Valid && old.Priority != s.Priority) || old.ExpiresAt.Valid != s.ExpiresAt.Valid || (old.ExpiresAt.Valid && !old.ExpiresAt.Time.Equal(s.ExpiresAt.Time)) {
 				writeError(w, http.StatusConflict, "idempotency key already used for a different subscription")
 				return
 			}
@@ -224,6 +235,7 @@ func (h *Handler) SubscribeEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "cannot create subscription")
 		return
 	}
+	h.publishEventWaitingChanged(s)
 	writeJSON(w, http.StatusCreated, s)
 }
 
@@ -232,13 +244,25 @@ func insertEvent(ctx context.Context, tx pgx.Tx, s eventSubscription) (eventSubs
 	if err := tx.QueryRow(ctx, "SELECT id FROM workspace WHERE id=$1 FOR KEY SHARE", s.WorkspaceID).Scan(&workspace); err != nil {
 		return s, err
 	}
+	if !s.Priority.Valid {
+		var priority string
+		if s.IssueID.Valid {
+			if err := tx.QueryRow(ctx, "SELECT priority FROM issue WHERE id=$1 AND workspace_id=$2", s.IssueID, s.WorkspaceID).Scan(&priority); err != nil {
+				return s, err
+			}
+		} else {
+			priority = "medium"
+		}
+		value, _ := waitPriority(priority)
+		s.Priority = pgtype.Int4{Int32: value, Valid: true}
+	}
 	condition, err := json.Marshal(s.Condition)
 	if err != nil {
 		return s, err
 	}
-	return scanEvent(tx.QueryRow(ctx, `INSERT INTO event_subscription (id,workspace_id,creator_user_id,agent_id,issue_id,chat_session_id,source_task_id,condition,resource_key,idempotency_key,expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING `+eventFields,
-		s.ID, s.WorkspaceID, s.CreatorUserID, s.AgentID, s.IssueID, s.ChatSessionID, s.SourceTaskID, condition, s.ResourceKey, s.IdempotencyKey, s.ExpiresAt))
+	return scanEvent(tx.QueryRow(ctx, `INSERT INTO event_subscription (id,workspace_id,creator_user_id,agent_id,issue_id,chat_session_id,source_task_id,condition,resource_key,idempotency_key,expires_at,priority)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING `+eventFields,
+		s.ID, s.WorkspaceID, s.CreatorUserID, s.AgentID, s.IssueID, s.ChatSessionID, s.SourceTaskID, condition, s.ResourceKey, s.IdempotencyKey, s.ExpiresAt, s.Priority))
 }
 
 func (h *Handler) validateEventCondition(ctx context.Context, s *eventSubscription, agent db.Agent) error {
@@ -428,7 +452,12 @@ func (h *Handler) eventDetail(w http.ResponseWriter, r *http.Request, cancel boo
 		writeError(w, 500, "cannot load subscription")
 		return
 	}
-	if cancel && s.Status == "waiting" {
+	if cancel && s.Status != "waiting" {
+		writeError(w, 409, "event is no longer waiting")
+		return
+	}
+	changed := cancel && s.Status == "waiting"
+	if changed {
 		s, err = scanEvent(tx.QueryRow(ctx, "UPDATE event_subscription SET status='cancelled',finished_at=now() WHERE id=$1 RETURNING "+eventFields, id))
 		if err != nil {
 			writeError(w, 500, "cannot cancel subscription")
@@ -439,5 +468,27 @@ func (h *Handler) eventDetail(w http.ResponseWriter, r *http.Request, cancel boo
 		writeError(w, 500, "cannot finish subscription request")
 		return
 	}
+	if changed {
+		h.publishEventWaitingChanged(s)
+	}
 	writeJSON(w, 200, s)
+}
+
+func waitPriority(name string) (int32, bool) {
+	for i, p := range []string{"none", "low", "medium", "high", "urgent"} {
+		if p == name {
+			return int32(i), true
+		}
+	}
+	return 0, false
+}
+func waitPriorityName(value int32) string {
+	names := []string{"none", "low", "medium", "high", "urgent"}
+	if value < 0 {
+		return names[0]
+	}
+	if value > 4 {
+		return names[4]
+	}
+	return names[value]
 }

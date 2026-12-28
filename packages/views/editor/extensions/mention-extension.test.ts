@@ -96,7 +96,7 @@ describe("mention tokenizer", () => {
   });
 
   it("keeps a named node link intact when editing and saving Markdown", () => {
-    const md = "[Estimate](mention://node/4c59f621-4e8a-45b7-a4a2-dc1a958018d5)";
+    const md = "[Estimate](mention://node/f1c71001-0000-4000-8000-000000000001)";
     expect(renderMarkdown({ attrs: tokenize(md)!.attributes })).toBe(md);
   });
 

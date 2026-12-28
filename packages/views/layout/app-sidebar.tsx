@@ -116,7 +116,7 @@ const navButtonClassName =
 
 // Only group and order are specific to the sidebar. Icons and labels come
 // from the same registry as the command palette and desktop tabs.
-const personalNav: WorkspacePageKey[] = ["home", "inbox", "chat", "compute", "myIssues"];
+const personalNav: WorkspacePageKey[] = ["home", "inbox", "chat", "compute", "cache", "myIssues"];
 const workspaceNav: WorkspacePageKey[] = ["issues", "projects", "autopilots", "agents", "squads", "usage"];
 const configureNav: WorkspacePageKey[] = ["runtimes", "skills", "settings"];
 

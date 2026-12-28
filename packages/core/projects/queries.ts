@@ -9,6 +9,10 @@ export const projectKeys = {
   detail: (wsId: string, id: string) =>
     [...projectKeys.all(wsId), "detail", id] as const,
   files: (wsId: string, id: string, path: string) => [...projectKeys.all(wsId), "files", id, path] as const,
+  // Outside `all` on purpose: every project event invalidates `all`, and
+  // reading unchanged bytes again reloads the reader's open PDF. The preview
+  // key carries the file's revision, so a changed file is read under a new key.
+  fileContent: (wsId: string, id: string, path: string) => ["project-file-content", wsId, id, path] as const,
   reports: (wsId: string, id: string) => [...projectKeys.all(wsId), "reports", id] as const,
   issueProgress: (wsId: string, projectId: string) =>
     [...projectKeys.all(wsId), "issue-progress", projectId] as const,
@@ -123,19 +127,25 @@ async function readPreview(id: string, path: string, signal: AbortSignal, maxByt
   return blob;
 }
 
+// A project path can change or unmount, so its bytes leave with the reader. An
+// attachment is immutable and stays briefly for the next open or file switch.
+function previewRetention(attachment: { id: string } | undefined) {
+  return attachment ? { staleTime: Infinity, gcTime: 60_000 } : { staleTime: 30_000, gcTime: 0 };
+}
+
 export function projectFileMediaOptions(wsId: string, id: string, path: string, modified: string, attachment?: { conversation: PinConversation; id: string }) {
   return queryOptions({
-    queryKey: [...projectKeys.files(wsId, id, path), "media", modified, attachment] as const,
+    queryKey: [...projectKeys.fileContent(wsId, id, path), "media", modified, attachment] as const,
     queryFn: ({ signal }) => readPreview(id, path, signal, 25 * 1024 * 1024, attachment),
     enabled: Boolean(path),
-    staleTime: 30_000,
-    gcTime: 0,
+    ...previewRetention(attachment),
+    refetchOnReconnect: (query) => query.state.data === undefined,
   });
 }
 
 export function projectFileTextOptions(wsId: string, id: string, path: string, modified: string, attachment?: { conversation: PinConversation; id: string }) {
   return queryOptions({
-    queryKey: [...projectKeys.files(wsId, id, path), "text", modified, attachment] as const,
+    queryKey: [...projectKeys.fileContent(wsId, id, path), "text", modified, attachment] as const,
     queryFn: async ({ signal }) => {
       const blob = await readPreview(id, path, signal, 1024 * 1024, attachment);
       const bytes = await blob.arrayBuffer();
@@ -143,8 +153,8 @@ export function projectFileTextOptions(wsId: string, id: string, path: string, m
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     },
     enabled: Boolean(path),
-    staleTime: 30_000,
-    gcTime: 0,
+    ...previewRetention(attachment),
+    refetchOnReconnect: (query) => query.state.data === undefined,
   });
 }
 

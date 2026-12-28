@@ -56,7 +56,8 @@ export function useProjectFilePreview(
     entry.size <= 1024 * 1024 &&
     /\.(md|markdown|txt|log|csv|tsv|json|toml|ya?ml|tex|py|jl|go|tsx?|rs|js|css|html?)$/i.test(entry.name);
   // A refresh or a second open pane must not borrow another pane's retained read.
-  const revision = JSON.stringify([entry?.modified, entry?.size, paneId, generation]);
+  // An attachment's bytes never change, so reopening the same one can reuse them.
+  const revision = JSON.stringify([entry?.modified, entry?.size, attachment ? null : paneId, generation]);
   const textOptions = projectFileTextOptions(wsId, projectId, preview && !refreshing ? path : "", revision, attachment);
   const text = useQuery(textOptions);
   const mediaType = entry && entry.size <= 25 * 1024 * 1024

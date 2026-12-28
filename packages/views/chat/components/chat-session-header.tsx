@@ -31,6 +31,7 @@ import type { Agent, ChatSession } from "@multica/core/types";
 import { isImeComposing } from "@multica/core/utils";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { AppLink } from "../../navigation";
+import { CacheIndicator } from "../../cache";
 import { useT } from "../../i18n";
 
 /**
@@ -209,6 +210,7 @@ export function ChatSessionHeader({
         )}
       </div>
 
+      <CacheIndicator session={session.id} />
       {actions}
       <DropdownMenu>
         <DropdownMenuTrigger

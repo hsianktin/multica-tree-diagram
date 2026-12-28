@@ -25,7 +25,7 @@ func TestUploadProjectCoverUsesURLNotAttachmentID(t *testing.T) {
 type idOnlyCoverUploader struct{}
 
 func (idOnlyCoverUploader) UploadFileWithURL(context.Context, []byte, string) (string, string, error) {
-	return "02b1b018-35d2-7d55-952e-71c8944ada05", "02b1b018-35d2-7d55-952e-71c8944ada05", nil
+	return "02b00000-0000-7000-8000-000000000006", "02b00000-0000-7000-8000-000000000006", nil
 }
 
 func TestUploadProjectCoverRefusesNonURL(t *testing.T) {
@@ -44,7 +44,7 @@ func TestNormalizeCoverURL(t *testing.T) {
 		{"https://demo1.example.net/uploads/workspaces/w/a.png?x=1", "/uploads/workspaces/w/a.png", true},
 		{"https://images.example.com/a.jpg", "https://images.example.com/a.jpg", true},
 		{"data:image/png;base64,AAAA", "data:image/png;base64,AAAA", true},
-		{"02b1b018-35d2-7d55-952e-71c8944ada05", "", false},
+		{"02b00000-0000-7000-8000-000000000006", "", false},
 		{"http://example.com/a.jpg", "", false},
 		{"cover.jpg", "", false},
 		{"", "", false},

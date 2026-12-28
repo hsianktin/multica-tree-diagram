@@ -27,16 +27,14 @@ test("Research chat and issue activity share scoped context without cross-postin
   const contents = async (path: string) => (await request<{ content: string }[]>(path)).map((row) => row.content);
 
   try {
-    // Research projects reject standalone issues. Link existing issues after switching modes.
+    // Research projects reject standalone issues. Switching modes maps existing ones to nodes.
     const leftIssue = await api.createIssue("Left estimate", { project_id: id, status: "backlog" });
     const rightIssue = await api.createIssue("Right estimate", { project_id: id, status: "backlog" });
     const switched = await api.authedFetch(project, { method: "PUT", body: JSON.stringify({ mode: "research" }) });
     expect(switched.status).toBe(200);
     const { node: root } = await request<{ node: { id: string } }>(`${project}/nodes`, { title: "Estimates" });
     async function branch(title: string, issueId: string) {
-      const { node } = await request<{ node: { id: string; issue_id: string } }>(`${project}/nodes/${root.id}/branches`, {
-        title, relation_type: "AND", issue_id: issueId,
-      });
+      const node = await api.mappedNode(id, issueId, title);
       expect(node.issue_id).toBe(issueId);
       return { ...node, title };
     }

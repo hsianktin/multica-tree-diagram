@@ -29,6 +29,7 @@ export interface Project {
   issue_count: number;
   done_count: number;
   resource_count: number;
+  mode_mapping?: Array<{ action: string; title?: string; issue?: string; node?: string; target?: string; reason?: string }>;
 }
 
 export interface CreateProjectRequest {

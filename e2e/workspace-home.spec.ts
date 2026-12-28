@@ -34,7 +34,7 @@ test("workspace home follows issues, research and compute without duplicating wo
   const quiet = await post("/api/projects", { title: "往期观测", mode: "development", status: "in_progress" });
   try {
     const lead = await api.seedProjectManager(dev.id);
-    const parent = await api.createIssue("导出高清光谱图", { project_id: dev.id, status: "todo" });
+    const parent = await api.createIssue("导出高清光谱图", { project_id: dev.id, status: "in_progress" });
     const child = await api.createIssue("复核导出分辨率", {
       project_id: dev.id,
       parent_issue_id: parent.id,
@@ -51,10 +51,7 @@ test("workspace home follows issues, research and compute without duplicating wo
         })
       ).ok,
     ).toBe(true);
-    const node = await post(`/api/projects/${research.id}/nodes`, {
-      title: "检验近岸水位对潮差的敏感性",
-      issue_id: task.id,
-    });
+    const node = { node: await api.mappedNode(research.id, task.id, "检验近岸水位对潮差的敏感性") };
     const run = async (issueId: string, hours: number, end: number) => {
       await db.query(
         `INSERT INTO agent_task_queue(agent_id,issue_id,status,started_at,completed_at)
@@ -73,6 +70,13 @@ test("workspace home follows issues, research and compute without duplicating wo
        WHERE a.id=$1
        RETURNING id`,
       [lead.id, child.id, task.id],
+    );
+    const waitId = crypto.randomUUID();
+    await db.query(
+      `INSERT INTO event_subscription(id,workspace_id,creator_user_id,agent_id,issue_id,condition,resource_key,created_at,next_check_at)
+       VALUES ($1,$2,$3,$4,$5,'{"kind":"quota.available","provider":"codex","min_remaining":20}','quota:codex:e2e',
+         now()-interval '1 hour',now()+interval '1 hour')`,
+      [waitId, ws.id, user.user.id, lead.id, child.id],
     );
     const older = await api.createIssue("核对旧版图例", { project_id: dev.id, status: "done" });
     await run(older.id, 33, 31);
@@ -96,6 +100,12 @@ test("workspace home follows issues, research and compute without duplicating wo
       assignee_id: user.user.id,
     });
     await run(waiting.id, 481, 480);
+    // Neither the blocked child nor this review needs the viewer. A mention does.
+    const { rows: [asked] } = await db.query<{ id: string }>(
+      `INSERT INTO comment(issue_id,workspace_id,author_type,author_id,content,created_at)
+       VALUES ($1,$2,'agent',$3,$4,now()-interval '30 minutes') RETURNING id`,
+      [child.id, ws.id, lead.id, `[@Researcher](mention://member/${user.user.id}) 导出用哪种分辨率？`],
+    );
     const jobId = crypto.randomUUID();
     const started = new Date(Date.now() - 5 * 60000).toISOString();
     await post("/api/daemon/compute/report", {
@@ -134,6 +144,30 @@ test("workspace home follows issues, research and compute without duplicating wo
     await expect(reminder.getByRole("link")).toHaveAttribute("href", new RegExp("/issues/" + waiting.identifier + "$"));
     await expect(reminder).toContainText(/20\s*天/);
     await expect(group).toContainText("等你处理");
+    const workflow = group.locator("[data-home-workflow]");
+    const childAttention = group.locator("[data-home-attention]");
+    await expect(workflow).toHaveAttribute("data-home-workflow", "in_progress");
+    await expect(workflow).toHaveText("进行中");
+    await expect(childAttention).toHaveText("关联任务 · 受阻");
+    // Direct DB change emits no websocket event; the explicit Home refresh
+    // must show the real root as blocked, even with a running child.
+    await db.query("UPDATE issue SET status='blocked' WHERE id=$1", [parent.id]);
+    await home.getByRole("button", { name: "刷新", exact: true }).click();
+    await expect(workflow).toHaveAttribute("data-home-workflow", "blocked");
+    await expect(workflow).toHaveText("受阻");
+    await expect(group.locator("[data-home-state]")).toHaveAttribute("data-home-state", "running");
+    await expect(childAttention).toHaveText("关联任务 · 受阻");
+    // The normal issue update emits issue:updated. Verify the transition
+    // arrives before the 15-second polling fallback.
+    await api.updateIssue(parent.id, { status: "in_progress" });
+    await expect(workflow).toHaveAttribute("data-home-workflow", "in_progress", { timeout: 12_000 });
+    await expect(childAttention).toHaveText("关联任务 · 受阻");
+    await expect(group).toContainText("等你处理");
+    // A running sibling and the live wait have distinct tracks and reasons.
+    await expect(group).toContainText("资源等待");
+    await expect(group.locator("[data-home-state]")).toHaveAttribute("data-home-state", "running");
+    await expect(group.getByRole("img", { name: /等待.*额度.*20%/ }).first()).toBeVisible();
+
     await expect(home.locator(`[data-work-id="${child.id}"]`)).toHaveCount(0);
     await expect(home.getByText(older.title)).toHaveCount(0);
     const nodeLine = home.locator(`[data-work-id="${node.node.id}"]`);
@@ -200,8 +234,13 @@ test("workspace home follows issues, research and compute without duplicating wo
     await expect(childLink).toBeVisible();
     await page.emulateMedia({ reducedMotion: "no-preference" });
     const mine = home.getByRole("group", { name: "状态" }).getByText("等你处理");
+    const mentions = home.getByRole("region", { name: "等你处理" });
+    await expect(mentions.getByRole("link")).toHaveCount(1);
+    await expect(mentions.getByRole("link")).toContainText("Tree test manager @ 了你");
+    await expect(mentions.getByRole("link")).toHaveAttribute("href", new RegExp(`/issues/${child.identifier}#comment-${asked!.id}$`));
     await mine.click();
-    await expect(home.locator(`[data-work-id="${waiting.id}"]`)).toBeVisible();
+    await expect(group).toBeVisible();
+    await expect(home.locator(`[data-work-id="${waiting.id}"]`)).toHaveCount(0);
     await expect(reminder).toHaveCount(0);
     const all = home.getByRole("group", { name: "状态" }).getByText("全部");
     await all.click();
@@ -225,13 +264,18 @@ test("workspace home follows issues, research and compute without duplicating wo
     await expect(childLink).toBeFocused();
     await group.getByRole("button", { name: /活动详情/ }).click();
     await expect(group.getByText(child.title, { exact: false })).toBeVisible();
+    await expect(group.locator(`a[href$="/issues/${child.identifier}"]`)).toContainText("受阻");
     await page.setViewportSize({ width: 390, height: 540 });
     await scroll.evaluate((el) => {
       el.scrollTop = 90;
     });
+    const parentTitle = group.getByText(parent.title, { exact: true });
+    // The resource-wait panel changes how far down the parent is on small
+    // screens. Capture the actual pre-navigation position after auto-scroll.
+    await parentTitle.scrollIntoViewIfNeeded();
     const top = await scroll.evaluate((el) => el.scrollTop);
     expect(top).toBeGreaterThan(0);
-    await group.getByText(parent.title, { exact: true }).click();
+    await parentTitle.click();
     await expect(page).toHaveURL(new RegExp("/issues/" + parent.identifier + "$"), {
       timeout: 100_000,
     });
@@ -251,7 +295,15 @@ test("workspace home follows issues, research and compute without duplicating wo
       "UPDATE agent_task_queue SET status='completed', completed_at=now() WHERE id = ANY($1::uuid[])",
       [live.map((r) => r.id)],
     );
-    await api.updateIssue(child.id, { status: "done" });
+    await home.getByRole("button", { name: "刷新", exact: true }).click();
+    await expect(group.locator("[data-home-state]")).toHaveAttribute("data-home-state", "resource_waiting");
+    await db.query("UPDATE event_subscription SET status='cancelled', finished_at=now() WHERE id=$1", [waitId]);
+    await home.getByRole("button", { name: "刷新", exact: true }).click();
+    await expect(group.locator("[data-home-state]")).not.toHaveAttribute("data-home-state", "resource_waiting");
+    await expect(group.getByRole("img", { name: /^等待.*额度.*20%/ })).toBeVisible();
+    // The child is still blocked. The viewer's reply alone settles the request, live.
+    await post(`/api/issues/${child.id}/comments`, { content: "用 300 dpi。" });
+    await expect(home.getByRole("region", { name: "等你处理" })).toHaveCount(0, { timeout: 12_000 });
     await expect(home.getByText("暂时没有符合条件的进展")).toBeVisible({ timeout: 12000 });
     await expect(running).toHaveCount(0);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -265,6 +317,7 @@ test("workspace home follows issues, research and compute without duplicating wo
     await expect(page.getByTestId("compute-page")).toContainText(/3m|3 分钟|3 分|3m 0s/);
     await page.screenshot({ path: info.outputPath("compute-estimates.png"), animations: "disabled" });
   } finally {
+    await db.query("DELETE FROM event_subscription WHERE workspace_id=$1", [ws.id]);
     await db.end();
     await api.cleanup();
     for (const p of [dev, research, quiet])

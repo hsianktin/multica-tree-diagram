@@ -30,6 +30,7 @@ import { SquadsPage, SquadDetailPage as SquadDetailPageView } from "@multica/vie
 import { HomePage } from "@multica/views/home";
 import { InboxPage } from "@multica/views/inbox";
 import { ChatPage } from "@multica/views/chat";
+import { CachePage } from "@multica/views/cache";
 import { ComputePage } from "@multica/views/compute";
 import { SettingsPage } from "@multica/views/settings";
 import { useT } from "@multica/views/i18n";
@@ -225,6 +226,7 @@ export const appRoutes: RouteObject[] = [
           { path: "home", element: <HomePage />, handle: { title: "Home" } },
           { path: "inbox", element: <InboxPage />, handle: { title: "Inbox" } },
           { path: "chat", element: <ChatPage />, handle: { title: "Chat" } },
+          { path: "cache", element: <CachePage />, handle: { title: "Cache" } },
           { path: "compute", element: <ComputePage />, handle: { title: "Compute" } },
           {
             path: "attachments/:id/preview",

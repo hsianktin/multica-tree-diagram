@@ -8,8 +8,8 @@ import (
 )
 
 func TestMainAgentReplyBudgets(t *testing.T) {
-	issue := util.MustParseUUID("02b28d3e-6e30-7b0c-a7b4-96688df3a45a")
-	task := util.MustParseUUID("02b28d88-560b-7467-8d70-8aba1b3edf23")
+	issue := util.MustParseUUID("02b00000-0000-7000-8000-00000000000a")
+	task := util.MustParseUUID("02b00000-0000-7000-8000-00000000000b")
 	link := "[Figure omitted due to size. View full run output](mention://run/" + issue.String() + "/" + task.String() + ")"
 	swimlane := "```viz\n<v-tracks>\n" + strings.Repeat(`<v-track label="进度" spans="0.1-0.5"></v-track>`+"\n", 60) + "</v-tracks>\n```"
 	large := "~~~~svg\r\n<svg><!--" + strings.Repeat("图", 6000) + "--></svg>\r\n~~~~"

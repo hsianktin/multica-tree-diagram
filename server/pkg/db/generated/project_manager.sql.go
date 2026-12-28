@@ -56,13 +56,13 @@ WITH cleared AS (
     UPDATE project p
     SET manager_agent_id = NULL, manager_assigned_by = NULL, updated_at = now()
     WHERE p.workspace_id = $1 AND p.manager_agent_id = $2
-    RETURNING p.id, p.workspace_id, p.title, p.description, p.icon, p.status, p.lead_type, p.lead_id, p.created_at, p.updated_at, p.priority, p.start_date, p.due_date, p.manager_agent_id, p.manager_assigned_by, p.manager_chat_session_id, p.manager_issue_id, p.mode, p.default_node_manager_agent_id
+    RETURNING p.id, p.workspace_id, p.title, p.description, p.icon, p.status, p.lead_type, p.lead_id, p.created_at, p.updated_at, p.priority, p.start_date, p.due_date, p.manager_agent_id, p.manager_assigned_by, p.manager_chat_session_id, p.manager_issue_id, p.mode, p.default_node_manager_agent_id, p.mode_changed_at
 ), parked AS (
     UPDATE issue i
     SET assignee_type = NULL, assignee_id = NULL, status = 'cancelled', revision = i.revision + 1, updated_at = now()
     FROM cleared p WHERE i.id = p.manager_issue_id AND i.workspace_id = p.workspace_id
 )
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id FROM cleared
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at FROM cleared
 `
 
 type ClearProjectManagerForAgentParams struct {
@@ -90,6 +90,7 @@ type ClearProjectManagerForAgentRow struct {
 	ManagerIssueID            pgtype.UUID        `json:"manager_issue_id"`
 	Mode                      string             `json:"mode"`
 	DefaultNodeManagerAgentID pgtype.UUID        `json:"default_node_manager_agent_id"`
+	ModeChangedAt             pgtype.Timestamptz `json:"mode_changed_at"`
 }
 
 // Clear the assignment and park its issue in the same statement. A concurrent
@@ -123,6 +124,7 @@ func (q *Queries) ClearProjectManagerForAgent(ctx context.Context, arg ClearProj
 			&i.ManagerIssueID,
 			&i.Mode,
 			&i.DefaultNodeManagerAgentID,
+			&i.ModeChangedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -149,7 +151,7 @@ func (q *Queries) DeleteProjectManagerMemory(ctx context.Context, arg DeleteProj
 }
 
 const getProjectByManagerIssue = `-- name: GetProjectByManagerIssue :one
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id FROM project WHERE workspace_id = $1 AND manager_issue_id = $2 AND id = $3
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at FROM project WHERE workspace_id = $1 AND manager_issue_id = $2 AND id = $3
 `
 
 type GetProjectByManagerIssueParams struct {
@@ -181,6 +183,7 @@ func (q *Queries) GetProjectByManagerIssue(ctx context.Context, arg GetProjectBy
 		&i.ManagerIssueID,
 		&i.Mode,
 		&i.DefaultNodeManagerAgentID,
+		&i.ModeChangedAt,
 	)
 	return i, err
 }
@@ -316,7 +319,7 @@ func (q *Queries) ListProjectManagerMemoryRevisions(ctx context.Context, arg Lis
 }
 
 const lockProjectForManagerChange = `-- name: LockProjectForManagerChange :one
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id FROM project WHERE id = $1 AND workspace_id = $2 FOR UPDATE
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at FROM project WHERE id = $1 AND workspace_id = $2 FOR UPDATE
 `
 
 type LockProjectForManagerChangeParams struct {
@@ -348,6 +351,7 @@ func (q *Queries) LockProjectForManagerChange(ctx context.Context, arg LockProje
 		&i.ManagerIssueID,
 		&i.Mode,
 		&i.DefaultNodeManagerAgentID,
+		&i.ModeChangedAt,
 	)
 	return i, err
 }
@@ -415,7 +419,7 @@ WHERE status = 'queued' AND id = (
     ORDER BY t.created_at DESC
     LIMIT 1
 )
-RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, terminal
+RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, terminal, cache_prediction, priority_bypasses
 `
 
 type MergeSystemNoticeIntoQueuedIssueTaskParams struct {
@@ -491,6 +495,8 @@ func (q *Queries) MergeSystemNoticeIntoQueuedIssueTask(ctx context.Context, arg 
 		&i.DurableWorkDir,
 		&i.ChannelContextRevision,
 		&i.Terminal,
+		&i.CachePrediction,
+		&i.PriorityBypasses,
 	)
 	return i, err
 }
@@ -502,7 +508,7 @@ SET manager_agent_id = $1,
     manager_issue_id = $3,
     updated_at = now()
 WHERE id = $4 AND workspace_id = $5
-RETURNING id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id
+RETURNING id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at
 `
 
 type SetProjectManagerParams struct {
@@ -543,6 +549,7 @@ func (q *Queries) SetProjectManager(ctx context.Context, arg SetProjectManagerPa
 		&i.ManagerIssueID,
 		&i.Mode,
 		&i.DefaultNodeManagerAgentID,
+		&i.ModeChangedAt,
 	)
 	return i, err
 }

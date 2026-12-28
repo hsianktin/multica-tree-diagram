@@ -26,9 +26,21 @@ export function useProgressSync(wsId: string) {
   useWSEvent("issue:updated", refresh);
   useWSEvent("issue:deleted", refresh);
   useWSEvent("task:queued", refresh);
+  useWSEvent("task:scheduled", refresh);
+  useWSEvent("task:dispatch", refresh);
+  useWSEvent("task:waiting_local_directory", refresh);
   useWSEvent("task:running", refresh);
   useWSEvent("task:completed", refresh);
   useWSEvent("task:cancelled", refresh);
   useWSEvent("task:failed", refresh);
+  // A mention, the viewer's reply and an archived notification all change who is waited for.
+  useWSEvent("comment:created", refresh);
+  useWSEvent("comment:updated", refresh);
+  useWSEvent("comment:deleted", refresh);
+  useWSEvent("comment:resolved", refresh);
+  useWSEvent("comment:unresolved", refresh);
+  useWSEvent("inbox:archived", refresh);
+  useWSEvent("inbox:unarchived", refresh);
+  useWSEvent("inbox:batch-archived", refresh);
   useWSReconnect(refresh);
 }

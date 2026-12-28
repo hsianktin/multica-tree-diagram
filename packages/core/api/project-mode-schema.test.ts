@@ -25,6 +25,10 @@ describe("project mode at the API boundary", () => {
     });
   });
 
+  it("rejects malformed mode mapping entries", () => {
+    expect(ProjectSchema.safeParse({ ...project, mode_mapping: [{ action: 42 }] }).success).toBe(false);
+  });
+
   it("keeps Research mode", () => {
     expect(ProjectSchema.parse({ ...project, mode: "research" }).mode).toBe("research");
   });

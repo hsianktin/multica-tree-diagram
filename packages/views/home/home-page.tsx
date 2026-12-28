@@ -41,9 +41,9 @@ import {
 } from "./model";
 import { Fold, useReorder, useSteadyScroll } from "./motion";
 import { QuietProjects, StaleProjects } from "./quiet-projects";
-import { LiveActivity, HomeResourceWaits } from "./running-tasks";
+import { LiveActivity, HomeResourceWaits, MentionList } from "./running-tasks";
 import { useProgressSync } from "./use-progress-sync";
-import { Band, columns, Scale, stripes, useDuration, WorkLine } from "./timeline";
+import { Band, columns, Scale, stripes, waitStripes, useDuration, WorkLine } from "./timeline";
 
 // Live events normally arrive first. Also catch missed events while Home is
 // visible and fetch immediately when returning to a background tab.
@@ -125,9 +125,9 @@ export function HomePage() {
           scope={scope}
           chosen={chosen}
           snapshot={snapshot}
-          snapshotError={progress.isError}
+          snapshotError={progress.isError || progress.fetchStatus === "paused"}
           compute={compute.data}
-          incomplete={compute.isError || !!compute.data?.hosts.some((host) => !host.online)}
+          incomplete={compute.isError || compute.fetchStatus === "paused" || !!compute.data?.hosts.some((host) => !host.online)}
         />
       )}
     </div>
@@ -163,9 +163,10 @@ function Progress({
   const paths = useWorkspacePaths();
   const locale = useLocale();
   const { t } = useT("workspace");
-  const { projects, counts, now, running, activeJobs } = useMemo(
-    () => summarize(snapshot, compute?.jobs ?? [], range, project),
-    [snapshot, compute, range, project],
+  const { t: chatT } = useT("chat");
+  const { projects, counts, now, running, mentions, activeJobs } = useMemo(
+    () => summarize(snapshot, compute?.jobs ?? [], range, project, !!compute && !incomplete && !snapshotError),
+    [snapshot, compute, range, project, incomplete, snapshotError],
   );
   const axis = useMemo(
     () => ({
@@ -258,7 +259,7 @@ function Progress({
   const shown = arranged.filter((p) => p.rows.some((row) => row.flags[filter] && (!everything || isRecorded(row))));
   const quiet = everything ? arranged.filter((p) => !p.rows.some(isRecorded)) : [];
   // Without Compute we cannot say that nothing is running.
-  const stale = compute && !snapshotError && !snapshot.truncated && !incomplete
+  const stale = compute && !snapshotError && snapshot.waits_complete === true && !snapshot.truncated && !incomplete
     ? quiet.filter((p) => order.stale.includes(p.id) && isStale(p, now))
     : [];
   const reminding = stale.filter((p) => !hidden(p));
@@ -320,6 +321,7 @@ function Progress({
         </div>
         {!snapshotError && (
           <>
+            <MentionList mentions={mentions} ago={ago} toggles={toggles} toggle={toggle} />
             <LiveActivity runs={running} jobs={activeJobs} toggles={toggles} toggle={toggle} />
             <HomeResourceWaits project={project} toggles={toggles} toggle={toggle} />
           </>
@@ -344,8 +346,11 @@ function Progress({
             {t(($) => $.home.run)}
             <span className={cn(stripes, "ml-2 h-2 w-6 rounded-full bg-muted-foreground/15")} />
             {t(($) => $.home.job)}
+            <span className={cn(waitStripes, "ml-2 h-2 w-6 rounded-full text-state-resource")} />
+            {chatT(($) => $.resource_wait.title)}
           </div>
         </div>
+        {(snapshot.waits_complete !== true || snapshotError) && <p role="status" className="mt-2 text-caption text-muted-foreground">{chatT(($) => $.resource_wait.unavailable)}</p>}
         {snapshot.truncated && (
           <p role="status" className="mt-2 text-caption">
             {t(($) => $.home.limited)}
@@ -575,15 +580,17 @@ function Progress({
 // Why the project sits where it does: what runs now, or how long ago it last moved.
 function Pulse({ project, ago }: { project: ProjectWork; ago: (time: number) => string }) {
   const { t } = useT("workspace");
-  const { runs, jobs, queued, last } = project.pulse;
+  const { t: chatT } = useT("chat");
+  const { runs, jobs, queued, waits, last } = project.pulse;
   const text = [
     runs && t(($) => $.home.runsLive, { n: runs }),
     jobs && t(($) => $.home.jobsLive, { n: jobs }),
+    waits && `${chatT(($) => $.resource_wait.title)} · ${waits}`,
   ].filter(Boolean);
   if (text.length)
     return (
-      <span className="flex items-center gap-1.5 whitespace-nowrap text-info">
-        <span className="size-2 rounded-full bg-info motion-safe:animate-pulse" />
+      <span className={cn("flex items-center gap-1.5 whitespace-nowrap", runs || jobs ? "text-info" : "text-state-resource")}>
+        <span className={cn("size-2 rounded-full", runs || jobs ? "bg-info motion-safe:animate-pulse" : "bg-state-resource")} />
         {text.join(" · ")}
       </span>
     );

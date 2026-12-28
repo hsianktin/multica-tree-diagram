@@ -122,7 +122,8 @@ export function buildNodeStates(tree: PropositionTree) {
     [node.id, isOpen(node) ? tree.node_states?.[node.id] || node.status : node.status]));
   if (!tree.node_states) return states;
   const seen = new Set<string>();
-  for (const start of [...tree.front_node_ids ?? [], ...(tree.live_runs ?? []).map((run) => run.node_id)]) {
+  const running = (tree.live_runs ?? []).filter((run) => run.run_status === "running").map((run) => run.node_id);
+  for (const start of running) {
     let node = nodes.get(start);
     while (node && node.status !== "pruned" && !seen.has(node.id)) {
       seen.add(node.id);
@@ -131,6 +132,24 @@ export function buildNodeStates(tree: PropositionTree) {
     }
   }
   return states;
+}
+
+export function buildNodeWaits(tree: PropositionTree) {
+  const nodes = new Map(tree.nodes.map((node) => [node.id, node]));
+  const waits = new Map<string, Map<string, NonNullable<ResearchActivity["resource_waits"]>[number]>>();
+  for (const row of tree.issue_activity ?? []) {
+    if (row.binding === "manager" || !row.resource_waits?.length) continue;
+    let node = nodes.get(row.node_id);
+    const seen = new Set<string>();
+    while (node && node.status !== "pruned" && !seen.has(node.id)) {
+      seen.add(node.id);
+      const entries = waits.get(node.id) ?? new Map();
+      for (const wait of row.resource_waits) entries.set(wait.id, wait);
+      waits.set(node.id, entries);
+      node = node.parent_node_id ? nodes.get(node.parent_node_id) : undefined;
+    }
+  }
+  return new Map([...waits].map(([id, rows]) => [id, [...rows.values()]]));
 }
 
 type Proposition = PropositionTree["nodes"][number];

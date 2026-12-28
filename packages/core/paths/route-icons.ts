@@ -57,6 +57,7 @@ export type NavLabelKey =
   | "squads"
   | "usage"
   | "runtimes"
+  | "cache"
   | "compute"
   | "skills"
   | "settings";
@@ -74,6 +75,7 @@ export type WorkspacePageKey =
   | "squads"
   | "usage"
   | "runtimes"
+  | "cache"
   | "compute"
   | "skills"
   | "settings";
@@ -103,6 +105,7 @@ export const WORKSPACE_PAGES: Record<WorkspacePageKey, WorkspacePage> = {
   squads: { segment: "squads", icon: "Users", navKey: "squads" },
   usage: { segment: "usage", icon: "BarChart3", navKey: "usage" },
   runtimes: { segment: "runtimes", icon: "Monitor", navKey: "runtimes" },
+  cache: { segment: "cache", icon: "BarChart3", navKey: "cache" },
   compute: { segment: "compute", icon: "Cpu", navKey: "compute" },
   skills: { segment: "skills", icon: "BookOpenText", navKey: "skills" },
   settings: { segment: "settings", icon: "Settings", navKey: "settings" },

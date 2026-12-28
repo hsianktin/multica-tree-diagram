@@ -100,6 +100,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   inbox: ["inbox", "notifications", "收件箱", "通知"],
   chat: ["chat", "messages", "conversation", "聊天", "消息", "对话"],
   compute: ["compute", "jobs", "simulation", "cpu", "memory", "计算", "任务", "仿真"],
+  cache: ["cache", "KV", "reuse", "缓存", "复用"],
   myIssues: ["my", "issues", "assigned", "mine", "我的", "任务"],
   issues: ["issues", "tasks", "bugs", "任务"],
   projects: ["projects", "kanban", "项目"],

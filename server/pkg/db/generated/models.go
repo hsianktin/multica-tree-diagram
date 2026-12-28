@@ -178,6 +178,8 @@ type AgentTaskQueue struct {
 	DurableWorkDir            pgtype.Text `json:"durable_work_dir"`
 	ChannelContextRevision    pgtype.Int8 `json:"channel_context_revision"`
 	Terminal                  []byte      `json:"terminal"`
+	CachePrediction           []byte      `json:"cache_prediction"`
+	PriorityBypasses          int32       `json:"priority_bypasses"`
 }
 
 type AgentToLabel struct {
@@ -739,23 +741,25 @@ type EventComputeHost struct {
 }
 
 type EventSubscription struct {
-	ID             pgtype.UUID        `json:"id"`
-	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
-	CreatorUserID  pgtype.UUID        `json:"creator_user_id"`
-	AgentID        pgtype.UUID        `json:"agent_id"`
-	IssueID        pgtype.UUID        `json:"issue_id"`
-	ChatSessionID  pgtype.UUID        `json:"chat_session_id"`
-	SourceTaskID   pgtype.UUID        `json:"source_task_id"`
-	Condition      []byte             `json:"condition"`
-	ResourceKey    string             `json:"resource_key"`
-	IdempotencyKey pgtype.Text        `json:"idempotency_key"`
-	Status         string             `json:"status"`
-	Evidence       []byte             `json:"evidence"`
-	TaskID         pgtype.UUID        `json:"task_id"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	NextCheckAt    pgtype.Timestamptz `json:"next_check_at"`
-	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
-	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+	ID               pgtype.UUID        `json:"id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	CreatorUserID    pgtype.UUID        `json:"creator_user_id"`
+	AgentID          pgtype.UUID        `json:"agent_id"`
+	IssueID          pgtype.UUID        `json:"issue_id"`
+	ChatSessionID    pgtype.UUID        `json:"chat_session_id"`
+	SourceTaskID     pgtype.UUID        `json:"source_task_id"`
+	Condition        []byte             `json:"condition"`
+	ResourceKey      string             `json:"resource_key"`
+	IdempotencyKey   pgtype.Text        `json:"idempotency_key"`
+	Status           string             `json:"status"`
+	Evidence         []byte             `json:"evidence"`
+	TaskID           pgtype.UUID        `json:"task_id"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	NextCheckAt      pgtype.Timestamptz `json:"next_check_at"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
+	FinishedAt       pgtype.Timestamptz `json:"finished_at"`
+	Priority         pgtype.Int4        `json:"priority"`
+	PriorityBypasses int32              `json:"priority_bypasses"`
 }
 
 type Feedback struct {
@@ -1336,6 +1340,7 @@ type Project struct {
 	ManagerIssueID            pgtype.UUID        `json:"manager_issue_id"`
 	Mode                      string             `json:"mode"`
 	DefaultNodeManagerAgentID pgtype.UUID        `json:"default_node_manager_agent_id"`
+	ModeChangedAt             pgtype.Timestamptz `json:"mode_changed_at"`
 }
 
 type ProjectFilePin struct {
@@ -1628,6 +1633,90 @@ type SysCronExecution struct {
 	ErrorMsg     pgtype.Text        `json:"error_msg"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type TaskCacheObservation struct {
+	TaskID                pgtype.UUID        `json:"task_id"`
+	WorkspaceID           pgtype.UUID        `json:"workspace_id"`
+	AgentID               pgtype.UUID        `json:"agent_id"`
+	RuntimeID             pgtype.UUID        `json:"runtime_id"`
+	SessionKey            pgtype.Text        `json:"session_key"`
+	EnvironmentKey        pgtype.Text        `json:"environment_key"`
+	Provider              string             `json:"provider"`
+	Model                 string             `json:"model"`
+	Role                  string             `json:"role"`
+	FirstRequestAt        pgtype.Timestamptz `json:"first_request_at"`
+	FirstRequestKey       pgtype.Text        `json:"first_request_key"`
+	LastRequestAt         pgtype.Timestamptz `json:"last_request_at"`
+	LastRequestKey        pgtype.Text        `json:"last_request_key"`
+	FirstInputTokens      pgtype.Int8        `json:"first_input_tokens"`
+	FirstCacheReadTokens  pgtype.Int8        `json:"first_cache_read_tokens"`
+	FirstCacheWriteTokens pgtype.Int8        `json:"first_cache_write_tokens"`
+	LastInputTokens       pgtype.Int8        `json:"last_input_tokens"`
+	LastCacheReadTokens   pgtype.Int8        `json:"last_cache_read_tokens"`
+	LastCacheWriteTokens  pgtype.Int8        `json:"last_cache_write_tokens"`
+	FirstModelInferred    bool               `json:"first_model_inferred"`
+	LastModelInferred     bool               `json:"last_model_inferred"`
+	PrecedingRequestAt    pgtype.Timestamptz `json:"preceding_request_at"`
+	PrecedingRequestKey   pgtype.Text        `json:"preceding_request_key"`
+	IsCompacted           bool               `json:"is_compacted"`
+	IsFreshSession        bool               `json:"is_fresh_session"`
+	MissingReason         string             `json:"missing_reason"`
+	MeasurementVersion    int32              `json:"measurement_version"`
+	ObservedAt            pgtype.Timestamptz `json:"observed_at"`
+	Source                string             `json:"source"`
+	ReceivedAt            pgtype.Timestamptz `json:"received_at"`
+}
+
+type TaskCacheObservationGap struct {
+	TaskID                 pgtype.UUID        `json:"task_id"`
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	AgentID                pgtype.UUID        `json:"agent_id"`
+	IssueID                pgtype.UUID        `json:"issue_id"`
+	ChatSessionID          pgtype.UUID        `json:"chat_session_id"`
+	RuntimeID              pgtype.UUID        `json:"runtime_id"`
+	Status                 string             `json:"status"`
+	StartedAt              pgtype.Timestamptz `json:"started_at"`
+	CompletedAt            pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	SessionKey             pgtype.Text        `json:"session_key"`
+	EnvironmentKey         pgtype.Text        `json:"environment_key"`
+	Provider               string             `json:"provider"`
+	Model                  string             `json:"model"`
+	Role                   string             `json:"role"`
+	FirstRequestAt         pgtype.Timestamptz `json:"first_request_at"`
+	FirstRequestKey        pgtype.Text        `json:"first_request_key"`
+	LastRequestAt          pgtype.Timestamptz `json:"last_request_at"`
+	LastRequestKey         pgtype.Text        `json:"last_request_key"`
+	PrecedingRequestAt     pgtype.Timestamptz `json:"preceding_request_at"`
+	PrecedingRequestKey    pgtype.Text        `json:"preceding_request_key"`
+	FirstInputTokens       pgtype.Int8        `json:"first_input_tokens"`
+	FirstCacheReadTokens   pgtype.Int8        `json:"first_cache_read_tokens"`
+	FirstCacheWriteTokens  pgtype.Int8        `json:"first_cache_write_tokens"`
+	LastInputTokens        pgtype.Int8        `json:"last_input_tokens"`
+	LastCacheReadTokens    pgtype.Int8        `json:"last_cache_read_tokens"`
+	LastCacheWriteTokens   pgtype.Int8        `json:"last_cache_write_tokens"`
+	FirstModelInferred     pgtype.Bool        `json:"first_model_inferred"`
+	LastModelInferred      pgtype.Bool        `json:"last_model_inferred"`
+	IsCompacted            pgtype.Bool        `json:"is_compacted"`
+	IsFreshSession         pgtype.Bool        `json:"is_fresh_session"`
+	MissingReason          string             `json:"missing_reason"`
+	MeasurementVersion     pgtype.Int4        `json:"measurement_version"`
+	Source                 pgtype.Text        `json:"source"`
+	PreviousTaskID         interface{}        `json:"previous_task_id"`
+	PreviousStatus         interface{}        `json:"previous_status"`
+	PreviousRuntimeID      interface{}        `json:"previous_runtime_id"`
+	PreviousEnvironmentKey interface{}        `json:"previous_environment_key"`
+	PreviousProvider       interface{}        `json:"previous_provider"`
+	PreviousModel          interface{}        `json:"previous_model"`
+	PreviousStartedAt      interface{}        `json:"previous_started_at"`
+	PreviousCompletedAt    interface{}        `json:"previous_completed_at"`
+	PreviousLastRequestAt  interface{}        `json:"previous_last_request_at"`
+	PreviousLastRequestKey interface{}        `json:"previous_last_request_key"`
+	PreviousModelInferred  interface{}        `json:"previous_model_inferred"`
+	LegacyGapSeconds       interface{}        `json:"legacy_gap_seconds"`
+	RequestGapSeconds      interface{}        `json:"request_gap_seconds"`
+	IsEligiblePair         interface{}        `json:"is_eligible_pair"`
 }
 
 type TaskIntervention struct {

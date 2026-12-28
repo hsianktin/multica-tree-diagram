@@ -11,13 +11,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var treeWorkStates = []string{"idle", "blocked", "review", "running", "backlog"}
+var treeWorkStates = []string{"idle", "blocked", "review", "running", "resource_waiting", "queued", "backlog"}
 
 func newProjectTreeIssuesCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "issues <project>",
 		Short: "List open issues by work state. Defaults to idle and blocked ones",
-		Long: "List the open issues of a Research project by what is happening to them now. running has an unfinished agent run or compute job on the issue or a sub-issue, idle is open with neither, " +
+		Long: "List the open issues of a Research project by what is happening to them now. running has an executing agent run or compute job on the issue or a sub-issue, resource_waiting has a visible resource wait, queued has pending work, idle is open with no such work, " +
 			"and review, blocked and backlog follow the issue status. nodes_without_open_issues lists open nodes in a selected state that have no open issue to resume. This starts no work.",
 		Args: exactArgs(1),
 		RunE: runProjectTreeIssues,
@@ -65,6 +65,7 @@ type treeIssue struct {
 	LastTaskStatus string            `json:"last_task_status"`
 	ActiveTaskIDs  []string          `json:"active_task_ids"`
 	ActiveJobs     []json.RawMessage `json:"active_jobs"`
+	ResourceWaits  []json.RawMessage `json:"resource_waits,omitempty"`
 	Binding        string            `json:"binding"`
 	NodeID         string            `json:"node_id"`
 	NodeTitle      string            `json:"node_title"`

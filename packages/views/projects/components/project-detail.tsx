@@ -7,10 +7,10 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { toast } from "sonner";
-import type { ProjectMode, ProjectStatus, ProjectPriority } from "@multica/core/types";
+import type { Project, ProjectMode, ProjectStatus, ProjectPriority } from "@multica/core/types";
 import { useAuthStore } from "@multica/core/auth";
 import { projectDetailOptions } from "@multica/core/projects/queries";
-import { useUpdateProject, useDeleteProject } from "@multica/core/projects/mutations";
+import { usePreviewProjectMode, useUpdateProject, useDeleteProject } from "@multica/core/projects/mutations";
 import { pinListOptions } from "@multica/core/pins";
 import { useCreatePin, useDeletePin } from "@multica/core/pins";
 import { memberListOptions, agentListOptions } from "@multica/core/workspace/queries";
@@ -87,6 +87,7 @@ import {
   AlertDialogTitle,
 } from "@multica/ui/components/ui/alert-dialog";
 import { useT } from "../../i18n";
+import { ProjectModePreview } from "./project-mode-preview";
 import { useProjectStatusLabels, useProjectPriorityLabels } from "./labels";
 import { matchesPinyin } from "../../editor/extensions/pinyin-match";
 
@@ -308,8 +309,19 @@ function ProjectDetailContent({ projectId }: { projectId: string }) {
     development: t(($) => $.detail.mode_development),
     research: t(($) => $.detail.mode_research),
   };
+  const previewMode = usePreviewProjectMode();
+  const [modePreview, setModePreview] = useState<Project | null>(null);
   const changeMode = (nextMode: ProjectMode) => {
     if (nextMode === mode) return;
+    previewMode.mutate({ id: projectId, mode: nextMode }, {
+      onSuccess: setModePreview,
+      onError: () => toast.error(t(($) => $.detail.toast_mode_update_failed)),
+    });
+  };
+  const confirmMode = () => {
+    const nextMode = modePreview?.mode;
+    if (!nextMode) return;
+    setModePreview(null);
     updateProject.mutate({ id: projectId, mode: nextMode }, {
       onSuccess: () => {
         setMobileSidebarOpen(false);
@@ -403,7 +415,7 @@ function ProjectDetailContent({ projectId }: { projectId: string }) {
                   size="xs"
                   className="-ml-2"
                   aria-label={t(($) => $.detail.prop_mode)}
-                  disabled={updateProject.isPending}
+                  disabled={updateProject.isPending || previewMode.isPending}
                 />}
               >
                 {modeLabels[mode]}
@@ -861,6 +873,20 @@ function ProjectDetailContent({ projectId }: { projectId: string }) {
       )}
 
       <ProjectHomeCustomize projectId={projectId} open={customizeOpen} onOpenChange={setCustomizeOpen} />
+
+      <AlertDialog open={modePreview !== null} onOpenChange={(open) => { if (!open) setModePreview(null); }}>
+        <AlertDialogContent className="w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{modePreview?.mode && modeLabels[modePreview.mode]}</AlertDialogTitle>
+            <AlertDialogDescription>{t(($) => $.detail.mode_preview)}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <ProjectModePreview entries={modePreview?.mode_mapping ?? []} />
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t(($) => $.delete_dialog.cancel)}</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmMode}>{t(($) => $.detail.mode_confirm)}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Delete confirmation */}
       {isWorkspaceAdmin && (

@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,9 +16,11 @@ import (
 const maxWorkspaceProgressSegments = 10000
 
 type workspaceProgress struct {
-	AsOf      time.Time          `json:"as_of"`
-	Projects  []*progressProject `json:"projects"`
-	Truncated bool               `json:"truncated"`
+	AsOf          time.Time          `json:"as_of"`
+	Projects      []*progressProject `json:"projects"`
+	Mentions      []progressMention  `json:"mentions"`
+	Truncated     bool               `json:"truncated"`
+	WaitsComplete bool               `json:"waits_complete"`
 }
 
 type progressExecution struct {
@@ -46,15 +50,26 @@ type progressIssue struct {
 
 type progressRow struct {
 	progressIssue
-	Kind      string            `json:"kind"`
-	Attention string            `json:"attention,omitempty"`
-	NeedsMe   bool              `json:"needs_me"`
-	Active    bool              `json:"active"`
-	Completed bool              `json:"completed"`
-	Visible   bool              `json:"visible"`
-	Issues    []progressIssue   `json:"issues"`
-	Segments  []progressSegment `json:"segments"`
-	hasJob    bool
+	Kind             string              `json:"kind"`
+	Attention        string              `json:"attention,omitempty"`
+	RelatedAttention string              `json:"related_attention,omitempty"`
+	NeedsMe          bool                `json:"needs_me"`
+	Active           bool                `json:"active"`
+	Completed        bool                `json:"completed"`
+	Visible          bool                `json:"visible"`
+	Issues           []progressIssue     `json:"issues"`
+	Segments         []progressSegment   `json:"segments"`
+	Waits            []AgentWaitingEvent `json:"waits,omitempty"`
+	hasJob           bool
+}
+
+// progressMention is one open issue where the viewer was named and has not answered.
+type progressMention struct {
+	progressIssue
+	ProjectID string    `json:"project_id,omitempty"`
+	CommentID string    `json:"comment_id,omitempty"`
+	Author    string    `json:"author,omitempty"`
+	At        time.Time `json:"at"`
 }
 
 type progressSegment struct {
@@ -77,6 +92,13 @@ func (h *Handler) WorkspaceProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws := parseUUID(workspaceID)
+	var taskScope db.AgentTaskQueue
+	if r.Header.Get("X-Actor-Source") == "task_token" {
+		_, _, taskScope, ok = h.eventActor(w, r)
+		if !ok {
+			return
+		}
+	}
 	var project pgtype.UUID
 	if id := r.URL.Query().Get("project_id"); id != "" {
 		project, ok = parseUUIDOrBadRequest(w, id, "project_id")
@@ -135,21 +157,28 @@ func (h *Handler) WorkspaceProgress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load workspace events")
 		return
 	}
+	mentions, err := h.Queries.WorkspaceProgressMentions(ctx, db.WorkspaceProgressMentionsParams{WorkspaceID: ws, MemberID: member.UserID, ProjectID: project,
+		MentionPattern: "%](mention://member/" + uuidToString(member.UserID) + ")%"})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load mentions")
+		return
+	}
 	_, jobs := h.computeStore().snapshot(workspaceID)
-	progress := buildWorkspaceProgress(asOf, member.UserID, h.getIssuePrefix(ctx, ws), projects, nodes, issues, events, jobs)
+	since := asOf.Add(-window)
+	waits, waitErr := h.readAgentWaitingEvents(ctx, h.DB, ws, member.UserID, taskScope, allowed, asOf, &since, project)
+	progress := buildWorkspaceProgress(asOf, h.getIssuePrefix(ctx, ws), projects, nodes, issues, events, jobs, waits, mentions)
+	progress.WaitsComplete = waitErr == nil && !taskScope.ID.Valid
 	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, progress)
 }
 
-func buildWorkspaceProgress(asOf time.Time, viewer pgtype.UUID, prefix string, projects []db.WorkspaceProgressProjectsRow,
-	nodes []db.WorkspaceProgressNodesRow, issues []db.WorkspaceProgressIssuesRow, events []db.WorkspaceProgressSegmentsRow, jobs []ComputeJob) workspaceProgress {
-	out := workspaceProgress{AsOf: asOf, Projects: make([]*progressProject, 0, len(projects))}
+func buildWorkspaceProgress(asOf time.Time, prefix string, projects []db.WorkspaceProgressProjectsRow,
+	nodes []db.WorkspaceProgressNodesRow, issues []db.WorkspaceProgressIssuesRow, events []db.WorkspaceProgressSegmentsRow, jobs []ComputeJob, waits []AgentWaitingEvent, mentions []db.WorkspaceProgressMentionsRow) workspaceProgress {
+	out := workspaceProgress{AsOf: asOf, Mentions: make([]progressMention, 0, len(mentions)), Projects: make([]*progressProject, 0, len(projects))}
 	groups := make(map[pgtype.UUID]*progressProject, len(projects))
-	leads := make(map[pgtype.UUID]bool)
 	for _, p := range projects {
 		group := &progressProject{ID: uuidToString(p.ID), Title: p.Title, Mode: p.Mode, Status: p.Status, Rows: []*progressRow{}}
 		groups[p.ID] = group
-		leads[p.ID] = p.LeadType.String == "member" && p.LeadID == viewer
 		out.Projects = append(out.Projects, group)
 	}
 
@@ -213,14 +242,13 @@ func buildWorkspaceProgress(asOf time.Time, viewer pgtype.UUID, prefix string, p
 		row.hasJob = row.hasJob || jobOwners[item.ID]
 		row.Active = row.Active || item.Status == issuestatus.InProgress
 		if item.Status == issuestatus.Blocked || item.Status == issuestatus.InReview {
-			if row.Attention == "" || item.Status == issuestatus.Blocked {
+			// The root's workflow status and a research node's verdict have
+			// their own identity. A related issue can require attention without
+			// changing either of them.
+			if row.Kind == "issue" && row.ID == item.ID {
 				row.Attention = item.Status
-			}
-			switch i.AssigneeType.String {
-			case "member":
-				row.NeedsMe = row.NeedsMe || i.AssigneeID == viewer
-			case "agent":
-				row.NeedsMe = row.NeedsMe || (i.CreatorType == "member" && i.CreatorID == viewer) || (i.CreatorType == "agent" && leads[i.ProjectID])
+			} else if row.RelatedAttention == "" || item.Status == issuestatus.Blocked {
+				row.RelatedAttention = item.Status
 			}
 		}
 	}
@@ -242,6 +270,25 @@ func buildWorkspaceProgress(asOf time.Time, viewer pgtype.UUID, prefix string, p
 		}
 		row.Segments = append(row.Segments, segment)
 	}
+	for _, m := range mentions {
+		// The manager's conversation and issues without a project have no row.
+		if row := issueRows[m.IssueID]; row != nil {
+			row.NeedsMe = true
+		}
+		out.Mentions = append(out.Mentions, progressMention{
+			progressIssue: progressIssue{ID: uuidToString(m.IssueID), Title: m.Title, Identifier: prefix + "-" + strconv.Itoa(int(m.Number)), Status: m.Status},
+			ProjectID:     uuidToString(m.ProjectID), CommentID: uuidToString(m.CommentID), Author: m.Author, At: m.CreatedAt.Time,
+		})
+	}
+	// Newest request first.
+	slices.SortFunc(out.Mentions, func(a, b progressMention) int {
+		return cmp.Or(b.At.Compare(a.At), cmp.Compare(a.ID, b.ID))
+	})
+	for _, wait := range waits {
+		if row := issueRows[parseUUID(wait.IssueID)]; row != nil {
+			row.Waits = append(row.Waits, wait)
+		}
+	}
 	for _, p := range out.Projects {
 		shown := p.Rows[:0]
 		for _, row := range p.Rows {
@@ -255,7 +302,7 @@ func buildWorkspaceProgress(asOf time.Time, viewer pgtype.UUID, prefix string, p
 					p.Open++
 				}
 			}
-			row.Visible = row.Active || row.Attention != "" || len(row.Segments) > 0 || len(row.Issues) == 0
+			row.Visible = row.Active || row.Attention != "" || row.RelatedAttention != "" || len(row.Segments) > 0 || len(row.Waits) > 0 || len(row.Issues) == 0
 			// Clients join the independently refreshed compute snapshot by
 			// issue ID. Only they know whether a job overlaps the time window.
 			if row.Visible || row.hasJob {

@@ -35,6 +35,7 @@
     --color-warning: var(--warning);
     --color-info: var(--info);
     --color-state-idle: var(--state-idle);
+    --color-state-resource: var(--state-resource);
     --color-state-review: var(--state-review);
     --color-state-blocked: var(--state-blocked);
     --color-brand: var(--brand);
@@ -216,6 +217,7 @@
     /* Open work nobody is doing right now. Kept apart from the verdict colors
        above, which mark the outcome of the same objects. */
     --state-idle: oklch(0.7 0.17 52);
+    --state-resource: oklch(0.54 0.12 190);
     --state-review: oklch(0.5 0.2 303);
     --state-blocked: oklch(0.42 0.15 355);
     --scrollbar-thumb: oklch(0 0 0 / 10%);
@@ -289,6 +291,7 @@
     --warning: oklch(0.70 0.16 85);
     --info: oklch(0.65 0.18 250);
     --state-idle: oklch(0.76 0.16 55);
+    --state-resource: oklch(0.76 0.12 190);
     --state-review: oklch(0.76 0.14 303);
     --state-blocked: oklch(0.55 0.2 355);
     --scrollbar-thumb: oklch(1 0 0 / 8%);

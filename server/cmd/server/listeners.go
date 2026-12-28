@@ -231,6 +231,10 @@ func registerListeners(bus *events.Bus, b realtime.Broadcaster) {
 		if personalEvents[e.Type] {
 			return
 		}
+		if e.Type == protocol.EventWaitingChanged && e.ChatSessionID != "" {
+			sendToRecipient(b, e, e.ActorID)
+			return
+		}
 		// Chat pins are creator-private; issue pins follow the issue's audience.
 		if e.Type == protocol.EventConversationFilePinsUpdated && e.ChatSessionID != "" {
 			if payload, ok := e.Payload.(map[string]any); ok {

@@ -16,6 +16,7 @@ import { projectTelemetryBillingKeys } from "../projects/telemetry-billing";
 import { PropositionFrontUpdatedSchema, type PropositionTree } from "../api/schemas";
 import { pinKeys } from "../pins/queries";
 import { autopilotKeys } from "../autopilots/queries";
+import { cachePredictionKeys } from "../cache-prediction/queries";
 import { computeKeys } from "../compute/queries";
 import { runtimeKeys } from "../runtimes/queries";
 import { labelKeys } from "../labels/queries";
@@ -797,6 +798,7 @@ export function useRealtimeSync(
         const wsId = getCurrentWsId();
         if (wsId) {
           qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
+          qc.invalidateQueries({ queryKey: cachePredictionKeys.all(wsId) });
           qc.invalidateQueries({ queryKey: workspaceWorkingAgentsKeys.all(wsId) });
           // Squad members status is derived per agent, so any agent
           // change (status flip, archive, runtime swap) needs to refresh the
@@ -810,6 +812,10 @@ export function useRealtimeSync(
         if (wsId) qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
       },
       // A daemon reported its durable-compute jobs or a cancel was queued.
+      cache: () => {
+        const wsId = getCurrentWsId();
+        if (wsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(wsId) });
+      },
       compute: () => {
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: computeKeys.all(wsId) });
@@ -875,6 +881,7 @@ export function useRealtimeSync(
         const wsId = getCurrentWsId();
         if (wsId) {
           qc.invalidateQueries({ queryKey: runtimeKeys.all(wsId) });
+          qc.invalidateQueries({ queryKey: cachePredictionKeys.all(wsId) });
           // Runtime online/offline transitions move the derived status
           // for every agent that hosts on this runtime, which shifts the
           // working/idle/offline pill on the squad page.
@@ -923,11 +930,19 @@ export function useRealtimeSync(
       // workspace-wide agent-task-snapshot query so per-agent presence
       // reflects the change. task:message is NOT in this prefix path — it
       // stays in specificEvents to avoid an invalidate storm during long runs.
+      event_waiting: () => {
+        const wsId = getCurrentWsId();
+        if (!wsId) return;
+        qc.invalidateQueries({ queryKey: agentWaitingEventsKey(wsId) });
+        qc.invalidateQueries({ queryKey: workspaceKeys.progress(wsId) });
+        qc.invalidateQueries({ queryKey: projectKeys.all(wsId), predicate: (query) => query.queryKey[2] === "tree" });
+      },
       task: () => {
         const wsId = getCurrentWsId();
         if (!wsId) return;
         qc.invalidateQueries({ queryKey: agentTaskSnapshotKeys.list(wsId) });
         qc.invalidateQueries({ queryKey: agentWaitingEventsKey(wsId) });
+        qc.invalidateQueries({ queryKey: projectKeys.all(wsId), predicate: (query) => query.queryKey[2] === "tree" });
         qc.invalidateQueries({ queryKey: workspaceWorkingAgentsKeys.all(wsId) });
         // The Table working-agent shortcut derives an assignee set from the
         // projection above. Refresh its server-owned graph alongside that set
@@ -1069,6 +1084,11 @@ export function useRealtimeSync(
 
     const unsubAny = ws.onAny((msg) => {
       const type: string = msg.type;
+      if (type === "project:updated" && msg.payload && typeof msg.payload === "object" &&
+        "mode_mapped" in msg.payload && msg.payload.mode_mapped === true) {
+        const wsId = getCurrentWsId();
+        if (wsId) qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
+      }
       if (type === "conversation_file_pin:updated") {
         const wsId = getCurrentWsId();
         const payload = msg.payload;
@@ -1130,6 +1150,8 @@ export function useRealtimeSync(
     });
 
     const unsubIssueDeleted = ws.on("issue:deleted", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const { issue_id } = p as IssueDeletedPayload;
       if (!issue_id) return;
       const wsId = getCurrentWsId();
@@ -1625,6 +1647,8 @@ export function useRealtimeSync(
     // previews and message ids, so only the pending-task endpoint can author
     // the complete queue shape.
     const unsubTaskQueued = ws.on("task:queued", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as TaskQueuedPayload;
       if (!payload.chat_session_id) return;
       qc.invalidateQueries({ queryKey: chatKeys.pendingTask(payload.chat_session_id) });
@@ -1638,6 +1662,8 @@ export function useRealtimeSync(
     // frame. Stage decision in TaskStatusPill maps "running" + empty
     // taskMessages → "Thinking · Ns".
     const unsubTaskDispatch = ws.on("task:dispatch", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as TaskDispatchPayload;
       if (!payload.chat_session_id) return;
       qc.setQueryData<ChatPendingTask>(
@@ -1655,6 +1681,8 @@ export function useRealtimeSync(
     // clear a stale `waiting_local_directory` pill — without it, the pill
     // would stay parked even after the daemon resumed work.
     const unsubTaskRunning = ws.on("task:running", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as TaskRunningPayload;
       if (!payload.chat_session_id) return;
       qc.setQueryData<ChatPendingTask>(
@@ -1674,6 +1702,8 @@ export function useRealtimeSync(
     const unsubTaskWaitingLocalDir = ws.on(
       "task:waiting_local_directory",
       (p) => {
+        const cacheWsId = getCurrentWsId();
+        if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
         const payload = p as TaskWaitingLocalDirectoryPayload;
         if (!payload.chat_session_id) return;
         qc.setQueryData<ChatPendingTask>(
@@ -1702,6 +1732,8 @@ export function useRealtimeSync(
     // stopped chat task had already streamed transcript rows, so refresh the
     // message page along with clearing pending.
     const unsubTaskCancelled = ws.on("task:cancelled", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as TaskCancelledPayload;
       if (!payload.chat_session_id) return;
       chatWsLogger.info("task:cancelled (global, chat)", {
@@ -1719,6 +1751,8 @@ export function useRealtimeSync(
     });
 
     const unsubTaskCompleted = ws.on("task:completed", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as TaskCompletedPayload;
       if (!payload.chat_session_id) return; // issue tasks handled elsewhere
       chatWsLogger.info("task:completed (global, chat)", {
@@ -1734,6 +1768,8 @@ export function useRealtimeSync(
     });
 
     const unsubTaskFailed = ws.on("task:failed", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as TaskFailedPayload;
       if (!payload.chat_session_id) return;
       chatWsLogger.warn("task:failed (global, chat)", {
@@ -1767,6 +1803,8 @@ export function useRealtimeSync(
     });
 
     const unsubChatSessionCreated = ws.on("chat:session_created", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as ChatSessionCreatedPayload;
       chatWsLogger.info("chat:session_created (global)", payload);
       if (payload.workspace_id !== getCurrentWsId()) return;
@@ -1778,6 +1816,8 @@ export function useRealtimeSync(
     // and badges reflect the change without a full sessions-list refetch — see
     // applyChatSessionUpdatedToCache for why archive must also zero unread.
     const unsubChatSessionUpdated = ws.on("chat:session_updated", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as ChatSessionUpdatedPayload;
       chatWsLogger.info("chat:session_updated (global)", payload);
       const id = getCurrentWsId();
@@ -1791,6 +1831,8 @@ export function useRealtimeSync(
     // session pointer so a deleted session doesn't keep the chat window
     // pointed at vanished messages.
     const unsubChatSessionDeleted = ws.on("chat:session_deleted", (p) => {
+      const cacheWsId = getCurrentWsId();
+      if (cacheWsId) qc.invalidateQueries({ queryKey: cachePredictionKeys.all(cacheWsId) });
       const payload = p as { chat_session_id: string };
       chatWsLogger.info("chat:session_deleted (global)", payload);
       const id = getCurrentWsId();

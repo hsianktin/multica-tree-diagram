@@ -1,13 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { I18nProvider } from "@multica/core/i18n/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cachePredictionOptions } from "@multica/core/cache-prediction";
+import { agentListOptions } from "@multica/core/workspace/queries";
+import { renderWithI18n } from "../../test/i18n";
 import type { ChatSession } from "@multica/core/types";
 import enChat from "../../locales/en/chat.json";
 
 const updateMutate = vi.hoisted(() => vi.fn());
 
+vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
+
 vi.mock("@multica/core/paths", () => ({
-  useWorkspacePaths: () => ({ agentDetail: (id: string) => `/agents/${id}` }),
+  useWorkspacePaths: () => ({
+    agentDetail: (id: string) => `/agents/${id}`,
+    cache: () => "/cache",
+  }),
 }));
 
 vi.mock("@multica/core/chat/mutations", () => ({
@@ -17,8 +25,9 @@ vi.mock("@multica/core/chat/mutations", () => ({
 }));
 
 vi.mock("@multica/core/chat", () => ({
-  useChatStore: (selector: (state: { setActiveSession: () => void }) => unknown) =>
-    selector({ setActiveSession: vi.fn() }),
+  useChatStore: (
+    selector: (state: { setActiveSession: () => void }) => unknown,
+  ) => selector({ setActiveSession: vi.fn() }),
 }));
 
 vi.mock("../../common/actor-avatar", () => ({
@@ -31,7 +40,6 @@ vi.mock("../../navigation", () => ({
 
 import { ChatSessionHeader } from "./chat-session-header";
 
-const TEST_RESOURCES = { en: { chat: enChat } };
 const RENAME_LABEL = enChat.header.rename;
 const OUTSIDE_LABEL = "Outside control";
 
@@ -51,13 +59,26 @@ const session: ChatSession = {
 };
 
 function startRename(): HTMLInputElement {
-  render(
-    <>
-      <I18nProvider locale="en" resources={TEST_RESOURCES}>
-        <ChatSessionHeader session={session} agent={null} />
-      </I18nProvider>
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
+  client.setQueryData(
+    cachePredictionOptions(session.workspace_id, { session: session.id })
+      .queryKey,
+    {
+      as_of: "",
+      gap_basis: "",
+      measured_gap_bounds_seconds: [],
+      models: [],
+      sessions: [],
+    },
+  );
+  client.setQueryData(agentListOptions(session.workspace_id).queryKey, []);
+  renderWithI18n(
+    <QueryClientProvider client={client}>
+      <ChatSessionHeader session={session} agent={null} />
       <button type="button">{OUTSIDE_LABEL}</button>
-    </>,
+    </QueryClientProvider>,
   );
   fireEvent.click(screen.getByTitle(RENAME_LABEL));
   return screen.getByRole("textbox", { name: RENAME_LABEL });

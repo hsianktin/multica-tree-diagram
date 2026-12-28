@@ -67,6 +67,25 @@ test("pin dock slides without losing reading position and follows the workspace 
     const markdown = dock.locator("[data-rich-content]");
     await expect(markdown).toHaveClass(/rich-text-editor/);
     await page.screenshot({ path: test.info().outputPath("dock-light.png"), animations: "disabled" });
+    // The Linux desktop client draws its window buttons over the top right corner
+    // and publishes their widths on the root.
+    const closePins = dock.getByRole("button", { name: "Close pinned files" });
+    const clearance = () => closePins.evaluate(el => window.innerWidth - el.getBoundingClientRect().right);
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty("--mc-controls", "113px");
+      document.documentElement.style.setProperty("--mc-button", "40px");
+    });
+    await expect.poll(clearance).toBeGreaterThanOrEqual(153);
+    await closePins.click();
+    await expect(slide).toHaveCount(0);
+    await trigger.click();
+    await expect.poll(clearance).toBeGreaterThanOrEqual(153);
+    expect(await clearance()).toBeLessThan(170);
+    await page.evaluate(() => {
+      document.documentElement.style.removeProperty("--mc-controls");
+      document.documentElement.style.removeProperty("--mc-button");
+    });
+    await expect(markdown).toBeVisible();
     const lightColor = await markdown.evaluate(el => getComputedStyle(el).color);
     await page.emulateMedia({ colorScheme: "dark" });
     await expect(page.locator("html")).toHaveClass(/dark/);
@@ -84,36 +103,37 @@ test("pin dock slides without losing reading position and follows the workspace 
     const animation = await trigger.evaluate(async (button: HTMLButtonElement) => {
       button.click();
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      const panel = document.querySelector<HTMLElement>("[data-file-dock-slide]")!;
-      return panel.getAnimations().some(animation => animation instanceof CSSTransition && animation.transitionProperty === "width");
+      const panel = document.querySelector<HTMLElement>("[data-file-dock-slide] > aside")!;
+      return panel.getAnimations().some(animation => animation instanceof CSSTransition && animation.transitionProperty === "transform");
     });
     expect(animation).toBe(true);
     await expect.poll(async () => Math.abs((await row.boundingBox())!.y - top)).toBeLessThan(2);
-    await expect.poll(() => slide.evaluate(el => el.getAnimations().length)).toBe(0);
+    await expect.poll(() => dock.evaluate(el => el.getAnimations().length)).toBe(0);
     await expect.poll(async () => Math.abs((await row.boundingBox())!.y - top)).toBeLessThan(2);
-    // Sample actual layout on every animation frame, including the frame
-    // after the exiting preview is removed. The properties panel and preview
-    // must trade space without temporarily squeezing the chat between both.
+    // Sample actual layout on every animation frame, including the frame after
+    // the exiting preview is removed. The conversation may change width once;
+    // a width that moves with the preview would wrap its text on every frame.
     const sampleMotion = (button: typeof trigger) => button.evaluate(async el => {
       const log = document.querySelector<HTMLElement>('[role="log"]')!;
       const panel = document.querySelector<HTMLElement>('[data-right-sidebar-panel]')!;
       const row = log.querySelectorAll<HTMLElement>('[data-conversation-row]')[6];
-      const column = log.firstElementChild!;
-      const maxColumn = parseFloat(getComputedStyle(column).maxWidth);
-      const measure = () => ({
-        time: performance.now(),
-        chat: log.getBoundingClientRect().width,
-        column: column.getBoundingClientRect().width,
-        expectedColumn: Math.min(log.clientWidth, maxColumn),
-        dock: document.querySelector('[data-file-dock-slide]')?.getBoundingClientRect().width ?? 0,
-        details: panel.getBoundingClientRect().width,
-        anchor: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
-        bottom: log.scrollHeight - log.scrollTop - log.clientHeight,
-      });
-      const transitions = new Set<string>();
+      const layout = log.closest<HTMLElement>("[data-file-dock-layout]")!;
+      const measure = () => {
+        const aside = layout.querySelector<HTMLElement>("[data-file-dock-slide] > aside");
+        return {
+          time: performance.now(),
+          column: log.firstElementChild!.getBoundingClientRect().width,
+          details: panel.getBoundingClientRect().width,
+          // Visible part of the preview, from 0 (gone) to 1 (fully open).
+          shown: aside ? (layout.getBoundingClientRect().right - aside.getBoundingClientRect().left) / aside.offsetWidth : 0,
+          visible: getComputedStyle(log).visibility === "visible",
+          anchor: row.getBoundingClientRect().top - log.getBoundingClientRect().top,
+          bottom: log.scrollHeight - log.scrollTop - log.clientHeight,
+        };
+      };
+      let slid = false;
       const onTransition = (event: TransitionEvent) => {
-        if (event.target instanceof Element && event.target.matches("[data-file-dock-slide]") && event.propertyName === "width") transitions.add("dock");
-        if (event.target === panel && event.propertyName === "flex-grow") transitions.add("details");
+        if (event.target instanceof Element && event.target.matches("[data-file-dock-slide] > aside") && event.propertyName === "transform") slid = true;
       };
       document.addEventListener("transitionrun", onTransition);
       const frames = [measure()];
@@ -124,39 +144,23 @@ test("pin dock slides without losing reading position and follows the workspace 
         frames.push(measure());
       } while (performance.now() - start < 600);
       document.removeEventListener("transitionrun", onTransition);
-      return { frames, transitions: [...transitions] };
+      return { frames, slid };
     });
-    const verifyMotion = async (button: typeof trigger, following = false) => {
-      const { frames, transitions } = await sampleMotion(button);
+    const distinctWidths = (widths: number[]) => widths.filter((width, i) => i === 0 || Math.abs(width - widths[i - 1]) > 1).length;
+    const verifyMotion = async (button: typeof trigger, { following = false, togglesDetails = false } = {}) => {
+      const { frames, slid } = await sampleMotion(button);
       const first = frames[0];
       const last = frames.at(-1)!;
-      await test.info().attach("pin-layout-frames", { body: JSON.stringify(frames), contentType: "application/json" });
-      console.log("Pin widths", { first, last, minChat: Math.min(...frames.map(frame => frame.chat)), maxChat: Math.max(...frames.map(frame => frame.chat)), samples: frames.length });
-      // A busy headless renderer can skip an entire 220 ms transition.
-      // Require the real CSS transition event in that case, and still check
-      // every displayed frame for incorrect width, overflow or scroll jumps.
-      const missedFrames = frames.some((frame, index) => index > 0 && frame.time - frames[index - 1].time >= 220);
-      const intermediateDock = frames.some(frame => frame.dock > 1 && frame.dock < Math.max(first.dock, last.dock) - 1);
-      expect(intermediateDock || (missedFrames && transitions.includes("dock")), JSON.stringify(frames)).toBeTruthy();
-      if (Math.max(first.details, last.details) > 5) {
-        const intermediateDetails = frames.some(frame => frame.details > 1 && frame.details < Math.max(first.details, last.details) - 1);
-        expect(intermediateDetails || (missedFrames && transitions.includes("details"))).toBeTruthy();
+      const detail = JSON.stringify(frames);
+      await test.info().attach("pin-layout-frames", { body: detail, contentType: "application/json" });
+      expect(slid).toBe(true);
+      expect(distinctWidths(frames.map(frame => frame.column)), detail).toBeLessThanOrEqual(2);
+      if (!togglesDetails) expect(distinctWidths(frames.map(frame => frame.details)), detail).toBe(1);
+      for (const frame of frames) {
+        expect(following ? Math.abs(frame.bottom) : Math.abs(frame.anchor - first.anchor), detail).toBeLessThan(3);
+        expect(frame.visible).toBe(true);
       }
-      const scrollDrift = (frame: typeof first) => following ? Math.abs(frame.bottom) : Math.abs(frame.anchor - first.anchor);
-      for (const [index, frame] of frames.entries()) {
-        expect(Math.abs(frame.column - frame.expectedColumn)).toBeLessThan(2);
-        expect(frame.chat).toBeGreaterThanOrEqual(Math.min(first.chat, last.chat) - 15);
-        expect(frame.chat).toBeLessThanOrEqual(Math.max(first.chat, last.chat) + 15);
-        expect(Math.abs(frame.chat + frame.dock + frame.details - first.chat - first.dock - first.details)).toBeLessThan(3);
-        if (scrollDrift(frame) >= 3) {
-          // Reading a moving bounding box can force layout before the app's
-          // ResizeObserver runs. Only accept a correction at that same width,
-          // within the next rendering interval.
-          const next = frames[index + 1];
-          expect(next && next.time - frame.time < 34 && Math.abs(next.chat - frame.chat) < 1 && scrollDrift(next) < 3).toBeTruthy();
-        }
-      }
-      return { first, last, intermediateDock };
+      return { first, last };
     };
     const withDetails = await verifyMotion(dock.getByRole("button", { name: "Close pinned files" }));
     expect(withDetails.last.details).toBeGreaterThan(280);
@@ -167,58 +171,77 @@ test("pin dock slides without losing reading position and follows the workspace 
     await expect.poll(() => page.locator('[data-right-sidebar-panel]').evaluate(el => el.getBoundingClientRect().width)).toBe(0);
     await expect(page.locator('[data-right-sidebar-motion="enabled"]')).toHaveCount(0);
     await row.evaluate(el => el.scrollIntoView({ block: "start" }));
-    const openingWithoutDetails = await verifyMotion(trigger);
+    await verifyMotion(trigger);
     const withoutDetails = await verifyMotion(dock.getByRole("button", { name: "Close pinned files" }));
-    expect(openingWithoutDetails.intermediateDock || withoutDetails.intermediateDock).toBeTruthy();
     expect(withoutDetails.last.details).toBe(0);
     await expect(page.getByRole("button", { name: "Show issue details" })).toBeVisible();
     await page.getByRole("log").evaluate(el => { el.scrollTop = el.scrollHeight; });
-    await verifyMotion(trigger, true);
-    await verifyMotion(dock.getByRole("button", { name: "Close pinned files" }), true);
-    await verifyMotion(trigger, true);
-    await verifyMotion(page.getByRole("button", { name: "Show issue details" }), true);
+    await verifyMotion(trigger, { following: true });
+    await verifyMotion(dock.getByRole("button", { name: "Close pinned files" }), { following: true });
+    await verifyMotion(trigger, { following: true });
+    await verifyMotion(page.getByRole("button", { name: "Show issue details" }), { following: true, togglesDetails: true });
     await expect(page.getByRole("button", { name: "Hide issue details" })).toBeFocused();
     await expect.poll(() => page.locator('[data-right-sidebar-panel]').evaluate(el => el.getBoundingClientRect().width)).toBeCloseTo(withDetails.last.details, 0);
     await expect(page.locator('[data-right-sidebar-motion="enabled"]')).toHaveCount(0);
     // Dispatch reversals during the transition itself. A regular Playwright
     // click on the moving close button would wait until its position is stable.
+    // Hold each slide at its midpoint, reverse it, and read where the replacement
+    // starts. Wall-clock sampling would measure how fast this build commits.
     const reversals = await trigger.evaluate(async (button: HTMLButtonElement) => {
-      const widths: number[] = [];
-      for (let i = 0; i < 3; i++) {
+      const nextSlide = async (previous?: Animation) => {
+        const start = performance.now();
+        while (performance.now() - start < 2000) {
+          const slide = document.querySelector("[data-file-dock-slide] > aside")?.getAnimations()[0];
+          if (slide && slide !== previous) return slide;
+          await new Promise(requestAnimationFrame);
+        }
+        throw new Error("The preview did not start sliding");
+      };
+      const aside = () => document.querySelector<HTMLElement>("[data-file-dock-slide] > aside")!;
+      const offsetAt = (animation: Animation, time: number) => {
+        animation.pause();
+        animation.currentTime = time;
+        return new DOMMatrix(getComputedStyle(aside()).transform).m41;
+      };
+      const result: { width: number; held: number; resumed: number }[] = [];
+      button.click();
+      let slide = await nextSlide();
+      for (let i = 0; i < 2; i++) {
+        const held = offsetAt(slide, 60);
         button.click();
-        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-        widths.push(document.querySelector("[data-file-dock-slide]")?.getBoundingClientRect().width ?? 0);
+        slide = await nextSlide(slide);
+        result.push({ width: aside().offsetWidth, held, resumed: offsetAt(slide, 0) });
       }
-      const expandedWidth = button.closest<HTMLElement>("[data-file-dock-container]")!.clientWidth * 0.4;
-      return { widths, expandedWidth };
+      slide.play();
+      return result;
     });
-    expect(reversals.widths[0]).toBeGreaterThan(0);
-    expect(reversals.widths[0]).toBeLessThan(reversals.expandedWidth);
+    for (const { width, held, resumed } of reversals) {
+      expect(held).toBeGreaterThan(0);
+      expect(held).toBeLessThan(width);
+      expect(Math.abs(resumed - held), JSON.stringify(reversals)).toBeLessThan(2);
+    }
     await expect(dock).toBeVisible();
-    await expect.poll(() => slide.evaluate(el => el.getAnimations().length)).toBe(0);
+    await expect.poll(() => dock.evaluate(el => el.getAnimations().length)).toBe(0);
     await dock.press("Escape");
     await expect(trigger).toBeFocused();
     await expect(slide).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Hide issue details" })).toBeVisible();
     await expect.poll(() => page.locator('[data-right-sidebar-panel]').evaluate(el => el.getBoundingClientRect().width)).toBeCloseTo(withDetails.last.details, 0);
-    // The medium layout replaces conversation content but keeps a desktop
-    // Details panel. Its return must not instantly clip the exiting overlay.
+    // The medium layout covers the conversation and Details. Neither may move or
+    // disappear before the preview is over them.
     await page.setViewportSize({ width: 1000, height: 960 });
-    const pane = page.locator("[data-file-dock-container]");
+    const pane = page.locator("[data-file-dock-layout]");
     await expect.poll(() => pane.evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(900);
-    const paneWidth = await pane.evaluate(el => el.clientWidth);
-    expect(paneWidth).toBeGreaterThanOrEqual(900);
-    expect(paneWidth).toBeLessThan(1080);
-    await trigger.click();
+    expect(await pane.evaluate(el => el.clientWidth)).toBeLessThan(1080);
+    const { frames: covering } = await sampleMotion(trigger);
     await expect(trigger).toBeHidden();
-    await expect.poll(() => page.locator('[data-right-sidebar-panel]').evaluate(el => el.getBoundingClientRect().width)).toBe(0);
-    await expect(dock).toHaveCSS("opacity", "1");
-    const { frames: overlayFrames } = await sampleMotion(dock.getByRole("button", { name: "Close pinned files" }));
-    await test.info().attach("medium-pin-layout-frames", { body: JSON.stringify(overlayFrames), contentType: "application/json" });
-    expect(overlayFrames.some(frame => frame.details > 1 && frame.details < withDetails.last.details - 1)).toBeTruthy();
-    for (const frame of overlayFrames) {
-      expect(Math.abs(frame.chat + frame.details - paneWidth)).toBeLessThan(3);
-      if (frame.dock > 0) expect(Math.abs(frame.dock - frame.chat)).toBeLessThan(3);
+    await expect(page.locator("[data-right-sidebar-panel]")).toHaveAttribute("inert", "");
+    const { frames: uncovering } = await sampleMotion(dock.getByRole("button", { name: "Close pinned files" }));
+    await test.info().attach("medium-pin-layout-frames", { body: JSON.stringify({ covering, uncovering }), contentType: "application/json" });
+    for (const frames of [covering, uncovering]) {
+      expect(distinctWidths(frames.map(frame => frame.column))).toBe(1);
+      expect(distinctWidths(frames.map(frame => frame.details))).toBe(1);
+      for (const frame of frames) if (frame.shown < 0.95) expect(frame.visible, JSON.stringify(frame)).toBe(true);
     }
     await expect(trigger).toBeFocused();
     await expect(page.getByRole("button", { name: "Hide issue details" })).toBeVisible();
@@ -250,6 +273,53 @@ test("pin dock slides without losing reading position and follows the workspace 
   } finally {
     await api.cleanup();
     await api.authedFetch(`/api/projects/${project}`, { method: "DELETE" });
+  }
+});
+
+test("pin panel opens and closes at once with reduced motion, and switching issues opens the latest message", async ({ page }) => {
+  test.setTimeout(90_000);
+  const api = new TestApiClient();
+  const suffix = Date.now().toString(36);
+  await api.login(`dock-still-${suffix}@multica.ai`, "Reader");
+  const ws = await api.ensureWorkspace("Dock still", `dock-still-${suffix}`);
+  await api.markUserOnboarded();
+  try {
+    const issues = [];
+    for (const name of ["First", "Second"]) {
+      const issue = await api.createIssue(name, { status: "backlog" });
+      for (let i = 0; i < 14; i++) {
+        const comment = await api.authedFetch(`/api/issues/${issue.id}/comments`, {
+          method: "POST", body: JSON.stringify({ content: `${name} ${i}. ` + "A longer conversation. ".repeat(25) }),
+        });
+        expect(comment.ok).toBeTruthy();
+      }
+      issues.push(issue);
+    }
+    await page.addInitScript(token => {
+      if (token) localStorage.setItem("multica_token", token);
+      localStorage.setItem("multica:chat:isOpen", "false");
+    }, api.getToken());
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(`/${ws.slug}/issues/${issues[0]!.identifier}`, { waitUntil: "domcontentloaded" });
+    const trigger = page.locator("[data-file-dock-layout]").getByRole("button", { name: "Pinned files", exact: true });
+    const slide = page.locator("[data-file-dock-slide]");
+    await trigger.click();
+    await expect(slide).toHaveCount(1);
+    expect(await slide.locator("> aside").evaluate(el => [el.getAnimations().length, Math.round(el.closest("[data-file-dock-layout]")!.getBoundingClientRect().right - el.getBoundingClientRect().right)])).toEqual([0, 0]);
+    await page.getByRole("button", { name: "Close pinned files" }).click();
+    await expect(slide).toHaveCount(0);
+
+    const log = page.getByRole("log");
+    const gap = () => log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await log.hover();
+    await page.mouse.wheel(0, -900);
+    await expect.poll(gap).toBeGreaterThan(400);
+    await page.goto(`/${ws.slug}/issues/${issues[1]!.identifier}`, { waitUntil: "domcontentloaded" });
+    await expect(log).toContainText("Second 13.");
+    await expect.poll(gap).toBeLessThan(10);
+  } finally {
+    await api.cleanup();
   }
 });
 
@@ -292,35 +362,27 @@ test("conversation pins and rich links stay isolated between issues, research ch
   const sessions: string[] = [];
   const verifySharedMotion = async (button: typeof trigger) => {
     await expect.poll(() => button.evaluate(el => {
-      const slide = el.closest("[data-file-dock-layout]")?.querySelector("[data-file-dock-slide]");
-      return slide?.getAnimations().length ?? 0;
+      const preview = el.closest("[data-file-dock-layout]")?.querySelector("[data-file-dock-slide] > aside");
+      return preview?.getAnimations().length ?? 0;
     })).toBe(0);
-    const frames = await button.evaluate(async el => {
+    const { widths, slid } = await button.evaluate(async el => {
       const layout = el.closest<HTMLElement>("[data-file-dock-layout]")!;
-      const conversation = layout.firstElementChild!;
-      const measure = () => ({
-        container: layout.getBoundingClientRect().width,
-        conversation: conversation.getBoundingClientRect().width,
-        pin: layout.querySelector("[data-file-dock-slide]")?.getBoundingClientRect().width ?? 0,
-      });
-      const frames = [measure()];
+      const conversation = layout.querySelector<HTMLElement>("[data-file-dock-conversation]")!;
+      const measure = () => conversation.clientWidth - parseFloat(getComputedStyle(conversation).paddingRight);
+      let slid = false;
+      layout.addEventListener("transitionrun", event => { if (event.propertyName === "transform") slid = true; });
+      const widths = [measure()];
       (el as HTMLButtonElement).click();
       const start = performance.now();
       do {
         await new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-        frames.push(measure());
+        widths.push(measure());
       } while (performance.now() - start < 600);
-      return frames;
+      return { widths, slid };
     });
-    const first = frames[0];
-    const last = frames.at(-1)!;
-    expect(frames.some(frame => frame.pin > 1 && frame.pin < Math.max(first.pin, last.pin) - 1)).toBeTruthy();
-    for (const frame of frames) {
-      expect(Math.abs(frame.container - frame.conversation - frame.pin)).toBeLessThan(3);
-      expect(frame.conversation).toBeGreaterThanOrEqual(Math.min(first.conversation, last.conversation) - 2);
-      expect(frame.conversation).toBeLessThanOrEqual(Math.max(first.conversation, last.conversation) + 2);
-    }
-    await test.info().attach("shared-pin-layout-frames", { body: JSON.stringify(frames), contentType: "application/json" });
+    expect(slid).toBe(true);
+    // One layout change, never a width that follows the preview.
+    expect(widths.filter((width, i) => i > 0 && Math.abs(width - widths[i - 1]) > 1), JSON.stringify(widths)).toHaveLength(1);
   };
   try {
     const a = await api.createIssue("First conversation", { project_id: project, status: "backlog" });
@@ -382,10 +444,8 @@ test("conversation pins and rich links stay isolated between issues, research ch
     await expect(dock).toHaveCount(0);
 
     await request(projectEndpoint, { mode: "research" }, "PUT");
-    const { node: root } = await request(`${projectEndpoint}/nodes`, { title: "Root" });
-    const { node } = await request(`${projectEndpoint}/nodes/${root.id}/branches`, {
-      title: "First node", issue_id: a.id, relation_type: "AND",
-    });
+    await request(`${projectEndpoint}/nodes`, { title: "Root" });
+    const node = await api.mappedNode(project, a.id, "First node");
     const manager = await api.seedProjectManager(project);
     const { manager_issue_id: managerIssue } = await request(projectEndpoint);
     await pin("issue", managerIssue, "manager preview", "Only in Main Agent");

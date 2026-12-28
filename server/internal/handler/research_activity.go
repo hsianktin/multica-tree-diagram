@@ -32,25 +32,31 @@ type researchJob struct {
 type researchActivity struct {
 	db.ListResearchActivityRow
 	ActiveJobs []researchJob `json:"active_jobs"`
-	// WorkState is running, idle, review, blocked or backlog, and empty once
+	// WorkState is running, resource_waiting, queued, idle, review, blocked or backlog, and empty once
 	// the issue is closed.
-	WorkState     string `json:"work_state"`
-	Stalled       bool   `json:"stalled"`
-	StalledReason string `json:"stalled_reason,omitempty"`
+	WorkState     string              `json:"work_state"`
+	ResourceWaits []AgentWaitingEvent `json:"resource_waits,omitempty"`
+	Stalled       bool                `json:"stalled"`
+	StalledReason string              `json:"stalled_reason,omitempty"`
 	wakeEvidence  string
+	modeChangedAt time.Time
 }
 
 // Read through the issue, including work that predates its current binding.
 // Never replay an event into chat or create a run as a side effect of a read.
-func (h *Handler) researchActivity(ctx context.Context, q *db.Queries, scope propositionScope, issueID pgtype.UUID) ([]researchActivity, error) {
+func (h *Handler) researchActivity(ctx context.Context, q *db.Queries, executor dbExecutor, scope propositionScope, issueID pgtype.UUID, allowed map[string]struct{}) ([]researchActivity, error) {
 	rows, err := q.ListResearchActivity(ctx, db.ListResearchActivityParams{WorkspaceID: scope.workspaceID, ProjectID: scope.projectID, IssueID: issueID})
+	if err != nil {
+		return nil, err
+	}
+	project, err := q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: scope.projectID, WorkspaceID: scope.workspaceID})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]researchActivity, len(rows))
 	roots := make([]pgtype.UUID, 0, len(rows))
 	for i, row := range rows {
-		out[i] = researchActivity{ListResearchActivityRow: row, ActiveJobs: []researchJob{}}
+		out[i] = researchActivity{ListResearchActivityRow: row, ActiveJobs: []researchJob{}, modeChangedAt: project.ModeChangedAt.Time}
 		roots = append(roots, row.IssueID)
 	}
 	if len(rows) == 0 {
@@ -62,6 +68,20 @@ func (h *Handler) researchActivity(ctx context.Context, q *db.Queries, scope pro
 	}
 	jobs := h.researchJobs(scope.workspaceID)
 	now := h.computeStore().now()
+	var viewer pgtype.UUID
+	if scope.userID != "" {
+		viewer = parseUUID(scope.userID)
+	}
+	waits, err := h.readAgentWaitingEvents(ctx, executor, scope.workspaceID, viewer, db.AgentTaskQueue{}, allowed, time.Now().UTC(), nil, scope.projectID)
+	if err != nil {
+		return nil, err
+	}
+	waitsByIssue := make(map[string][]AgentWaitingEvent)
+	for _, wait := range waits {
+		if wait.ProjectID == scope.projectID.String() && wait.ChatSessionID == "" && wait.IssueID != "" && resourceWait(wait) {
+			waitsByIssue[wait.IssueID] = append(waitsByIssue[wait.IssueID], wait)
+		}
+	}
 	for i := range out {
 		a := &out[i]
 		for _, job := range jobs[a.IssueID.String()] {
@@ -74,30 +94,30 @@ func (h *Handler) researchActivity(ctx context.Context, q *db.Queries, scope pro
 			}
 		}
 		status := issuestatus.Effective(ctx, q, scope.workspaceID, a.Status)
-		a.StalledReason, a.wakeEvidence = researchStall(now, *a, status, subtrees[a.IssueID], jobs)
-		a.Stalled = a.StalledReason != ""
-		a.WorkState = proptree.IssueWorkState(status, researchWorkActive(*a, subtrees[a.IssueID], jobs))
-	}
-	return out, nil
-}
-
-// researchWorkActive reports an unfinished run or compute job on the issue or
-// any of its sub-issues.
-func researchWorkActive(a researchActivity, subtree []db.ListResearchSubtreeWorkRow, jobs researchJobsByIssue) bool {
-	if len(a.ActiveTaskIds) > 0 || len(a.ActiveJobs) > 0 {
-		return true
-	}
-	for _, member := range subtree {
-		if member.ActiveTask {
-			return true
+		running, queued := false, false
+		for _, member := range subtrees[a.IssueID] {
+			running = running || member.RunningTask
+			queued = queued || member.ActiveTask
+			a.ResourceWaits = append(a.ResourceWaits, waitsByIssue[member.IssueID.String()]...)
+			for _, job := range jobs[member.IssueID.String()] {
+				running = running || job.Status == "running"
+				queued = queued || computeJobActive(job.Status)
+			}
 		}
-		for _, job := range jobs[member.IssueID.String()] {
-			if computeJobActive(job.Status) {
-				return true
+		if len(a.ResourceWaits) == 0 {
+			a.StalledReason, a.wakeEvidence = researchStall(now, *a, status, subtrees[a.IssueID], jobs)
+		}
+		a.Stalled = a.StalledReason != ""
+		a.WorkState = proptree.IssueWorkState(status, running)
+		if a.WorkState != "" && !running {
+			if len(a.ResourceWaits) > 0 {
+				a.WorkState = proptree.WorkResourceWaiting
+			} else if queued {
+				a.WorkState = proptree.WorkQueued
 			}
 		}
 	}
-	return false
+	return out, nil
 }
 
 // researchNodeWork maps the tree and the open issues bound to each node to the
@@ -109,9 +129,18 @@ func researchNodeWork(nodes []db.PropositionNode, activity []researchActivity) (
 	}
 	issues := make(map[string][]string)
 	for _, a := range activity {
-		if a.Binding != "manager" && a.WorkState != "" {
+		if a.Binding == "manager" {
+			continue
+		}
+		state := a.WorkState
+		if state == "" && len(a.ResourceWaits) > 0 {
+			// A closed issue can still own a durable continuation. Preserve
+			// its workflow state while keeping its open node out of idle.
+			state = proptree.WorkResourceWaiting
+		}
+		if state != "" {
 			node := uuidToString(a.NodeID)
-			issues[node] = append(issues[node], a.WorkState)
+			issues[node] = append(issues[node], state)
 		}
 	}
 	return tree, issues
@@ -123,7 +152,9 @@ func researchNodeStates(nodes []db.PropositionNode, activity []researchActivity,
 	tree, issues := researchNodeWork(nodes, activity)
 	live := make(map[string]bool, len(front.LiveRuns))
 	for _, run := range front.LiveRuns {
-		live[run.NodeID] = true
+		if run.RunStatus == "running" {
+			live[run.NodeID] = true
+		}
 	}
 	return proptree.NodeWorkStates(tree, issues, live)
 }
@@ -173,6 +204,9 @@ func researchStall(now time.Time, activity researchActivity, status string, subt
 		for _, job := range jobs[member.IssueID.String()] {
 			if computeJobActive(job.Status) {
 				heartbeat, expired := staleResearchHeartbeat(now, job)
+				if heartbeat.After(lastActivity) {
+					lastActivity = heartbeat
+				}
 				if member.IssueID != activity.IssueID || !expired {
 					return "", ""
 				}
@@ -190,6 +224,11 @@ func researchStall(now time.Time, activity researchActivity, status string, subt
 				}
 			}
 		}
+	}
+	// A conversion is not a work event. Untouched imported issues belong in the
+	// bounded idle-node digest until an actual activity starts a new episode.
+	if !activity.modeChangedAt.IsZero() && lastActivity.Before(activity.modeChangedAt) {
+		return "", ""
 	}
 	if stale != "" {
 		return "compute_heartbeat_stale", stale

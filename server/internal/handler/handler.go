@@ -45,6 +45,7 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // randomID returns a random 16-byte hex string used as a request ID for
@@ -185,7 +186,8 @@ type DaemonRunCancelNotifier interface {
 }
 
 type Handler struct {
-	terminalTickets *sync.Map
+	terminalTickets  *sync.Map
+	cachePredictions *sync.Map
 
 	// Compute holds the latest durable-compute snapshot each daemon reported.
 	Compute *ComputeStore
@@ -476,6 +478,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	taskSvc.QuickActions = llmClient
 	h := &Handler{
 		terminalTickets:              &sync.Map{},
+		cachePredictions:             &sync.Map{},
 		channelReplies:               &sync.WaitGroup{},
 		Compute:                      NewComputeStore(),
 		Queries:                      queries,
@@ -512,6 +515,20 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 		}),
 		LLM: llmClient,
 		cfg: cfg,
+	}
+	// Type-specific subscribers run before the realtime workspace publisher.
+	// Invalidate after state commits and before clients receive state changes.
+	if bus != nil {
+		for _, eventType := range []string{
+			protocol.EventTaskQueued, protocol.EventTaskDispatch, protocol.EventTaskRunning,
+			protocol.EventTaskWaitingLocalDirectory, protocol.EventTaskCompleted,
+			protocol.EventTaskFailed, protocol.EventTaskCancelled, protocol.EventChatDone,
+			protocol.EventIssueDeleted, protocol.EventChatSessionDeleted,
+			protocol.EventChatSessionUpdated, protocol.EventAgentArchived, protocol.EventAgentRestored,
+			protocol.EventAgentStatus, protocol.EventDaemonRegister, protocol.EventProjectDeleted,
+		} {
+			bus.Subscribe(eventType, func(e events.Event) { h.invalidateCacheResponses(e.WorkspaceID) })
+		}
 	}
 	taskSvc.IsComputeOnlyDaemon = h.computeStore().isComputeOnly
 	taskSvc.ComputeContinuation = h.hasActiveComputeContinuation

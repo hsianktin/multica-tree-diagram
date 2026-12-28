@@ -89,8 +89,15 @@ RETURNING *;
 -- Builder sessions own their hidden execution agent. Deleting the session
 -- removes that carrier and its task rows; the kind guard prevents this cleanup
 -- path from ever deleting a user-authored agent.
-DELETE FROM agent
-WHERE id = $1 AND kind = 'system' AND system_key LIKE 'agent_builder:%';
+WITH target AS (
+    SELECT agent.id FROM agent WHERE agent.id = $1 AND agent.kind = 'system' AND agent.system_key LIKE 'agent_builder:%'
+),
+cleared_cache_observations AS (
+    DELETE FROM task_cache_observation WHERE task_id IN (
+        SELECT t.id FROM agent_task_queue t JOIN target ON t.agent_id = target.id
+    )
+)
+DELETE FROM agent WHERE agent.id IN (SELECT target.id FROM target);
 
 -- name: RebindAgentBuilderRuntime :one
 -- Re-points a builder carrier at another runtime mid-conversation. The carrier
@@ -864,7 +871,7 @@ WHERE id = (
               )
             )
       )
-    ORDER BY atq.priority DESC, atq.created_at ASC, atq.id ASC
+    ORDER BY GREATEST(atq.priority, LEAST(4, atq.priority + atq.priority_bypasses)) DESC, atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE OF atq SKIP LOCKED
 )
@@ -2310,7 +2317,9 @@ WITH due AS (
            t.issue_id,
            row_number() OVER (
                PARTITION BY t.issue_id, t.agent_id, COALESCE(t.context->>'proposition_node_run', 'false')
-               ORDER BY t.priority DESC, t.created_at ASC, t.id
+               ORDER BY CASE WHEN t.retry_of_task_id IS NOT NULL OR (t.attempt>1 AND t.parent_task_id IS NOT NULL) THEN
+                   GREATEST(t.priority, LEAST(4, t.priority + t.priority_bypasses))
+                 ELSE t.priority END DESC, t.created_at ASC, t.id
            ) AS rn
     FROM agent_task_queue t
     WHERE t.runtime_id = @runtime_id
@@ -2322,6 +2331,32 @@ WITH due AS (
           AND r.status = 'online'
           AND COALESCE(r.last_seen_at, r.updated_at) >=
               now() - make_interval(secs => @runtime_stale_secs::double precision)
+      )
+      -- A due subscription for the same resource gets its readiness
+      -- evaluation before a lower-ranked retry. An unready subscription is
+      -- rotated by the event sweep, allowing other eligible work to proceed.
+      AND NOT EXISTS (
+        SELECT 1
+        FROM agent_task_queue failed
+        JOIN agent_runtime wait_runtime ON wait_runtime.id=t.runtime_id
+        JOIN event_subscription subscription ON subscription.resource_key =
+          CASE
+            WHEN failed.failure_reason IN ('runtime_offline','runtime_recovery')
+              THEN 'runtime:' || t.runtime_id::text
+            WHEN failed.failure_reason IN ('agent_error.provider_quota_limit','agent_error.provider_capacity_or_rate_limit')
+              THEN 'quota:' || CASE lower(wait_runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(wait_runtime.provider) END
+          END
+        WHERE failed.id=COALESCE(t.retry_of_task_id,t.parent_task_id)
+          AND (t.retry_of_task_id IS NOT NULL OR (t.attempt>1 AND t.parent_task_id IS NOT NULL))
+          AND subscription.status='waiting' AND subscription.next_check_at<=now()
+          AND (subscription.expires_at IS NULL OR subscription.expires_at>now())
+          AND (
+            LEAST(4, COALESCE(subscription.priority,2) + subscription.priority_bypasses),
+            -extract(epoch FROM subscription.created_at)
+          ) > (
+            LEAST(4, t.priority + t.priority_bypasses),
+            -extract(epoch FROM t.created_at)
+          )
       )
       AND NOT EXISTS (
         SELECT 1 FROM agent_task_queue occupant
@@ -2337,10 +2372,22 @@ WITH due AS (
             OR (occupant.status = 'deferred' AND occupant.context->>'channel_issue_media_pending' = 'true')
           )
       )
+),
+selected AS (
+    SELECT winner.id,winner.issue_id,winner.agent_id,winner.context FROM agent_task_queue winner
+    JOIN due ON due.id=winner.id
+    WHERE winner.status='deferred' AND (due.issue_id IS NULL OR due.rn=1)
+    FOR UPDATE OF winner SKIP LOCKED
+), bypassed AS (
+    UPDATE agent_task_queue AS retry
+    SET priority_bypasses = LEAST(4, retry.priority_bypasses + 1)
+    WHERE retry.status='deferred'
+      AND (retry.retry_of_task_id IS NOT NULL OR (retry.attempt>1 AND retry.parent_task_id IS NOT NULL))
+      AND retry.id IN (SELECT id FROM due WHERE issue_id IS NOT NULL AND rn > 1)
+      AND EXISTS (SELECT 1 FROM selected winner WHERE winner.issue_id=retry.issue_id AND winner.agent_id=retry.agent_id
+        AND COALESCE(winner.context->>'proposition_node_run','false')=COALESCE(retry.context->>'proposition_node_run','false'))
 )
-UPDATE agent_task_queue
-SET status = 'queued'
-WHERE id IN (SELECT id FROM due WHERE issue_id IS NULL OR rn = 1)
+UPDATE agent_task_queue SET status='queued' WHERE status='deferred' AND id IN (SELECT id FROM selected)
 RETURNING *;
 
 -- name: ListQueuedClaimCandidatesByRuntimes :many
@@ -2397,7 +2444,9 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
             )
       )
   ))
-ORDER BY atq.priority DESC,
+ORDER BY CASE WHEN atq.retry_of_task_id IS NOT NULL OR (atq.attempt>1 AND atq.parent_task_id IS NOT NULL) OR atq.trigger_evidence_kind='event_subscription' THEN
+             GREATEST(atq.priority, LEAST(4, atq.priority + atq.priority_bypasses))
+             ELSE atq.priority END DESC,
          CASE
              WHEN GREATEST(atq.created_at, atq.fire_at) <= statement_timestamp() - interval '2 minutes' THEN 4
              WHEN n.is_critical THEN 3
@@ -2416,7 +2465,9 @@ WITH due AS (
            t.issue_id,
            row_number() OVER (
                PARTITION BY t.issue_id, t.agent_id, COALESCE(t.context->>'proposition_node_run', 'false')
-               ORDER BY t.priority DESC, t.created_at ASC, t.id
+               ORDER BY CASE WHEN t.retry_of_task_id IS NOT NULL OR (t.attempt>1 AND t.parent_task_id IS NOT NULL) THEN
+                   GREATEST(t.priority, LEAST(4, t.priority + t.priority_bypasses))
+                 ELSE t.priority END DESC, t.created_at ASC, t.id
            ) AS rn
     FROM agent_task_queue t
     WHERE t.runtime_id = ANY(@runtime_ids::uuid[])
@@ -2428,6 +2479,32 @@ WITH due AS (
           AND r.status = 'online'
           AND COALESCE(r.last_seen_at, r.updated_at) >=
               now() - make_interval(secs => @runtime_stale_secs::double precision)
+      )
+      -- A due subscription for the same resource gets its readiness
+      -- evaluation before a lower-ranked retry. An unready subscription is
+      -- rotated by the event sweep, allowing other eligible work to proceed.
+      AND NOT EXISTS (
+        SELECT 1
+        FROM agent_task_queue failed
+        JOIN agent_runtime wait_runtime ON wait_runtime.id=t.runtime_id
+        JOIN event_subscription subscription ON subscription.resource_key =
+          CASE
+            WHEN failed.failure_reason IN ('runtime_offline','runtime_recovery')
+              THEN 'runtime:' || t.runtime_id::text
+            WHEN failed.failure_reason IN ('agent_error.provider_quota_limit','agent_error.provider_capacity_or_rate_limit')
+              THEN 'quota:' || CASE lower(wait_runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(wait_runtime.provider) END
+          END
+        WHERE failed.id=COALESCE(t.retry_of_task_id,t.parent_task_id)
+          AND (t.retry_of_task_id IS NOT NULL OR (t.attempt>1 AND t.parent_task_id IS NOT NULL))
+          AND subscription.status='waiting' AND subscription.next_check_at<=now()
+          AND (subscription.expires_at IS NULL OR subscription.expires_at>now())
+          AND (
+            LEAST(4, COALESCE(subscription.priority,2) + subscription.priority_bypasses),
+            -extract(epoch FROM subscription.created_at)
+          ) > (
+            LEAST(4, t.priority + t.priority_bypasses),
+            -extract(epoch FROM t.created_at)
+          )
       )
       AND NOT EXISTS (
         SELECT 1 FROM agent_task_queue occupant
@@ -2443,10 +2520,22 @@ WITH due AS (
             OR (occupant.status = 'deferred' AND occupant.context->>'channel_issue_media_pending' = 'true')
           )
       )
+),
+selected AS (
+    SELECT winner.id,winner.issue_id,winner.agent_id,winner.context FROM agent_task_queue winner
+    JOIN due ON due.id=winner.id
+    WHERE winner.status='deferred' AND (due.issue_id IS NULL OR due.rn=1)
+    FOR UPDATE OF winner SKIP LOCKED
+), bypassed AS (
+    UPDATE agent_task_queue AS retry
+    SET priority_bypasses = LEAST(4, retry.priority_bypasses + 1)
+    WHERE retry.status='deferred'
+      AND (retry.retry_of_task_id IS NOT NULL OR (retry.attempt>1 AND retry.parent_task_id IS NOT NULL))
+      AND retry.id IN (SELECT id FROM due WHERE issue_id IS NOT NULL AND rn > 1)
+      AND EXISTS (SELECT 1 FROM selected winner WHERE winner.issue_id=retry.issue_id AND winner.agent_id=retry.agent_id
+        AND COALESCE(winner.context->>'proposition_node_run','false')=COALESCE(retry.context->>'proposition_node_run','false'))
 )
-UPDATE agent_task_queue
-SET status = 'queued'
-WHERE id IN (SELECT id FROM due WHERE issue_id IS NULL OR rn = 1)
+UPDATE agent_task_queue SET status='queued' WHERE status='deferred' AND id IN (SELECT id FROM selected)
 RETURNING *;
 
 -- name: CancelDeferredEscalationsForTask :many
@@ -2549,7 +2638,7 @@ ORDER BY atq.agent_id, bucket;
 SELECT atq.* FROM agent_task_queue atq
 JOIN agent a ON a.id = atq.agent_id
 WHERE a.workspace_id = $1
-  AND atq.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory')
+  AND atq.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 
 UNION ALL
 
@@ -2826,3 +2915,57 @@ LEFT JOIN issue_status ist ON ist.workspace_id = i.workspace_id AND ist.key = i.
 WHERE a.workspace_id = sqlc.arg('workspace_id')
   AND a.archived_at IS NULL
 ORDER BY r.agent_id, r.completed_at DESC NULLS FIRST, r.created_at DESC;
+
+-- name: LockDeferredRetry :one
+SELECT id FROM agent_task_queue
+WHERE id=$1 AND status='deferred'
+  AND (retry_of_task_id IS NOT NULL OR (attempt>1 AND parent_task_id IS NOT NULL))
+FOR UPDATE;
+
+-- name: HasUnfinishedWorkForIssue :one
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue AS tq
+    WHERE tq.issue_id=$1 AND tq.status IN ('queued','dispatched','running','waiting_local_directory','deferred')
+) OR EXISTS (
+    SELECT 1 FROM event_subscription AS es
+    WHERE es.issue_id=$1 AND es.status='waiting' AND (es.expires_at IS NULL OR es.expires_at>now())
+) AS has_work;
+
+-- name: AgeQueuedWaitsAfterClaim :exec
+-- A successful claim is a scheduling opportunity. Age only queued managed
+-- waits that were eligible immediately before that claim consumed capacity.
+WITH claim_args AS (SELECT sqlc.arg(runtime_ids)::uuid[] AS runtime_ids,
+    sqlc.arg(claimed_runtime_id)::uuid AS claimed_runtime_id,
+    sqlc.arg(claimed_id)::uuid AS claimed_id,
+    sqlc.arg(runtime_stale_secs)::double precision AS runtime_stale_secs,
+    sqlc.arg(poll_lease_secs)::double precision AS poll_lease_secs)
+UPDATE agent_task_queue
+SET priority_bypasses=LEAST(4,priority_bypasses+1)
+WHERE id IN (
+    SELECT waiting.id FROM agent_task_queue waiting
+    JOIN agent a ON a.id=waiting.agent_id AND a.runtime_id=waiting.runtime_id
+    JOIN agent_runtime r ON r.id=waiting.runtime_id
+    LEFT JOIN proposition_node_runs tree ON tree.task_id=waiting.id
+    CROSS JOIN claim_args args
+    WHERE waiting.status='queued' AND waiting.runtime_id=ANY(args.runtime_ids::uuid[])
+      AND (waiting.retry_of_task_id IS NOT NULL OR (waiting.attempt>1 AND waiting.parent_task_id IS NOT NULL)
+           OR waiting.trigger_evidence_kind='event_subscription')
+      AND waiting.priority_bypasses<4
+      AND r.status='online' AND COALESCE(r.last_seen_at,r.updated_at)>=now()-make_interval(secs=>args.runtime_stale_secs::double precision)
+      AND (r.id=args.claimed_runtime_id OR (r.quota_claim_poll_slots>0 AND r.last_quota_claim_poll_at>=now()-make_interval(secs=>args.poll_lease_secs::double precision)))
+      AND (r.visibility='public' OR (r.visibility='private' AND (r.owner_id IS NULL OR a.owner_id IS NULL OR r.owner_id=a.owner_id)))
+      AND ((tree.task_id IS NULL AND waiting.context->>'proposition_node_run' IS DISTINCT FROM 'true')
+           OR (r.quota_claim_poll_tree_capable AND (tree.task_id IS NULL OR EXISTS (
+               SELECT 1 FROM project p WHERE p.id=tree.project_id AND p.workspace_id=tree.workspace_id AND p.mode='research'))))
+      AND (SELECT count(*) FROM agent_task_queue active WHERE active.agent_id=waiting.agent_id
+           AND active.id<>args.claimed_id AND active.status IN ('dispatched','running','waiting_local_directory'))<a.max_concurrent_tasks
+      AND NOT EXISTS (
+          SELECT 1 FROM agent_task_queue active WHERE active.agent_id=waiting.agent_id AND active.id<>args.claimed_id
+            AND active.status IN ('dispatched','running','waiting_local_directory')
+            AND ((waiting.issue_id IS NOT NULL AND active.issue_id=waiting.issue_id)
+              OR (waiting.chat_session_id IS NOT NULL AND active.chat_session_id=waiting.chat_session_id)
+              OR (waiting.issue_id IS NULL AND waiting.chat_session_id IS NULL AND waiting.autopilot_run_id IS NULL
+                AND active.issue_id IS NULL AND active.chat_session_id IS NULL AND active.autopilot_run_id IS NULL))
+      )
+    FOR UPDATE OF waiting SKIP LOCKED
+) AND status='queued';

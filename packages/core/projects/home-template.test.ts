@@ -11,7 +11,7 @@ describe("readProjectHomeSettings", () => {
     const settings = readProjectHomeSettings({
       project_home: {
         projects: {
-          a: { cover: "02b1b018-35d2-7d55-952e-71c8944ada05", cover_credit: "x" },
+          a: { cover: "02b00000-0000-7000-8000-000000000006", cover_credit: "x" },
           b: { cover: "/uploads/workspaces/w/b.jpg" },
           c: { cover: "https://example.com/c.jpg" },
         },

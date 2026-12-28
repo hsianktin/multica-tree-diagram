@@ -6,12 +6,13 @@ import { buildIssueStatusCatalog, type IssueStatusCatalog } from "@multica/core/
 import { Button } from "@multica/ui/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@multica/ui/components/ui/dropdown-menu";
 import { cn } from "@multica/ui/lib/utils";
-import { ArrowRight, Ban, ChevronDown, ChevronsDownUp, Cpu, Eye, GitBranchPlus, Link2, LocateFixed, Maximize, Minus, Pause, Plus, SlidersHorizontal, Target } from "lucide-react";
+import { ArrowRight, Ban, ChevronDown, ChevronsDownUp, Clock3, Cpu, HelpCircle, Eye, GitBranchPlus, Link2, LocateFixed, Maximize, Minus, Pause, Plus, SlidersHorizontal, Target } from "lucide-react";
 import { useT } from "../../i18n";
+import { useAgentWaitLabel } from "../../common/agent-waiting-events";
 import { PropositionIssues } from "./proposition-issues";
 import { CoordinationOverlay, managerCircle, moveCoordination, type TreeCoordination } from "./proposition-coordination";
 import { GRAPH_DRAG_THRESHOLD, zoomGraphAround, type GraphView } from "./issue-graph-viewport";
-import { applyPropositionPositions, branchPath, branchRelations, buildNodeStates, buildNodeWork, buildPropositionGraphModel, circleClearanceScale, clusterOutlines, CLUSTER_OUTLINE_WIDTH, dependencyEdges, frontierTargets, propositionSprings, groupNodeIssues, singleNodeIssue, type CardPosition, type Circle, type PropositionLayoutCache } from "./proposition-graph-model";
+import { applyPropositionPositions, branchPath, branchRelations, buildNodeStates, buildNodeWaits, buildNodeWork, buildPropositionGraphModel, circleClearanceScale, clusterOutlines, CLUSTER_OUTLINE_WIDTH, dependencyEdges, frontierTargets, propositionSprings, groupNodeIssues, singleNodeIssue, type CardPosition, type Circle, type PropositionLayoutCache } from "./proposition-graph-model";
 import {
   buildFrontHud,
   buildFrontOverlay,
@@ -42,6 +43,9 @@ const statusColors = {
 // Open nodes nobody is working on. Blue means active work. The glyph carries
 // the state where the colors are hard to tell apart.
 const waitingStates = {
+  resource_waiting: { fill: "bg-state-resource", text: "text-state-resource", Icon: Clock3 },
+  queued: { fill: "bg-muted-foreground", text: "text-muted-foreground", Icon: Clock3 },
+  unknown: { fill: "bg-muted-foreground", text: "text-muted-foreground", Icon: HelpCircle },
   idle: { fill: "bg-state-idle", text: "text-state-idle", Icon: Pause },
   review: { fill: "bg-state-review", text: "text-state-review", Icon: Eye },
   blocked: { fill: "bg-state-blocked", text: "text-state-blocked", Icon: Ban },
@@ -111,6 +115,7 @@ export interface PropositionGraphProps {
   projectId?: string;
   statuses?: IssueStatusCatalog;
   nodeWork?: ReturnType<typeof buildNodeWork>;
+  stateUnavailable?: boolean;
   agentNames?: ReadonlyMap<string, string>;
   selectedId: string | null;
   focusId?: string | null;
@@ -143,7 +148,7 @@ export function PropositionGraphView(props: PropositionGraphProps) {
   return <ProjectPropositionGraph key={projectId} {...props} projectId={projectId} />;
 }
 
-function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, nodeWork, agentNames, selectedId, focusId, focusRequest = 0, canvasVisible = true, onSelectNode, onFocusNode, onOpenReference, onBranch, onAddRoot, coordination }: PropositionGraphProps) {
+function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, nodeWork, stateUnavailable, agentNames, selectedId, focusId, focusRequest = 0, canvasVisible = true, onSelectNode, onFocusNode, onOpenReference, onBranch, onAddRoot, coordination }: PropositionGraphProps) {
   const { t } = useT("projects");
   const { t: graphT } = useT("issues");
   const referenceArrow = useId();
@@ -205,7 +210,13 @@ function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, 
   const dragSimulation = useRef<{ move: (card: CardPosition & { id: string }) => void; release: () => void } | null>(null);
   const suppressClick = useRef(false);
   const nodeStates = useMemo(() => buildNodeStates(tree), [tree]);
+  const nodeWaits = useMemo(() => buildNodeWaits(tree), [tree]);
+  const waitReason = useAgentWaitLabel();
+  const { t: chatT } = useT("chat");
   const waitingLabels: Record<WaitingState, string> = {
+    resource_waiting: chatT(($) => $.resource_wait.title),
+    queued: chatT(($) => $.resource_wait.queued),
+    unknown: chatT(($) => $.resource_wait.unknown),
     idle: t(($) => $.tree.conversation.idle),
     review: graphT(($) => $.status.in_review),
     blocked: graphT(($) => $.status.blocked),
@@ -966,8 +977,9 @@ function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, 
         {model.nodes.map(({ item, x, y, radius }) => {
           const status = item.status;
           const proof = tree.proofs?.[item.id];
-          const state = nodeStates.get(item.id) ?? status;
-          const statusLabel = isWaiting(state) ? waitingLabels[state] : status === "proved" || status === "refuted" || status === "pruned" ||
+          const state = stateUnavailable && (status === "running" || status === "pending") ? "unknown" : nodeStates.get(item.id) ?? status;
+          const reasons = (nodeWaits.get(item.id) ?? []).map(waitReason);
+          const statusLabel = isWaiting(state) ? waitingLabels[state] : state === "running" ? t(($) => $.tree.status.running) : status === "proved" || status === "refuted" || status === "pruned" ||
             status === "running" || status === "pending" || status === "stale" ? t(($) => $.tree.status[status]) : status;
           const relation = item.gate_id ? model.gates.get(item.gate_id) ?? item.relation_type : item.relation_type;
           const collapsed = collapseConverged && model.collapsible.has(item.id);
@@ -989,7 +1001,7 @@ function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, 
           const workStatus = work?.status;
           const workLabel = workStatus && graphT(($) => $.status[workStatus]);
           const followUp = concluded && Boolean(workStatus);
-          const executing = Boolean(live || worker || work?.tasks || work?.jobs.length);
+          const executing = state === "running";
           const badge = live ? t(($) => $.tree.front.badge) : single ? undefined : workLabel;
           let detail = executionLabel ?? statusLabel;
           const showVerdict = !proof && concluded && (followUp || Boolean(groups));
@@ -999,6 +1011,8 @@ function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, 
             detail = waitLabel(item.wait_tag);
           }
           if (proof) detail = t(($) => $.tree.proof[proof.status]);
+          if (isWaiting(state)) detail = waitingLabels[state];
+          if (reasons.length) detail = [detail, ...reasons].filter(Boolean).join(" · ");
           const tone = front.toned.get(item.id);
           const muted = selectedId !== item.id && isMuted(item.id);
           const progress = nodeProgress(item);
@@ -1037,16 +1051,17 @@ function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, 
                 data-muted={muted || undefined}
                 className={cn(
                   "absolute flex cursor-grab items-center justify-center rounded-full border border-background shadow-sm outline-none transition-opacity focus-visible:ring-2 focus-visible:ring-ring",
-                  isWaiting(state) ? waitingStates[state].fill : statusColors[status as keyof typeof statusColors] ?? "bg-muted-foreground",
+                  isWaiting(state) ? waitingStates[state].fill : statusColors[(state === "running" ? state : status) as keyof typeof statusColors] ?? "bg-muted-foreground",
                   selectedId === item.id && "ring-2 ring-primary",
-                  live && "outline-2 outline-offset-2 outline-info",
+                  live && "outline-2 outline-offset-2",
+                  live && (state === "resource_waiting" ? "outline-state-resource" : state === "queued" ? "outline-muted-foreground" : "outline-info"),
                   tone === "critical" && "outline-2 outline-offset-2 outline-destructive",
                   tone === "stale" && "outline-2 outline-offset-2 outline-warning",
                   muted && "opacity-25",
                 )}
                 style={{ inset: 0, opacity: muted ? MUTED_OPACITY : undefined }}
-                aria-label={[item.title, statusLabel, relation, worker].filter(Boolean).join(" · ")}
-                title={[item.title, statusLabel, relation, worker].filter(Boolean).join(" · ")}
+                aria-label={[item.title, statusLabel, relation, worker, ...reasons].filter(Boolean).join(" · ")}
+                title={[item.title, statusLabel, relation, worker, ...reasons].filter(Boolean).join(" · ")}
               >
                 {isWaiting(state) ? <WaitingGlyph state={state} className="size-1/2" />
                   : !item.parent_node_id && <Target aria-hidden className="size-1/2 text-background" />}

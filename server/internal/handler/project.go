@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/logger"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/workspacefeatures"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -48,7 +49,8 @@ type ProjectResponse struct {
 	// that need the list call ListProjectResources directly.
 	ResourceCount int64 `json:"resource_count"`
 
-	DefaultNodeManagerAgentID *string `json:"default_node_manager_agent_id"`
+	DefaultNodeManagerAgentID *string             `json:"default_node_manager_agent_id"`
+	ModeMapping               *[]modeMappingEntry `json:"mode_mapping,omitempty"`
 }
 
 func projectToResponse(p db.Project) ProjectResponse {
@@ -127,6 +129,9 @@ type UpdateProjectRequest struct {
 	DueDate     *string `json:"due_date"`
 
 	DefaultNodeManagerAgentID *string `json:"default_node_manager_agent_id"`
+	DryRun                    bool    `json:"dry_run"`
+	IncludeClosed             bool    `json:"include_closed"`
+	CreateMissingIssues       bool    `json:"create_missing_issues"`
 }
 
 func (h *Handler) ListProjects(w http.ResponseWriter, r *http.Request) {
@@ -262,6 +267,7 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 	status := req.Status
 	if status == "" {
 		status = "planned"
@@ -390,7 +396,7 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp := projectToResponse(db.Project(project))
-		h.publish(protocol.EventProjectCreated, workspaceID, "member", userID, map[string]any{"project": resp})
+		h.publish(protocol.EventProjectCreated, workspaceID, actorType, actorID, map[string]any{"project": resp})
 		writeJSON(w, http.StatusCreated, resp)
 		return
 	}
@@ -451,9 +457,9 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := projectToResponse(db.Project(project))
 	resp.ResourceCount = int64(len(resourceResp))
-	h.publish(protocol.EventProjectCreated, workspaceID, "member", userID, map[string]any{"project": resp})
+	h.publish(protocol.EventProjectCreated, workspaceID, actorType, actorID, map[string]any{"project": resp})
 	for _, rr := range resourceResp {
-		h.publish(protocol.EventProjectResourceCreated, workspaceID, "member", userID, map[string]any{
+		h.publish(protocol.EventProjectResourceCreated, workspaceID, actorType, actorID, map[string]any{
 			"resource":   rr,
 			"project_id": resp.ID,
 		})
@@ -470,7 +476,15 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) PreviewProjectMode(w http.ResponseWriter, r *http.Request) {
+	h.updateProject(w, r, true)
+}
+
 func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
+	h.updateProject(w, r, false)
+}
+
+func (h *Handler) updateProject(w http.ResponseWriter, r *http.Request, preview bool) {
 	id := chi.URLParam(r, "id")
 	workspaceID := h.resolveWorkspaceID(r)
 	idUUID, ok := parseUUIDOrBadRequest(w, id, "project id")
@@ -501,6 +515,9 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+	if preview {
+		req.DryRun = true
 	}
 	var rawFields map[string]json.RawMessage
 	json.Unmarshal(bodyBytes, &rawFields)
@@ -627,6 +644,19 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context()
+	actorType, actorID := h.resolveActor(r, userID, workspaceID)
+	if (req.DryRun || req.IncludeClosed || req.CreateMissingIssues) && req.Mode == nil {
+		writeError(w, http.StatusBadRequest, "mapping options require mode")
+		return
+	}
+	if req.Mode != nil && ((req.IncludeClosed && *req.Mode != "research") || (req.CreateMissingIssues && *req.Mode != "development")) {
+		writeError(w, http.StatusBadRequest, "mapping option does not apply to target mode")
+		return
+	}
+	var policy service.IssueCountPolicy
+	if req.CreateMissingIssues {
+		policy = service.ResolveIssueCountPolicy(ctx, h.Entitlements, wsUUID)
+	}
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
 		h.writeProjectWriteError(w, r, err, "update")
@@ -636,7 +666,15 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 	q := h.Queries.WithTx(tx)
 	// Read existing roots after acquiring the tree lock so concurrent mode
 	// changes cannot both create a default root from an earlier snapshot.
-	if _, err := q.LockProjectForTreeWrite(ctx, db.LockProjectForTreeWriteParams{WorkspaceID: wsUUID, ID: idUUID}); err != nil {
+	lockedMode := ""
+	if req.DryRun {
+		// A stable read snapshot previews the same mapping logic without
+		// changing any rows or acquiring write locks.
+		_, err = tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+	} else {
+		lockedMode, err = q.LockProjectForTreeWrite(ctx, db.LockProjectForTreeWriteParams{WorkspaceID: wsUUID, ID: idUUID})
+	}
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "project not found")
 			return
@@ -644,10 +682,76 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 		h.writeProjectWriteError(w, r, err, "update")
 		return
 	}
+	// Preserve concurrent updates to unrelated fields.
+	current, err := q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{WorkspaceID: wsUUID, ID: idUUID})
+	if err != nil {
+		h.writeProjectWriteError(w, r, err, "update")
+		return
+	}
+	if _, ok := rawFields["description"]; !ok {
+		params.Description = current.Description
+	}
+	if _, ok := rawFields["icon"]; !ok {
+		params.Icon = current.Icon
+	}
+	if _, ok := rawFields["lead_type"]; !ok {
+		params.LeadType = current.LeadType
+	}
+	if _, ok := rawFields["lead_id"]; !ok {
+		params.LeadID = current.LeadID
+	}
+	if _, ok := rawFields["start_date"]; !ok {
+		params.StartDate = current.StartDate
+	}
+	if _, ok := rawFields["due_date"]; !ok {
+		params.DueDate = current.DueDate
+	}
+	if req.DryRun {
+		lockedMode = current.Mode
+		current.Mode = *req.Mode
+		entries := []modeMappingEntry{}
+		if lockedMode != current.Mode || req.IncludeClosed || req.CreateMissingIssues {
+			entries, err = mapProjectMode(ctx, tx, q, current, req, actorType, actorID, policy)
+			if err != nil {
+				h.writeProjectWriteError(w, r, err, "preview mode")
+				return
+			}
+		}
+		resp := projectToResponse(current)
+		resp.ModeMapping = &entries
+		if err := tx.Rollback(ctx); err != nil {
+			h.writeProjectWriteError(w, r, err, "preview mode")
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	createdRoot := false
+	if req.Mode != nil && *req.Mode == "research" && lockedMode != "research" {
+		if err := tx.QueryRow(ctx, "SELECT NOT EXISTS (SELECT 1 FROM proposition_nodes WHERE workspace_id=$1 AND project_id=$2 AND parent_node_id IS NULL)", wsUUID, idUUID).Scan(&createdRoot); err != nil {
+			h.writeProjectWriteError(w, r, err, "update")
+			return
+		}
+	}
 	project, err := q.UpdateProject(ctx, params)
 	if err != nil {
 		h.writeProjectWriteError(w, r, err, "update")
 		return
+	}
+	var mapping *[]modeMappingEntry
+	if req.Mode != nil {
+		entries := []modeMappingEntry{}
+		if lockedMode != project.Mode || req.IncludeClosed || req.CreateMissingIssues {
+			entries, err = mapProjectMode(ctx, tx, q, db.Project(project), req, actorType, actorID, policy)
+			if err != nil {
+				h.writeProjectWriteError(w, r, err, "map mode")
+				return
+			}
+		}
+		if createdRoot {
+			entries = append([]modeMappingEntry{{Action: "create_root"}}, entries...)
+		}
+		mapping = &entries
 	}
 	if err := tx.Commit(ctx); err != nil {
 		h.writeProjectWriteError(w, r, err, "update")
@@ -656,7 +760,8 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 	resp := projectToResponse(db.Project(project))
 	resp.IssueCount, resp.DoneCount = h.loadProjectIssueStats(r.Context(), project.ID)
 	resp.ResourceCount = h.loadProjectResourceCount(r.Context(), project.ID)
-	h.publish(protocol.EventProjectUpdated, workspaceID, "member", userID, map[string]any{"project": resp})
+	h.publish(protocol.EventProjectUpdated, workspaceID, actorType, actorID, map[string]any{"project": resp, "mode_mapped": mapping != nil && len(*mapping) > 0})
+	resp.ModeMapping = mapping
 	writeJSON(w, http.StatusOK, resp)
 }
 

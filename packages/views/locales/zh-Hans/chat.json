@@ -201,6 +201,15 @@
     "offline": "{{name}} 离线——你的消息将在它上线后发送。"
   },
   "resource_wait": {
+    "priority": "优先级",
+    "cancel": "取消等待",
+    "cancel_all": "取消所有可管理的等待",
+    "confirm_cancel": "确定取消此等待？",
+    "confirm_all": "确定取消全部 {{count}} 个可管理的等待？",
+    "action_failed": "操作未完成，请刷新后重试。",
+    "directory_locked": "目录锁等待不可管理。",
+    "unknown": "等待状态未知",
+    "queued": "排队 / 重试",
     "unavailable": "等待状态暂时读不到，已显示的等待可能过时。",
     "partial": "部分等待记录无法读取。",
     "longest": "最久 {{duration}}",

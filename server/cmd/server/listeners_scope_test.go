@@ -179,3 +179,28 @@ func TestRegisterListeners_ConversationFilePinAudience(t *testing.T) {
 		t.Fatalf("issue pin fanout: workspace=%+v user=%+v", fb.workspaceCalls, fb.userCalls)
 	}
 }
+
+func TestRegisterListeners_WaitingEventAudience(t *testing.T) {
+	bus := events.New()
+	fb := &fakeBroadcaster{}
+	registerListeners(bus, fb)
+	bus.Publish(events.Event{
+		Type: protocol.EventWaitingChanged, WorkspaceID: "ws-1",
+		ActorType: "member", ActorID: "creator-1", ChatSessionID: "chat-1",
+		Payload: struct{}{},
+	})
+	if len(fb.workspaceCalls) != 0 || len(fb.userCalls) != 1 || fb.userCalls[0].userID != "creator-1" {
+		t.Fatalf("chat wait fanout: workspace=%+v user=%+v", fb.workspaceCalls, fb.userCalls)
+	}
+	var frame struct{ Payload map[string]any }
+	if err := json.Unmarshal(fb.userCalls[0].msg, &frame); err != nil || len(frame.Payload) != 0 {
+		t.Fatalf("wait invalidation must have empty payload: %+v, %v", frame, err)
+	}
+	bus.Publish(events.Event{
+		Type: protocol.EventWaitingChanged, WorkspaceID: "ws-1",
+		ActorType: "system", Payload: struct{}{},
+	})
+	if len(fb.workspaceCalls) != 1 || len(fb.userCalls) != 1 {
+		t.Fatalf("issue wait fanout: workspace=%+v user=%+v", fb.workspaceCalls, fb.userCalls)
+	}
+}

@@ -1092,7 +1092,8 @@ multica event subscribe compute.capacity --host <daemon-id> --min-cores 4 --min-
 multica event list
 multica event waiting
 multica event status <subscription-id>
-multica event cancel <subscription-id>
+multica event cancel <event-id>
+multica event priority <event-id> high
 multica guide event
 ```
 
@@ -1104,8 +1105,16 @@ multica guide event
   within the conversation and `--expires-at <RFC3339>` to bound the wait.
   `waiting` means the server is still evaluating or the conversation is busy.
   `queued` supplies the continuation task ID. Terminal alternatives are
-  `cancelled`, `expired` and `unavailable`. Cancellation only affects a waiting
-  subscription.
+  `cancelled`, `expired` and `unavailable`. Cancellation affects a waiting subscription or deferred retry.
+  The registering member or workspace administrator can manage waits, with
+  task credentials restricted to their conversation and private chats restricted
+  to their creator. Directory locks have `can_manage: false` and `management_reason: "directory_lock"`. Use `--priority` at registration
+  to override the issue priority. Effective priority increases one level per
+  eligible scheduling opportunity passed over for competing work, capped at
+  urgent, with FIFO ties. Time spent waiting for an unavailable resource does
+  not increase priority. A deliberate priority change resets the accumulated boost.
+  Due quota/runtime subscriptions and associated retries yield to higher-ranked
+  waits on that resource; an unready subscription is rotated to its next check.
 - `quota.available` uses fresh, known metered text allowance for the destination
   runtime's provider. A threshold is a percentage in (0, 100]. A reset
   prediction, stale reading, unknown window or active provider cooldown cannot
@@ -1138,7 +1147,7 @@ multica guide event
 - Workspace Home and the bottom status bar show active resource waits (quota,
   runtime, Compute and local-directory contention), including resource-related
   deferred retries. The issue and direct-chat conversations show registered
-  conditions and the reason for a deferred retry. Home defaults to a compact expandable summary with elapsed time and project filtering. `multica event waiting` exposes the visible read-only wait projection (including the project and wait start); it is conversation-scoped for task credentials. A failed read or partial data is not evidence of an empty list. Status updates follow task events and refresh every 15 seconds; ordinary schedules and external hooks
+  conditions and the reason for a deferred retry. Home defaults to a compact expandable summary with elapsed time and project filtering. `multica event waiting` exposes the visible waiting-event projection (including the project and wait start); it is conversation-scoped for task credentials. A failed read or partial data is not evidence of an empty list. Status updates follow task events and refresh every 15 seconds; ordinary schedules and external hooks
   are excluded from the resource-wait list.
 - A server sweep processes up to 24 due waiting subscriptions every 15 seconds,
   rotates unready subscriptions for later checks, and keeps ready work waiting

@@ -201,6 +201,15 @@
     "offline": "{{name}} はオフラインです。再接続されたらメッセージが届きます。"
   },
   "resource_wait": {
+    "priority": "優先度",
+    "cancel": "待機をキャンセル",
+    "cancel_all": "管理可能な待機をすべてキャンセル",
+    "confirm_cancel": "この待機をキャンセルしますか？",
+    "confirm_all": "管理可能な待機 {{count}} 件をすべてキャンセルしますか？",
+    "action_failed": "操作に失敗しました。更新して再試行してください。",
+    "directory_locked": "ディレクトリロックは管理できません。",
+    "unknown": "待機状態不明",
+    "queued": "キュー / 再試行",
     "unavailable": "待機状態を取得できません。表示中の情報は古い可能性があります。",
     "partial": "一部の待機記録を取得できませんでした。",
     "longest": "最長 {{duration}}",

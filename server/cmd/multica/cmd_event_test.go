@@ -16,9 +16,10 @@ func TestEventCLIRequests(t *testing.T) {
 		if r.Method == "POST" {
 			var body struct {
 				Condition      map[string]any `json:"condition"`
+				Priority       string         `json:"priority"`
 				IdempotencyKey string         `json:"idempotency_key"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Condition["kind"] != "compute.capacity" || body.Condition["host"] != "test-daemon" || body.Condition["min_cores"] != float64(2) || body.Condition["min_memory_bytes"] != float64(4096) || body.IdempotencyKey != "once" {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Condition["kind"] != "compute.capacity" || body.Condition["host"] != "test-daemon" || body.Condition["min_cores"] != float64(2) || body.Condition["min_memory_bytes"] != float64(4096) || body.IdempotencyKey != "once" || body.Priority != "high" {
 				t.Errorf("wrong subscribe request %+v (%v)", body, err)
 			}
 		}
@@ -36,7 +37,7 @@ func TestEventCLIRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	flags := subscribe.Flags()
-	for name, value := range map[string]string{"host": "test-daemon", "min-cores": "2", "min-memory-bytes": "4096", "idempotency-key": "once"} {
+	for name, value := range map[string]string{"host": "test-daemon", "min-cores": "2", "min-memory-bytes": "4096", "idempotency-key": "once", "priority": "high"} {
 		if err := flags.Set(name, value); err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +46,7 @@ func TestEventCLIRequests(t *testing.T) {
 	if err := runEventSubscribe(subscribe, []string{"compute.capacity"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"list"}, {"waiting"}, {"status", "event-id"}, {"cancel", "event-id"}} {
+	for _, args := range [][]string{{"list"}, {"waiting"}, {"status", "event-id"}, {"cancel", "event-id"}, {"priority", "event-id", "urgent"}} {
 		cmd, _, err := eventCmd.Find(args)
 		if err != nil {
 			t.Fatal(err)
@@ -54,7 +55,7 @@ func TestEventCLIRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := "POST /api/events,GET /api/events,GET /api/events/waiting,GET /api/events/event-id,DELETE /api/events/event-id"
+	want := "POST /api/events,GET /api/events/waiting,GET /api/events/waiting,GET /api/events/event-id,DELETE /api/events/waiting/event-id,PATCH /api/events/waiting/event-id"
 	if strings.Join(requests, ",") != want || !strings.Contains(output.String(), "event-id") {
 		t.Fatalf("requests=%v output=%q", requests, output.String())
 	}

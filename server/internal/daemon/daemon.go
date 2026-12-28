@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/multica-ai/multica/server/internal/cachemeter"
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
@@ -8580,7 +8581,21 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		}
 		cancelAudit()
 	}
+	// Capture the actual execution path before a retry mutates the resume
+	// intent or the terminal result withholds a missing rollout pointer.
+	cacheStart := time.Now()
+	cacheResume := execOpts.ResumeSessionID
+	cacheFresh := cacheResume == ""
+	var cacheResult agent.Result
+	defer func() {
+		d.reportCacheObservation(ctx, task.ID, cachemeter.Source{
+			Provider: provider, SessionID: cacheResume, WorkDir: env.WorkDir, CodexHome: env.CodexHome,
+			FreehandHome: agentEnv["FREEHAND_HOME"], ClaudeConfigDir: agentEnv["CLAUDE_CONFIG_DIR"],
+			PiAgentDir: agentEnv["PI_CODING_AGENT_DIR"],
+		}, cacheResult, cacheFresh, cacheStart, time.Now(), taskLog)
+	}()
 	result, tools, err := d.executeWithSessionContext(ctx, backend, prompt, execOpts, taskLog, task, provider, env.CodexHome, &msgSeq, promptOptions...)
+	cacheResult = result
 	if err != nil {
 		return TaskResult{}, err
 	}
@@ -8650,6 +8665,8 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		// session keeps firstResult so the bad session stays excluded rather
 		// than being relabeled resumable by a benign-looking second error.
 		result, tools = reconcileFreshRetryResult(firstResult, firstUsage, firstTools, retryResult, retryTools, retryErr)
+		cacheFresh = true
+		cacheResult = result
 	}
 
 	runUsage = result.Usage

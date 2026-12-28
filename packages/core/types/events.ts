@@ -21,6 +21,8 @@ export type WSEventType =
   | "comment:unresolved"
   | "agent:status"
   | "compute:updated"
+  | "cache:updated"
+  | "event_waiting:changed"
   | "agent:created"
   | "agent:archived"
   | "agent:restored"
@@ -506,6 +508,7 @@ export interface ProjectCreatedPayload {
 
 export interface ProjectUpdatedPayload {
   project: Project;
+  mode_mapped?: boolean;
 }
 
 export interface ProjectManagerMemoryUpdatedPayload {
@@ -585,6 +588,8 @@ export interface WSEventPayloadMap {
   "reaction:removed": ReactionRemovedPayload;
   "agent:status": AgentStatusPayload;
   "compute:updated": unknown;
+  "cache:updated": unknown;
+  "event_waiting:changed": unknown;
   "agent:created": AgentCreatedPayload;
   "agent:archived": AgentArchivedPayload;
   "agent:restored": AgentRestoredPayload;

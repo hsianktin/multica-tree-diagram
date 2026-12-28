@@ -1,0 +1,1 @@
+DROP VIEW task_cache_observation_gaps;

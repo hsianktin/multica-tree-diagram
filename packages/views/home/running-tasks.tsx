@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ChevronDown, Cpu, Clock3 } from "lucide-react";
+import { AtSign, ChevronDown, Cpu, Clock3 } from "lucide-react";
 import type { ComputeJob } from "@multica/core/compute";
 import { useQuery } from "@tanstack/react-query";
 import { agentWaitingEventsOptions } from "@multica/core/agents";
@@ -14,7 +14,7 @@ import { jobPercent } from "../compute/compute-model";
 import { useT } from "../i18n";
 import { AppLink } from "../navigation";
 import { Fold } from "./motion";
-import type { RunningTask } from "./model";
+import type { MentionItem, RunningTask } from "./model";
 
 const previewSize = 3;
 
@@ -43,6 +43,36 @@ export function LiveActivity({
           {(items) => <JobList jobs={items} />}
         </ActivityPanel>
       )}
+    </div>
+  );
+}
+
+// Everything here waits for the viewer, so a row opens the message that named them.
+export function MentionList({ mentions, ago, ...controls }: Controls & { mentions: MentionItem[]; ago: (time: number) => string }) {
+  const paths = useWorkspacePaths();
+  const { t } = useT("workspace");
+  if (!mentions.length) return null;
+  return (
+    <div className="mb-3">
+      <ActivityPanel id="mentions" title={t(($) => $.home.mine)} items={mentions} {...controls}>
+        {(items) => (
+          <ul>
+            {items.map((m) => (
+              <ActivityLink
+                key={m.id}
+                focus={"mention:" + m.id}
+                href={paths.issueDetail(m.identifier || m.id) + (m.comment_id ? "#comment-" + encodeURIComponent(m.comment_id) : "")}
+                source={t(($) => $.home.mentionedBy, { name: m.author || "—" })}
+                project={m.project}
+                title={m.title}
+                identifier={m.identifier}
+              >
+                <time dateTime={m.at}>{ago(Date.parse(m.at))}</time>
+              </ActivityLink>
+            ))}
+          </ul>
+        )}
+      </ActivityPanel>
     </div>
   );
 }
@@ -83,7 +113,7 @@ function ActivityPanel<T>({
   toggles,
   toggle,
 }: Controls & {
-  id: "runs" | "jobs" | "waits";
+  id: "mentions" | "runs" | "jobs" | "waits";
   title: string;
   items: T[];
   summary?: string;
@@ -102,7 +132,7 @@ function ActivityPanel<T>({
         aria-expanded={!folded}
         onClick={(e) => toggle(id, folded ? undefined : e.currentTarget)}
       >
-        {id === "runs" ? <span className="size-2 rounded-full bg-info" /> : id === "waits" ? <Clock3 className="size-4 text-muted-foreground" /> : <Cpu className="size-4 text-info" />}
+        {id === "mentions" ? <AtSign className="size-4 text-warning" /> : id === "runs" ? <span className="size-2 rounded-full bg-info" /> : id === "waits" ? <Clock3 className="size-4 text-muted-foreground" /> : <Cpu className="size-4 text-info" />}
         {title}
         <span className="rounded-full bg-background px-1.5 tabular-nums text-muted-foreground">
           {items.length}

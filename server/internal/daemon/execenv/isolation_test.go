@@ -274,7 +274,7 @@ func TestPrepareIsolatedKeepsTheClaimWithTheParent(t *testing.T) {
 	workspacesRoot := t.TempDir()
 	const (
 		workspaceID = "ws-isolated"
-		taskID      = "02b01ec0-e69d-7000-8000-0123456789ab"
+		taskID      = "02b00000-0000-7000-8000-000000000002"
 	)
 
 	rootParams := RootDirParams{
@@ -389,7 +389,7 @@ func TestPrepareIsolatedFailsLoudlyWhenPreclaimIsNotDeclared(t *testing.T) {
 	workspacesRoot := t.TempDir()
 	const (
 		workspaceID = "ws-preclaim"
-		taskID      = "02b01ec0-e69d-7000-8000-0123456789ab"
+		taskID      = "02b00000-0000-7000-8000-000000000002"
 	)
 
 	claim, err := ClaimEnvRoot(RootDirParams{WorkspacesRoot: workspacesRoot, WorkspaceID: workspaceID, TaskID: taskID})

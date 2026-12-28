@@ -23,12 +23,9 @@ test("a member addresses a node from the @ menu and waiting nodes have their own
     issues.push((await api.createIssue(title, { project_id: id, status: "backlog" })).id);
   }
   await call("PUT", `/api/projects/${id}`, { mode: "research" });
-  const { node: root } = await call<Node>("POST", `/api/projects/${id}/nodes`, { title: "Main bound" });
+  await call<Node>("POST", `/api/projects/${id}/nodes`, { title: "Main bound" });
   const nodes: Node["node"][] = [];
-  for (const [index, title] of ["Idle lemma", "Review lemma", "Blocked lemma"].entries()) {
-    nodes.push((await call<Node>("POST", `/api/projects/${id}/nodes/${root.id}/branches`,
-      { title, relation_type: "AND", issue_id: issues[index] })).node);
-  }
+  for (const issue of issues) nodes.push(await api.mappedNode(id, issue));
   const manager = await api.seedProjectManager(id);
   for (const [index, status] of ["in_progress", "in_review", "blocked"].entries()) {
     await call("PUT", `/api/issues/${issues[index]}`, { status });

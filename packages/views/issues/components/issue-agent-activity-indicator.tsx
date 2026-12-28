@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   HoverCard,
@@ -10,12 +10,14 @@ import {
 import { useWorkspaceId } from "@multica/core/hooks";
 import { agentTaskSnapshotOptions } from "@multica/core/agents";
 import type { AgentTask } from "@multica/core/types";
+import { operationalState, withDirectoryWaits } from "@multica/core/issues/surface/operational-state";
 import { cn } from "@multica/ui/lib/utils";
 import type { AvatarSize } from "@multica/ui/lib/avatar-size";
 import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
 import { AgentActivityHoverContent } from "../../agents/components/agent-activity-hover-content";
 import { selectIssueTasks, type IssueTaskGroups } from "../surface/activity";
 import { useT } from "../../i18n";
+import { ResourceWaitBadge, useIssueWaitingEvents, isResourceWait } from "../../common/agent-waiting-events";
 
 const EMPTY_GROUPS: IssueTaskGroups = { running: [], queued: [] };
 
@@ -55,8 +57,9 @@ interface IssueAgentActivityIndicatorProps {
  * rows. Derives state from the workspace-wide agent task snapshot:
  *
  *   - has ≥1 running task  → tiny avatar stack + shimmering "Working"
+ *   - resource wait        → clock with the scoped reason, also beside running work
  *   - 0 running, ≥1 queued → half-opacity stack + muted "Queued"
- *   - nothing               → return null (no chrome, no placeholder)
+ *   - confirmed idle        → return null (no chrome, no placeholder)
  *
  * The shimmer reuses chat's `animate-chat-text-shimmer` utility (defined
  * in packages/ui/styles/base.css). Earlier iterations layered a brand
@@ -97,27 +100,34 @@ export const IssueAgentActivityIndicator = memo(function IssueAgentActivityIndic
     (snapshot: AgentTask[]) => selectIssueTasks(snapshot, issueId),
     [issueId],
   );
-  const { data: groups = EMPTY_GROUPS } = useQuery({
+  const taskQuery = useQuery({
     ...agentTaskSnapshotOptions(wsId),
     select,
   });
 
-  const { agentIds, opacity } = useMemo(() => {
-    // Stack heads: prefer running. If 0 running, fall back to queued.
-    // Each case is visually distinct (running gets shimmer, queued gets
-    // muted text) so the indicator always offers a face to hover.
-    const primary = groups.running.length > 0 ? groups.running : groups.queued;
-    const uniqueAgents = [...new Set(primary.map((t) => t.agent_id))];
-    return {
-      agentIds: uniqueAgents,
-      opacity: (groups.running.length > 0 ? "full" : "half") as "full" | "half",
-    };
-  }, [groups]);
+  const groups = taskQuery.data ?? EMPTY_GROUPS;
+  const waiting = useIssueWaitingEvents(wsId, issueId);
+  const observed = waiting.data?.rows ?? [];
+  const waits = withDirectoryWaits(observed, groups.queued, issueId);
+  const resourceIds = new Set(waits.filter(isResourceWait).map((row) => row.id));
+  const queued = groups.queued.filter((task) => !resourceIds.has(task.id));
+  const retryAgents = observed.filter((row) => row.condition.kind === "retry" && !isResourceWait(row)).map((row) => row.agent_id);
+  const incomplete = waiting.isError || waiting.isPending || waiting.fetchStatus === "paused" || waiting.data?.partial === true || taskQuery.isError || taskQuery.fetchStatus === "paused";
+  const waitBadge = <ResourceWaitBadge rows={waits} incomplete={incomplete} />;
 
-  if (agentIds.length === 0) return null;
-  const isRunning = opacity === "full";
+  const state = operationalState({
+    running: groups.running.length > 0, waiting: resourceIds.size > 0,
+    queued: queued.length > 0 || retryAgents.length > 0, complete: !incomplete,
+  });
+  const isRunning = state === "running";
+  const priorityWait = state === "resource_waiting" || state === "unknown";
+  const primary = isRunning ? groups.running.map((task) => task.agent_id) : [...queued.map((task) => task.agent_id), ...retryAgents];
+  const agentIds = [...new Set(primary)];
+  const opacity = isRunning ? "full" : "half";
 
-  const badge = (
+  if ((priorityWait && (!groups.queued.length || !hoverCard)) || state === "idle") return waitBadge;
+
+  const badge = priorityWait ? waitBadge : (
     <>
       <AgentAvatarStack
         agentIds={agentIds}
@@ -145,26 +155,29 @@ export const IssueAgentActivityIndicator = memo(function IssueAgentActivityIndic
 
   if (!hoverCard) {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1">{badge}</span>
+      <span className="inline-flex shrink-0 items-center gap-1">{badge}{!priorityWait && waitBadge}</span>
     );
   }
 
   const hoverTasks = [...groups.running, ...groups.queued];
 
   return (
-    <HoverCard>
-      <HoverCardTrigger
-        delay={OPEN_DELAY_MS}
-        closeDelay={CLOSE_DELAY_MS}
-        render={
-          <span className="inline-flex shrink-0 items-center gap-1" />
-        }
-      >
-        {badge}
-      </HoverCardTrigger>
-      <HoverCardContent align="end" className="w-72">
-        <AgentActivityHoverContent tasks={hoverTasks} />
-      </HoverCardContent>
-    </HoverCard>
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <HoverCard>
+        <HoverCardTrigger
+          delay={OPEN_DELAY_MS}
+          closeDelay={CLOSE_DELAY_MS}
+          render={
+            <span className="inline-flex shrink-0 items-center gap-1" />
+          }
+        >
+          {badge}
+        </HoverCardTrigger>
+        <HoverCardContent align="end" className="w-72">
+          <AgentActivityHoverContent tasks={hoverTasks} />
+        </HoverCardContent>
+      </HoverCard>
+    {!priorityWait && waitBadge}
+    </span>
   );
 });

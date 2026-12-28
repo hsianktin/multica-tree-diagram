@@ -2,6 +2,7 @@
 
 import { memo, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Clock3 } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -12,10 +13,13 @@ import { cn } from "@multica/ui/lib/utils";
 import { api } from "@multica/core/api";
 import { issueKeys } from "@multica/core/issues/queries";
 import type { AgentTask } from "@multica/core/types";
+import type { AgentWaitingEvent } from "@multica/core/api/schemas";
+import { operationalState, withDirectoryWaits } from "@multica/core/issues/surface/operational-state";
 import { TranscriptButton } from "../../common/task-transcript";
 import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
 import { ActiveTaskRow } from "./execution-log-section";
 import { useT } from "../../i18n";
+import { ResourceWaitBadge, useIssueWaitingEvents, isResourceWait, useAgentWaitLabel, ConversationWait } from "../../common/agent-waiting-events";
 
 // Per-issue "is an agent working on this right now?" chip for the issue
 // detail header. Lives in the header (not the scrollable body) so the live
@@ -42,28 +46,52 @@ import { useT } from "../../i18n";
 
 interface IssueAgentHeaderChipProps {
   issueId: string;
+  wsId: string;
 }
 
 export const IssueAgentHeaderChip = memo(function IssueAgentHeaderChip({
   issueId,
+  wsId,
 }: IssueAgentHeaderChipProps) {
   const { t } = useT("issues");
+  const { t: chatT } = useT("chat");
+  const waitLabel = useAgentWaitLabel();
   // Same query options as ExecutionLogSection so both observe one cache entry.
-  const { data: tasks = [] } = useQuery({
+  const taskQuery = useQuery({
     queryKey: issueKeys.tasks(issueId),
     queryFn: () => api.listTasksByIssue(issueId),
     staleTime: 30_000,
     refetchOnWindowFocus: true,
+    refetchInterval: 30_000,
   });
 
+  const tasks = taskQuery.data ?? [];
+  const waiting = useIssueWaitingEvents(wsId, issueId);
+  const observed = waiting.data?.rows ?? [];
+  const waits = withDirectoryWaits(observed, tasks, issueId);
+  const incomplete = waiting.isError || waiting.isPending || waiting.fetchStatus === "paused" ||
+    waiting.data?.partial === true || taskQuery.isError || taskQuery.fetchStatus === "paused";
+  const badge = <ResourceWaitBadge rows={waits} incomplete={incomplete} />;
+  const waitBadge = waits.some((row) => row.can_manage === true) ? (
+    <Popover>
+      <PopoverTrigger render={<button type="button" aria-label={[chatT(($) => $.resource_wait.title), ...waits.map(waitLabel)].join(" · ")} className="flex items-center rounded-md px-1 py-1 hover:bg-accent/60" />}>
+        {badge}
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-[min(20rem,calc(100vw-2rem))] gap-2">
+        {waits.map((row) => <ConversationWait key={row.id} row={row} />)}
+      </PopoverContent>
+    </Popover>
+  ) : badge;
   const { running, queued } = useMemo(() => {
     const running: AgentTask[] = [];
     const queued: AgentTask[] = [];
     // The list is already issue-scoped by the endpoint, so only the status
     // split matters here.
     for (const task of tasks) {
+      if (task.chat_session_id) continue;
       if (task.status === "running") running.push(task);
       else if (
+        task.status === "deferred" ||
         task.status === "queued" ||
         task.status === "dispatched" ||
         // Daemon-parked on a busy local_directory — still active, just
@@ -75,6 +103,10 @@ export const IssueAgentHeaderChip = memo(function IssueAgentHeaderChip({
     }
     return { running, queued };
   }, [tasks]);
+  const resourceWaits = waits.filter(isResourceWait);
+  const state = operationalState({ running: running.length > 0, waiting: resourceWaits.length > 0,
+    queued: queued.length > 0, complete: !incomplete });
+  const waitingOnly = state === "resource_waiting" && queued.length > 0;
 
   const [openedTranscriptTaskSnapshot, setOpenedTranscriptTaskSnapshot] =
     useState<AgentTask | null>(null);
@@ -83,16 +115,20 @@ export const IssueAgentHeaderChip = memo(function IssueAgentHeaderChip({
       openedTranscriptTaskSnapshot
     : null;
 
-  // No active work → render nothing.
-  if (running.length === 0 && queued.length === 0 && !openedTranscriptTask) return null;
+  // A durable subscription can outlive the task that registered it.
+  if (running.length === 0 && queued.length === 0 && !openedTranscriptTask) return waitBadge;
 
   return (
     <>
+      {!waitingOnly && waitBadge}
       {running.length > 0 || queued.length > 0 ? (
         <ActiveChip
           issueId={issueId}
           running={running}
           queued={queued}
+          resourceWaits={waitingOnly ? resourceWaits : []}
+          managedWaits={waitingOnly ? waits : []}
+          incomplete={incomplete}
           onTranscriptOpenChange={(task, open) => {
             setOpenedTranscriptTaskSnapshot(open ? task : null);
           }}
@@ -119,6 +155,9 @@ interface ActiveChipProps {
   issueId: string;
   running: AgentTask[];
   queued: AgentTask[];
+  resourceWaits: AgentWaitingEvent[];
+  managedWaits: AgentWaitingEvent[];
+  incomplete: boolean;
   onTranscriptOpenChange: (task: AgentTask, open: boolean) => void;
 }
 
@@ -126,20 +165,25 @@ function ActiveChip({
   issueId,
   running,
   queued,
+  resourceWaits,
+  managedWaits,
+  incomplete,
   onTranscriptOpenChange,
 }: ActiveChipProps) {
   const { t } = useT("issues");
   const { getActorName } = useActorName();
+  const { t: chatT } = useT("chat");
+  const waitLabel = useAgentWaitLabel();
 
   const activeTasks = [...running, ...queued];
   const agentIds = [...new Set(activeTasks.map((task) => task.agent_id))];
   const anyRunning = running.length > 0;
   const isSingle = agentIds.length === 1;
-  // Copy must follow the actual state: "is working" only when something is
-  // truly running. With nothing running (queued / dispatched / parked on a
-  // path lock) the chip reads "is queued" so a not-yet-started agent isn't
-  // mislabelled as working.
-  const label = isSingle
+  // Preserve the popover and its task actions while a resource-blocked task
+  // waits. The collapsed chip reports the actual operational state.
+  const waitingOnly = resourceWaits.length > 0;
+  const reason = resourceWaits.map(waitLabel).concat(incomplete ? [chatT(($) => $.resource_wait.unavailable)] : []).join(" · ");
+  const label = waitingOnly ? chatT(($) => $.resource_wait.title) : isSingle
     ? t(
         ($) =>
           anyRunning ? $.agent_live.is_working : $.agent_live.is_queued,
@@ -171,7 +215,8 @@ function ActiveChip({
           render={
             <button
               type="button"
-              aria-label={label}
+              aria-label={[label, waitingOnly && reason].filter(Boolean).join(" · ")}
+              title={waitingOnly ? reason : undefined}
               // While an agent is actively running, the chip wears the
               // brand border beam — a highlight sweeping around its rounded
               // edge — so a triggered run is unmistakably "alive" in the
@@ -184,21 +229,23 @@ function ActiveChip({
             />
           }
         >
-          <AgentAvatarStack
-            agentIds={agentIds}
-            size="sm"
-            max={3}
-            opacity={anyRunning ? "full" : "half"}
-          />
+          {waitingOnly ? <Clock3 className="size-4 shrink-0 text-state-resource" aria-hidden /> : (
+            <AgentAvatarStack
+              agentIds={agentIds}
+              size="sm"
+              max={3}
+              opacity={anyRunning ? "full" : "half"}
+            />
+          )}
           <span
-            className={`hidden min-w-0 truncate text-caption @min-[640px]/issue:block ${anyRunning ? "text-info" : "text-muted-foreground"}`}
+            className={`hidden min-w-0 truncate text-caption @min-[640px]/issue:block ${anyRunning ? "text-info" : waitingOnly ? "text-state-resource" : "text-muted-foreground"}`}
           >
             {label}
           </span>
         </PopoverTrigger>
-        <PopoverContent align="end" keepMounted className="w-80">
+        <PopoverContent align="end" keepMounted className="w-[min(20rem,calc(100vw-2rem))]">
           <div className="text-caption font-medium text-muted-foreground">
-            {t(
+            {waitingOnly ? reason : t(
               ($) =>
                 anyRunning
                   ? $.agent_activity.hover_header
@@ -206,6 +253,7 @@ function ActiveChip({
               { count: agentIds.length },
             )}
           </div>
+          {managedWaits.filter((row) => row.can_manage === true).map((row) => <ConversationWait key={row.id} row={row} />)}
           <div className="flex flex-col gap-0.5">
             {activeTasks.map((task) => (
               <ActiveTaskRow

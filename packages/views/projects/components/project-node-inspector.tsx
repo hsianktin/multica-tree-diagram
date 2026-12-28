@@ -6,11 +6,12 @@ import { Textarea } from "@multica/ui/components/ui/textarea";
 import { RichContent } from "../../rich-content";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@multica/core/api";
-import type { NodeMessage, PropositionTree } from "@multica/core/api/schemas";
+import type { AgentWaitingEvent, NodeMessage, PropositionTree } from "@multica/core/api/schemas";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { projectConsensusOptions } from "@multica/core/projects/queries";
 import { Button } from "@multica/ui/components/ui/button";
 import { useT } from "../../i18n";
+import { ConversationWait } from "../../common/agent-waiting-events";
 import type { NodeWork } from "../../issues/components/proposition-graph-model";
 import { Link2 } from "lucide-react";
 import { toast } from "sonner";
@@ -41,11 +42,12 @@ export function CopyNodeLinkButton({ href }: { href: string }) {
   );
 }
 
-export function ProjectNodeOverview({ node, workStatus, workState, hasProof, draft, onDraft }: {
+export function ProjectNodeOverview({ node, workStatus, workState, resourceWaits, hasProof, draft, onDraft }: {
   hasProof?: boolean;
   workStatus?: NodeWork["status"];
   /** See buildNodeStates. */
   workState?: string;
+  resourceWaits?: AgentWaitingEvent[];
   node: PropositionTree["nodes"][number];
   draft?: SummaryDraft;
   onDraft: (value?: SummaryDraft) => void;
@@ -61,7 +63,12 @@ export function ProjectNodeOverview({ node, workStatus, workState, hasProof, dra
   const { t: issueT } = useT("issues");
   const status = node.status;
   const concluded = status === "proved" || status === "refuted";
-  const statusLabel = workState === "idle" ? t(($) => $.tree.conversation.idle)
+  const { t: chatT } = useT("chat");
+  const statusLabel = workState === "resource_waiting" ? chatT(($) => $.resource_wait.title)
+    : workState === "queued" ? chatT(($) => $.resource_wait.queued)
+    : workState === "unknown" ? chatT(($) => $.resource_wait.unknown)
+    : workState === "running" && !concluded ? t(($) => $.tree.status.running)
+    : workState === "idle" ? t(($) => $.tree.conversation.idle)
     : workState === "review" ? issueT(($) => $.status.in_review)
     : workState === "blocked" ? issueT(($) => $.status.blocked)
     : status === "pending" || status === "running" || status === "proved" ||
@@ -102,6 +109,7 @@ export function ProjectNodeOverview({ node, workStatus, workState, hasProof, dra
           {invalid ? t(($) => $.tree.inspector.invalid_summary) : conflict ? t(($) => $.tree.inspector.conflict) : t(($) => $.tree.inspector.save_error)}
         </p>
       )}
+      {resourceWaits?.map((row) => <ConversationWait key={row.id} row={row} />)}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
         {!hasProof && (
           <>

@@ -54,7 +54,9 @@ SELECT EXISTS (
 -- name: ListResearchRecoveryProjects :many
 SELECT p.id, p.workspace_id, p.manager_issue_id, p.manager_agent_id, p.manager_assigned_by
 FROM project p
-WHERE p.mode = 'research' AND EXISTS (
+WHERE p.mode = 'research'
+AND (p.mode_changed_at IS NULL OR p.mode_changed_at <= now() - interval '15 minutes')
+AND EXISTS (
     SELECT 1 FROM research_issue_binding b WHERE b.workspace_id = p.workspace_id AND b.project_id = p.id
 );
 
@@ -71,12 +73,14 @@ WITH RECURSIVE subtree(root_id, issue_id) AS (
 ), work AS (
     SELECT m.issue_id, i.status_changed_at,
            COALESCE(r.active, false)::boolean AS active_task,
+           COALESCE(r.running, false)::boolean AS running_task,
            r.last_run_at::timestamptz AS last_run_at,
            r.latest_task::uuid AS latest_task,
            r.latest_work_task::uuid AS latest_work_task
     FROM members m JOIN issue i ON i.id = m.issue_id AND i.workspace_id = @workspace_id
     CROSS JOIN LATERAL (
         SELECT bool_or(t.status IN ('queued', 'dispatched', 'waiting_local_directory', 'running', 'deferred')) AS active,
+               bool_or(t.status = 'running') AS running,
                max(GREATEST(t.created_at, t.started_at)) AS last_run_at,
                (array_agg(t.id ORDER BY t.created_at DESC, t.id DESC))[1] AS latest_task,
                (array_agg(t.id ORDER BY t.created_at DESC, t.id DESC) FILTER (

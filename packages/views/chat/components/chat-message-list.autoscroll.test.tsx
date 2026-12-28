@@ -296,6 +296,9 @@ function scroller(el: HTMLElement, initialContent = 2000): Scroller {
     },
     wheelWithoutScroll(px) {
       const nested = document.createElement("pre");
+      nested.style.overflowY = "auto";
+      Object.defineProperties(nested, { scrollHeight: { value: 2000 }, clientHeight: { value: 200 } });
+      nested.scrollTop = 900;
       el.appendChild(nested);
       act(() => {
         nested.dispatchEvent(new WheelEvent("wheel", { deltaY: -px, bubbles: true }));

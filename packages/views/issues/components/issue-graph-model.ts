@@ -30,7 +30,7 @@ const MAX_RADIUS = 18;
 const PADDING = 72;
 
 const REFERENCE_PATTERN =
-  /[A-Z][A-Z0-9]*-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/gi;
+  /[0-9a-f]{8}-[0-9a-f]{4}-[1-9a-f][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[A-Z][A-Z0-9]*-\d+/gi;
 
 const EDGE_PRIORITY: Record<IssueGraphEdgeKind, number> = {
   parent: 0,

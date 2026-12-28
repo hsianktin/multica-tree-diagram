@@ -17,6 +17,7 @@
     "./attachments/image-sequence": "./attachments/image-sequence.ts",
     "./api": "./api/index.ts",
     "./compute": "./compute/index.ts",
+    "./cache-prediction": "./cache-prediction/index.ts",
     "./api/client": "./api/client.ts",
     "./api/schema": "./api/schema.ts",
     "./api/schemas": "./api/schemas.ts",

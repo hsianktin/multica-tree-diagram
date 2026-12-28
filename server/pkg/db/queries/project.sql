@@ -42,6 +42,7 @@ UPDATE project SET
     icon = sqlc.narg('icon'),
     status = COALESCE(sqlc.narg('status'), status),
     priority = COALESCE(sqlc.narg('priority'), priority),
+    mode_changed_at = CASE WHEN mode IS DISTINCT FROM COALESCE(sqlc.narg('mode'), mode) THEN now() ELSE mode_changed_at END,
     mode = COALESCE(sqlc.narg('mode'), mode),
     default_node_manager_agent_id = CASE
         WHEN COALESCE(sqlc.narg('mode')::text, mode) <> 'research' THEN NULL

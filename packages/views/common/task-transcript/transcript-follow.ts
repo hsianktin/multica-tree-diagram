@@ -72,8 +72,10 @@ export interface LiveEndFollow {
   /**
    * The surface itself scrolled. Confirms staged input or continues recent
    * reader motion; returns whether to pin the viewport back to the live end.
+   * `growth` is how far the live end itself moved since the last call, when
+   * rows measured by this same scroll changed the surface's height.
    */
-  onScroll(distance: number): boolean;
+  onScroll(distance: number, growth?: number): boolean;
   /**
    * The live end moved without a scroll (content grew, viewport resized).
    * Never attributes displacement to the reader; returns whether to pin back.
@@ -182,9 +184,16 @@ export function createLiveEndFollow(now: () => number = () => Date.now()): LiveE
       motionSource = null;
       motionCarry = 0;
     },
-    onScroll(distance: number): boolean {
+    onScroll(distance: number, growth = 0): boolean {
       if (!active) return false;
-      const moved = distance - lastDistance;
+      let moved = distance - lastDistance;
+      // Rows mounted by the reader's own scroll replace their estimated height,
+      // so the distance can exceed the claim by that correction. It is not
+      // motion: leaving it in would disown the scroll and pin it back.
+      const claim =
+        (inputFresh() ? awayBudget : 0) +
+        (motionDirection === 1 && motionFresh() ? motionCarry : 0);
+      if (growth > 0 && moved > claim && moved > growth) moved -= growth;
       lastDistance = distance;
       // A scrollbar drag is fully user-controlled: absolute position is the
       // user's displacement, so the plain threshold applies.

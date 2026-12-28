@@ -299,7 +299,7 @@ func (h *Handler) SweepResearchStalls(ctx context.Context) {
 
 func (h *Handler) sweepResearchProject(ctx context.Context, project db.ListResearchRecoveryProjectsRow) error {
 	scope := propositionScope{workspaceID: project.WorkspaceID, projectID: project.ID}
-	activity, err := h.researchActivity(ctx, h.Queries, scope, pgtype.UUID{})
+	activity, err := h.researchActivity(ctx, h.Queries, h.DB, scope, pgtype.UUID{}, nil)
 	if err != nil {
 		return err
 	}
@@ -364,7 +364,7 @@ func (h *Handler) wakeForResearchStall(ctx context.Context, project db.ListResea
 
 	// Recheck after securing the recipient lock. Another wake, a worker run
 	// or a compute report may have changed the activity since listing it.
-	current, err := h.researchActivity(ctx, q, propositionScope{workspaceID: project.WorkspaceID, projectID: project.ID}, stalled.IssueID)
+	current, err := h.researchActivity(ctx, q, tx, propositionScope{workspaceID: project.WorkspaceID, projectID: project.ID}, stalled.IssueID, nil)
 	if err != nil {
 		return err
 	}

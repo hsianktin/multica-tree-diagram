@@ -23,6 +23,8 @@ const (
 	// Compute events: a daemon reported its durable-compute jobs, or a user
 	// asked to cancel one. Clients refetch the compute snapshot.
 	EventComputeUpdated = "compute:updated"
+	EventCacheUpdated   = "cache:updated"
+	EventWaitingChanged = "event_waiting:changed"
 
 	// Agent events
 	EventAgentStatus   = "agent:status"

@@ -108,17 +108,6 @@ describe("issue sidebar toggle", () => {
     expect(view.disconnect).toHaveBeenCalledOnce();
   });
 
-  it("releases fixed widths when the Pin transition owns the conversation layout", () => {
-    const view = setup();
-    view.toggle();
-    expect(view.column.style.width).toContain("558px");
-    act(() => view.result.current.toggle(false));
-    expect(view.beginToggle.mock.calls).toEqual([[true], [false]]);
-    expect(view.column.style.width).toBe("");
-    expect(view.composer.style.width).toBe("");
-    expect(view.disconnect).toHaveBeenCalledOnce();
-  });
-
   it("does not hold widths under reduced motion", () => {
     vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
     const view = setup();

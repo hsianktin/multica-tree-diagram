@@ -140,3 +140,17 @@ multica project resource remove <project-id> <resource-id>
 - [项目](/projects) — 了解项目上下文、进度和负责人。
 - [守护进程与运行时](/daemon-runtimes) — 了解任务由哪台电脑领取。
 - [执行任务](/tasks) — 查看 `waiting_local_directory` 等执行状态。
+
+## 切换项目模式
+
+可以通过 CLI 创建研究项目或切换现有项目的模式。切换前先预览映射。
+
+```bash
+multica project create --title "研究项目" --mode research
+multica project update <project-id> --mode research --dry-run
+multica project update <project-id> --mode research
+multica project update <project-id> --mode development --dry-run
+multica project update <project-id> --mode development
+```
+
+未结束的顶层事项对应独立节点，子事项继承最近的关联祖先节点。使用 `--include-closed` 可纳入已结束的事项，节点的研究结论仍待确定。切回开发模式时，恢复关联事项中尚未设置的父级关系，并保留研究树和结论。使用 `--create-missing-issues` 可为无关联事项的节点创建未分配的待办事项，自动生成的默认根节点除外。预览会列出映射变化和跳过原因。切换不会启动智能体。

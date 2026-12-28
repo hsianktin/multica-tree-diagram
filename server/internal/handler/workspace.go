@@ -1326,6 +1326,10 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 			run:  func() error { return qtx.DeleteWorkspaceRuntimesAndProjects(ctx, requester.WorkspaceID) },
 		},
 		{
+			name: "delete task cache observations",
+			run:  func() error { return qtx.DeleteTaskCacheObservationsByWorkspace(ctx, requester.WorkspaceID) },
+		},
+		{
 			// Spans are keyed by workspace and have no foreign key to cascade
 			// from, so they are swept explicitly like every other dependent row.
 			name: "delete run telemetry spans",
@@ -1374,6 +1378,9 @@ func (h *Handler) DeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	h.deleteS3Objects(r.Context(), append(sourceContextAttachmentURLs, sourceContextIntentURLs...))
 
 	slog.Info("workspace deleted", append(logger.RequestAttrs(r), "workspace_id", workspaceID)...)
+	if h.cachePredictions != nil {
+		h.cachePredictions.Delete(workspaceID)
+	}
 	h.publish(protocol.EventWorkspaceDeleted, workspaceID, "member", requestUserID(r), map[string]any{
 		"workspace_id": workspaceID,
 	})

@@ -52,6 +52,19 @@ export function bottomPinTarget(m: ScrollMetrics): number | null {
   return target > m.scrollTop ? target : null;
 }
 
+// Frames a wheel claim waits for the scroll it causes. The compositor can
+// deliver that scroll a frame after the one that ran the input handler.
+const WHEEL_CLAIM_FRAMES = 3;
+
+/** A scroller inside a row takes the wheel until it reaches its own end. */
+function nestedScrollerTakes(e: WheelEvent, list: HTMLElement): boolean {
+  for (let el = e.target as Element | null; el && el !== list; el = el.parentElement) {
+    const room = e.deltaY < 0 ? el.scrollTop : el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (room >= 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return true;
+  }
+  return false;
+}
+
 export interface StickToBottom {
   /** For `followOutput`: the reader is still following the live end. */
   isFollowing(): boolean;
@@ -83,10 +96,15 @@ export function useStickToBottom(scrollEl: HTMLElement | null, startFollowing = 
     if (target !== null) scrollEl.scrollTop = target;
   }, [scrollEl]);
 
+  // The scroll extent last reported to the latch, to tell a height correction
+  // made during a scroll from the scroll itself.
+  const extentRef = useRef(0);
+
   // Content grew or the viewport resized — displacement with no scroll event,
   // so it can never promote staged reader input.
   const onResize = useCallback(() => {
     if (!scrollEl) return;
+    extentRef.current = scrollEl.scrollHeight - scrollEl.clientHeight;
     if (follow.onResize(distanceFromBottom(scrollEl))) pin();
   }, [scrollEl, follow, pin]);
 
@@ -95,19 +113,24 @@ export function useStickToBottom(scrollEl: HTMLElement | null, startFollowing = 
 
     // Mirror of the transcript dialog's wiring with the live end at the
     // BOTTOM: away from it is up, so every input sign flips.
+    extentRef.current = scrollEl.scrollHeight - scrollEl.clientHeight;
     let inputFrame: number | null = null;
-    const stageInput = (delta: number) => {
-      follow.input(delta);
-      if (inputFrame !== null) cancelAnimationFrame(inputFrame);
+    const expireInput = (frames: number) => {
       inputFrame = requestAnimationFrame(() => {
+        if (frames > 1) return expireInput(frames - 1);
         inputFrame = null;
         follow.endInputFrame();
       });
     };
+    const stageInput = (delta: number, frames = 1) => {
+      follow.input(delta);
+      if (inputFrame !== null) cancelAnimationFrame(inputFrame);
+      expireInput(frames);
+    };
     const onWheel = (e: WheelEvent) => {
       const scale =
         e.deltaMode === 1 ? LINE_SCROLL_PX : e.deltaMode === 2 ? scrollEl.clientHeight : 1;
-      stageInput(-e.deltaY * scale);
+      stageInput(-e.deltaY * scale, nestedScrollerTakes(e, scrollEl) ? 1 : WHEEL_CLAIM_FRAMES);
     };
     let touchId: number | null = null;
     let lastTouchY: number | null = null;
@@ -165,7 +188,10 @@ export function useStickToBottom(scrollEl: HTMLElement | null, startFollowing = 
         follow.onAtEdgeChange(nowAtEdge);
       }
       // The list itself moved: this is what promotes staged input.
-      if (follow.onScroll(distanceFromBottom(scrollEl))) pin();
+      const extent = scrollEl.scrollHeight - scrollEl.clientHeight;
+      const growth = extent - extentRef.current;
+      extentRef.current = extent;
+      if (follow.onScroll(distanceFromBottom(scrollEl), growth)) pin();
     };
 
     // The composer growing (or banners appearing) shrinks the container's box

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { ComputeJob } from "@multica/core/compute";
 import type { WorkspaceProgress } from "@multica/core/workspace/queries";
-import { arrange, busy, density, isStale, openingRange, placement, rankProjects, readFilters, spans, stretches, summarize } from "./model";
+import { arrange, busy, density, isStale, openingRange, placement, rankProjects, readFilters, spans, stretches, summarize, waitIntervals } from "./model";
 
 const now = Date.parse("2026-10-08T00:00Z");
 const ago = (hours: number) => new Date(now - hours * 3600000).toISOString();
@@ -241,4 +241,78 @@ describe("reading order", () => {
     expect(arrange(projects, now, "24h", (p) => p.id === "d14").stale).toEqual(["d15", "d16", "d90"]);
     expect(ids(rankProjects(projects)).endsWith("d91,unknown")).toBe(true);
   });
+});
+
+it("keeps resource waits visible and separate from execution, including settled history", () => {
+  const data = structuredClone(snapshot);
+  data.waits_complete = true;
+  const row = data.projects[0]!.rows[0]!;
+  const wait = { id: "quota", agent_id: "a", issue_id: "i", project_id: "p", title: "Wait", condition: { kind: "quota.available" }, since: ago(30) };
+  row.waits = [
+    wait,
+    { ...wait, id: "terminal", since: ago(7), until: ago(5) },
+    { ...wait, id: "lock", since: undefined, condition: { kind: "directory" } },
+    { ...wait, id: "external", condition: { kind: "webhook" } },
+    { ...wait, id: "private", chat_session_id: "chat" },
+    { ...wait, id: "other", project_id: "other" },
+  ];
+  const read = (complete = true) => summarize(data, [], "24h", "", complete).projects[0]!.rows[0]!;
+  expect(read().operation).toBe("resource_waiting");
+  expect(read().flags.active).toBe(true);
+  expect(read().waits.map((item) => item.id)).toEqual(["quota", "terminal", "lock"]);
+  expect(waitIntervals(read(), now, "24h").map(({ start, end }) => [start, end])).toEqual([
+    [Date.parse(ago(24)), now], [Date.parse(ago(7)), Date.parse(ago(5))],
+  ]);
+  expect(spans(read(), now, "24h")).toEqual([]);
+  row.segments = [{ id: "run", kind: "run", status: "running", start: ago(1) }];
+  expect(read().operation).toBe("running");
+  expect(read().waits).toHaveLength(3);
+  row.segments = [{ id: "run", kind: "run", status: "deferred", start: ago(1) }];
+  expect(read().operation).toBe("resource_waiting");
+  row.waits = [{ ...wait, until: ago(2) }];
+  expect(read().operation).toBe("queued");
+  row.segments = [];
+  expect(read().operation).toBe("idle");
+  expect(read(false).operation).toBe("unknown");
+});
+
+it("keeps root workflow and research verdict independent of related attention, including old snapshots", () => {
+  const data = structuredClone(snapshot);
+  data.waits_complete = true;
+  const row = data.projects[0]!.rows[0]!;
+  row.kind = "issue";
+  row.id = "root";
+  row.status = "in_progress";
+  row.visible = true;
+  row.active = true;
+  row.needs_me = true;
+  row.attention = "blocked"; // Older servers aggregated the child status here.
+  row.issues = [{ id: "root", title: "Root", status: "in_progress" }, { id: "child", title: "Child", status: "blocked" }];
+  const read = () => summarize(data, [], "24h", "").projects[0]!.rows[0]!;
+  expect(read()).toMatchObject({ status: "in_progress", related_attention: "blocked", operation: "idle", needs_me: true });
+  row.status = "blocked";
+  row.issues[0]!.status = "blocked";
+  expect(read()).toMatchObject({ status: "blocked", related_attention: "blocked" });
+  row.status = row.issues[0]!.status = "in_progress";
+  row.issues[1]!.status = "in_review";
+  row.attention = undefined; // New snapshots carry only the root's attention.
+  row.related_attention = "in_review";
+  expect(read()).toMatchObject({ status: "in_progress", related_attention: "in_review", needs_me: true });
+  row.kind = "node";
+  row.id = "node";
+  row.status = "refuted";
+  row.completed = true;
+  expect(read()).toMatchObject({ status: "refuted", related_attention: "in_review", completed: true });
+});
+
+it("counts explicit mentions, including conversations without a row", () => {
+  const data = structuredClone(snapshot);
+  const mention = { id: "m", title: "Manager", status: "in_progress", at: ago(1), project_id: "p" };
+  data.mentions = [mention, { ...mention, id: "loose", project_id: undefined }];
+  expect(summarize(data, [], "24h", "")).toMatchObject({ counts: { mine: 2 }, mentions: [{ id: "m", project: "Project" }, { id: "loose" }] });
+  expect(summarize(data, [], "24h", "p").counts.mine).toBe(1);
+  // An older server sends flags only.
+  delete data.mentions;
+  Object.assign(data.projects[0]!.rows[0]!, { needs_me: true, visible: true, active: true });
+  expect(summarize(data, [], "24h", "").counts.mine).toBe(1);
 });

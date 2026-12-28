@@ -32,7 +32,7 @@ test("typing stays in the composer with long Research histories", async ({ page:
     const switched = await api.authedFetch(project, { method: "PUT", body: JSON.stringify({ mode: "research" }) });
     expect(switched.ok).toBe(true);
     const { node: unlinked } = await post(`${project}/nodes`, { title: "Unlinked node" });
-    const { node } = await post(`${project}/nodes/${unlinked.id}/branches`, { title: "Linked node", relation_type: "AND", issue_id: linked.id });
+    const node = await api.mappedNode(id, linked.id);
     const manager = await api.seedProjectManager(id);
     const { manager_issue_id: main } = await (await api.authedFetch(project)).json();
     const { identifier: mainIdentifier } = await (await api.authedFetch(`/api/issues/${main}`)).json();

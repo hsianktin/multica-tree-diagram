@@ -2737,6 +2737,8 @@ type CancelTaskOptions struct {
 	// stays synchronous, because the cancel response is their only chance to get
 	// the prompt back. See protocol.AppCapabilityChatDraftRestoreV1.
 	ClientSupportsDraftRestore bool
+	// DeferredRetryOnly limits cancellation to an unreleased retry.
+	DeferredRetryOnly bool
 	// QueuedOnly turns queue edit/remove into a session-scoped compare-and-set.
 	QueuedOnly          bool
 	ExpectedChatSession pgtype.UUID
@@ -2822,6 +2824,8 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 	var (
 		task                 db.AgentTaskQueue
 		cancelledChatMessage *CancelledChatMessageResult
+		resetIssue           db.Issue
+		previousIssueStatus  string
 		err                  error
 	)
 	if opts.QueuedOnly {
@@ -2854,6 +2858,18 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 			if err := lockChatSessionForTaskWrite(ctx, qtx, taskID); err != nil {
 				return err
 			}
+			if opts.DeferredRetryOnly {
+				// Serialize cancellation and workflow reconciliation for retries of the same issue.
+				if _, err := qtx.LockIssueForRetryCancellation(ctx, taskID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if _, err := qtx.LockDeferredRetry(ctx, taskID); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return ErrTaskNoLongerQueued
+					}
+					return err
+				}
+			}
 			var (
 				cancelled db.AgentTaskQueue
 				err       error
@@ -2873,6 +2889,25 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 				return err
 			}
 			task = cancelled
+			if opts.DeferredRetryOnly && cancelled.IssueID.Valid {
+				issue, err := qtx.GetIssue(ctx, cancelled.IssueID)
+				if err != nil {
+					return err
+				}
+				if issuestatus.Effective(ctx, qtx, issue.WorkspaceID, issue.Status) == issuestatus.InProgress {
+					hasWork, err := qtx.HasUnfinishedWorkForIssue(ctx, issue.ID)
+					if err != nil {
+						return err
+					}
+					if !hasWork.Bool {
+						resetIssue, err = qtx.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID, Status: "todo"})
+						if err != nil {
+							return err
+						}
+						previousIssueStatus = issue.Status
+					}
+				}
+			}
 			if !cancelled.ChatSessionID.Valid {
 				return nil
 			}
@@ -2895,6 +2930,9 @@ func (s *TaskService) CancelTaskWithResult(ctx context.Context, taskID pgtype.UU
 
 	slog.Info("task cancelled", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCancelled(ctx, task)
+	if resetIssue.ID.Valid {
+		s.broadcastIssueUpdated(ctx, resetIssue, previousIssueStatus)
+	}
 	if !opts.QueuedOnly {
 		cancelledChatMessage = s.finalizeCancelledChatMessage(ctx, task, opts)
 	}
@@ -3625,6 +3663,35 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID, candida
 			}
 			outcome = "error_claim"
 			return fmt.Errorf("claim task: %w", err)
+		}
+
+		competingRuntimes := []pgtype.UUID{claimRuntimeID}
+		if pool := s.QuotaPools.byRuntime[claimRuntimeID]; pool != nil {
+			competingRuntimes = pool.runtimes
+			if s.IsComputeOnlyDaemon != nil {
+				competingRuntimes = []pgtype.UUID{claimRuntimeID}
+				for _, peerID := range pool.runtimes {
+					if peerID == claimRuntimeID {
+						continue
+					}
+					peer, err := qtx.GetAgentRuntime(ctx, peerID)
+					if errors.Is(err, pgx.ErrNoRows) {
+						continue
+					}
+					if err != nil {
+						return fmt.Errorf("load quota peer for wait ageing: %w", err)
+					}
+					if !s.IsComputeOnlyDaemon(peer.DaemonID.String) {
+						competingRuntimes = append(competingRuntimes, peerID)
+					}
+				}
+			}
+		}
+		if err := qtx.AgeQueuedWaitsAfterClaim(ctx, db.AgeQueuedWaitsAfterClaimParams{
+			RuntimeIds: competingRuntimes, ClaimedRuntimeID: claimRuntimeID, ClaimedID: task.ID,
+			RuntimeStaleSecs: RuntimeClaimFreshnessSeconds, PollLeaseSecs: taskQuotaPollLease.Seconds(),
+		}); err != nil {
+			return fmt.Errorf("age passed-over queued waits: %w", err)
 		}
 
 		// An idle task-owned direct-chat row may already be visible as the

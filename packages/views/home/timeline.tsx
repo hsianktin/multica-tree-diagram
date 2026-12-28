@@ -1,5 +1,5 @@
 import { useMemo, useRef } from "react";
-import { ArrowUpRight, ChevronDown, Cpu, Flag } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, ChevronDown, Clock3, Cpu, Flag, XCircle } from "lucide-react";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { cn } from "@multica/ui/lib/utils";
 import { jobPercent, isActiveJob } from "../compute/compute-model";
@@ -16,13 +16,16 @@ import {
   spans,
   stretches,
   windows,
+  waitIntervals,
   type Range,
   type Span,
   type Work,
 } from "./model";
+import { useAgentWaitLabel, ResourceWaitBadge } from "../common/agent-waiting-events";
 import { Fold, useChangeCue } from "./motion";
 
 export type Axis = { now: number; range: Range; time: Intl.DateTimeFormat };
+export const waitStripes = "bg-[repeating-linear-gradient(90deg,currentColor_0_3px,transparent_3px_6px)]";
 export const stripes = "bg-[repeating-linear-gradient(115deg,currentColor_0_3px,transparent_3px_6px)]";
 export const columns =
   "grid grid-cols-[minmax(0,1fr)_2.5rem] items-center @min-[690px]:grid-cols-[minmax(0,36fr)_minmax(0,52fr)_minmax(8.5rem,12fr)_2.5rem]";
@@ -48,8 +51,16 @@ export function Scale({ axis }: { axis: Axis }) {
 export function useLabels() {
   const { t: issues } = useT("issues");
   const { t } = useT("workspace");
+  const { t: chatT } = useT("chat");
+  const { t: projectT } = useT("projects");
   return (status: string) => {
     switch (status) {
+      case "idle": return projectT(($) => $.tree.conversation.idle);
+      case "pending": return projectT(($) => $.tree.status.pending);
+      case "stale": return projectT(($) => $.tree.status.stale);
+      case "pruned": return projectT(($) => $.tree.status.pruned);
+      case "resource_waiting": return chatT(($) => $.resource_wait.title);
+      case "unknown": return chatT(($) => $.resource_wait.unknown);
       case "in_review":
         return t(($) => $.home.review);
       case "blocked":
@@ -120,6 +131,8 @@ const outline = (values: number[]) => {
 export function Band({ works, axis }: { works: Work[]; axis: Axis }) {
   const { t } = useT("workspace");
   const duration = useDuration();
+  const { t: chatT } = useT("chat");
+  const waits = works.flatMap((work) => waitIntervals(work, axis.now, axis.range));
   const { runs, jobs, text } = useMemo(() => {
     const all = works.flatMap((work) => spans(work, axis.now, axis.range));
     const split = (job: boolean) => all.filter((s) => s.job === job);
@@ -136,7 +149,8 @@ export function Band({ works, axis }: { works: Work[]; axis: Axis }) {
     };
   }, [works, axis, duration, t]);
   return (
-    <div role="img" aria-label={text} title={text} className="relative mx-3 h-8 border-r border-foreground/35">
+    <div role="img" aria-label={[text, waits.length ? chatT(($) => $.resource_wait.title) : ""].filter(Boolean).join(" · ")} title={text}
+      className={cn("relative mx-3 border-r border-foreground/35", waits.length ? "h-10" : "h-8")}>
       <Grid axis={axis} />
       {runs && (
         <span
@@ -149,11 +163,15 @@ export function Band({ works, axis }: { works: Work[]; axis: Axis }) {
           className={cn(
             stripes,
             "absolute inset-x-0 -scale-y-100 bg-muted-foreground/20 text-muted-foreground",
-            runs ? "bottom-0.5 h-[11px]" : "bottom-0.5 h-7 scale-y-100",
+            runs ? "top-[19px] h-[11px]" : "top-0.5 h-7 scale-y-100",
           )}
           style={{ clipPath: jobs }}
         />
       )}
+      {waits.map(({ wait, start, end }) => (
+        <span key={wait.id} className={cn(waitStripes, "absolute bottom-0.5 h-1.5 min-w-1 text-state-resource")}
+          style={placement(new Date(start).toISOString(), new Date(end).toISOString(), axis.now, axis.range)} />
+      ))}
     </div>
   );
 }
@@ -164,6 +182,9 @@ function Track({ work, axis }: { work: Work; axis: Axis }) {
   const label = useLabels();
   const duration = useDuration();
   const all = useMemo(() => spans(work, axis.now, axis.range), [work, axis]);
+  const waits = waitIntervals(work, axis.now, axis.range);
+  const waitLabel = useAgentWaitLabel();
+  const { t: chatT } = useT("chat");
   const lanes = useMemo(
     () => ({
       runs: stretches(all.filter((s) => !s.job), axis.range),
@@ -192,7 +213,7 @@ function Track({ work, axis }: { work: Work; axis: Axis }) {
       .filter(Boolean)
       .join(" · ");
   const marks = work.segments.filter((s) => s.kind !== "run");
-  const times = [...all.flatMap((s) => [s.start, s.end]), ...marks.map((s) => Date.parse(s.start))];
+  const times = [...all.flatMap((s) => [s.start, s.end]), ...waits.flatMap((s) => [s.start, s.end]), ...marks.map((s) => Date.parse(s.start))];
   const first = times.length ? Math.max(0, at(Math.min(...times))) : 100;
   const last = times.length ? at(Math.max(...times)) : 100;
   const open = !work.completed && work.status !== "cancelled";
@@ -202,13 +223,15 @@ function Track({ work, axis }: { work: Work; axis: Axis }) {
   const before = first >= 100 - last;
   const roomy = Math.max(first, 100 - last) > 32;
   return (
-    <div className="relative mx-3 h-9 border-r border-foreground/35">
+    <div className={cn("relative mx-3 border-r border-foreground/35", waits.length ? "h-12" : "h-9")}>
       <Grid axis={axis} />
       {!times.length && !work.jobs.some((job) => job.status !== "queued") && (
         <span className="absolute inset-0 flex items-center gap-3 text-caption text-muted-foreground">
           <span className="flex-1 border-t border-dashed" />
           {/* What is waiting has not run yet, so it has no bar. */}
-          {work.segments.length || work.jobs.length ? t(($) => $.home.queued) : t(($) => $.home.noRecord)}
+          {work.operation === "resource_waiting" ? chatT(($) => $.resource_wait.title)
+            : work.operation === "unknown" ? chatT(($) => $.resource_wait.unknown)
+              : work.segments.length || work.jobs.length ? t(($) => $.home.queued) : t(($) => $.home.noRecord)}
           <span className="flex-1 border-t border-dashed" />
         </span>
       )}
@@ -248,7 +271,7 @@ function Track({ work, axis }: { work: Work; axis: Axis }) {
           className={cn(
             stripes,
             "absolute min-w-1.5 rounded-sm bg-background text-muted-foreground",
-            both ? "bottom-1.5 h-2.5" : "top-2.5 h-4",
+            both ? "top-5 h-2.5" : "top-2.5 h-4",
             s.live && "text-info",
             s.failed && "text-destructive",
           )}
@@ -270,7 +293,7 @@ function Track({ work, axis }: { work: Work; axis: Axis }) {
               title={[job.hostname, job.workload, job.status].filter(Boolean).join(" · ")}
               className={cn(
                 "absolute flex h-5 min-w-2 items-center rounded focus-visible:ring-2 motion-safe:transition-[left,width] motion-safe:duration-300",
-                both ? "bottom-0.5" : "top-2",
+                both ? "top-4" : "top-2",
               )}
               style={jobPlace(start, end)}
             >
@@ -299,6 +322,11 @@ function Track({ work, axis }: { work: Work; axis: Axis }) {
           style={{ left: at(Date.parse(s.start)) + "%" }}
         />
       ))}
+      {waits.map(({ wait, start, end }) => (
+        <span key={wait.id} role="img" aria-label={waitLabel(wait)} title={[waitLabel(wait), axis.time.format(start) + "–" + axis.time.format(end)].join(" · ")}
+          className={cn(waitStripes, "absolute bottom-0.5 h-2 min-w-1.5 rounded-sm text-state-resource")}
+          style={placement(new Date(start).toISOString(), new Date(end).toISOString(), axis.now, axis.range)} />
+      ))}
       {total && roomy && (
         <span
           className="pointer-events-none absolute top-1/2 -translate-y-1/2 whitespace-nowrap bg-background px-2 text-caption tabular-nums text-muted-foreground"
@@ -316,6 +344,7 @@ function Details({ work, stamp }: { work: Work; stamp: Intl.DateTimeFormat }) {
   const label = useLabels();
   const { t } = useT("workspace");
   const { t: runtimes } = useT("runtimes");
+  const waitLabel = useAgentWaitLabel();
   const link = "flex min-h-9 items-center gap-2 rounded px-2 hover:bg-accent";
   const format = (date: string) =>
     Number.isFinite(Date.parse(date)) ? stamp.format(Date.parse(date)) : "";
@@ -346,6 +375,13 @@ function Details({ work, stamp }: { work: Work; stamp: Intl.DateTimeFormat }) {
           </span>
           {statusLabel(runtimes, job.status)} <ArrowUpRight className="size-4 shrink-0" />
         </AppLink>
+      ))}
+      {work.waits.map((wait) => (
+        <div key={wait.id} className="flex min-h-8 flex-wrap items-center gap-2 px-2 py-1 text-state-resource">
+          <Clock3 className="size-3.5" aria-hidden />
+          <span>{waitLabel(wait)}</span>
+          <span className="ml-auto">{format(wait.since ?? "")}{wait.until && " – " + format(wait.until)}</span>
+        </div>
       ))}
       {work.segments.map((s) => (
         <div
@@ -391,7 +427,8 @@ export function WorkLine({
     : paths.issueDetail(work.identifier || work.id);
   const live = work.jobs.find(isActiveJob);
   const percent = live && jobPercent(live);
-  const state = work.attention || (work.flags.active && !work.completed ? "in_progress" : work.status);
+  const state = work.operation;
+  const workflow = work.status;
   const latest = work.segments[0];
   const note = [
     work.identifier,
@@ -401,11 +438,11 @@ export function WorkLine({
     .filter(Boolean)
     .join(" · ");
   const line = useRef<HTMLDivElement>(null);
-  useChangeCue(line, [state, live?.status, work.segments.some(isRunning)].join());
+  useChangeCue(line, [workflow, work.related_attention, state, live?.status, work.segments.some(isRunning)].join());
   const hasDetails = !!(
     work.issues.some((i) => i.id !== work.id) ||
     work.jobs.length ||
-    work.segments.length
+    work.segments.length || work.waits.length
   );
   return (
     <li data-work-id={work.id}>
@@ -421,24 +458,33 @@ export function WorkLine({
           href={href}
           className="flex min-h-11 min-w-0 items-center gap-3 rounded pr-2"
         >
-          <span data-home-state className="shrink-0">
-            <StatusIcon
-              status={work.completed && !work.attention ? "done" : state}
-              className="size-4"
-            />
+          <span data-home-state={state} className="shrink-0">
+            {node && workflow === "proved" ? <CheckCircle2 aria-hidden className="size-4 text-success" />
+              : node && workflow === "refuted" ? <XCircle aria-hidden className="size-4 text-destructive" />
+                : <StatusIcon status={node && workflow === "running" ? "in_progress" : workflow} className="size-4" />}
           </span>
           <div className="min-w-0">
             <div className="truncate font-medium" title={work.title}>
               {work.title}
             </div>
-            <div className="truncate text-caption text-muted-foreground">
-              <span className="@min-[690px]:hidden">
-                {label(state)}
-                {percent !== undefined && " · " + Math.round(percent) + "%"}
-                {note && " · "}
+            <div className="flex min-w-0 items-baseline gap-1.5 text-caption text-muted-foreground">
+              <span data-home-workflow={workflow} className={cn("shrink-0", workflow === "blocked" && "font-medium text-destructive")}>{label(workflow)}</span>
+              <span className="min-w-0 truncate">
+                <span className="@min-[690px]:hidden">
+                  {label(state)}
+                  {percent !== undefined && " · " + Math.round(percent) + "%"}
+                  {note && " · "}
+                </span>
+                {note}
               </span>
-              {note}
             </div>
+            {work.related_attention && (
+              <div data-home-attention={work.related_attention} className="truncate text-caption text-muted-foreground"
+                title={t(($) => $.home.relatedAttention, { status: label(work.related_attention) })}>
+                {t(($) => $.home.relatedAttention, { status: label(work.related_attention) })}
+              </div>
+            )}
+            <ResourceWaitBadge rows={work.waits.filter((wait) => !wait.until)} />
           </div>
         </AppLink>
         <div className="col-span-2 row-start-2 @min-[690px]:col-span-1 @min-[690px]:row-start-auto">
@@ -447,7 +493,7 @@ export function WorkLine({
         <div
           className={cn(
             "hidden text-right text-caption tabular-nums @min-[690px]:block",
-            work.attention ? "text-foreground" : "text-muted-foreground",
+            state === "resource_waiting" ? "text-state-resource" : state === "running" ? "text-info" : "text-muted-foreground",
           )}
         >
           {label(state)}

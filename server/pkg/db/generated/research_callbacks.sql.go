@@ -12,9 +12,27 @@ import (
 )
 
 const listResearchCallbackRuns = `-- name: ListResearchCallbackRuns :many
-SELECT child.parent_issue_id AS target_id, t.id AS run_id, t.created_at,
+WITH targets AS (
+    SELECT i.id, i.workspace_id, i.project_id, i.assignee_id FROM issue i
+    WHERE i.workspace_id = $2 AND i.project_id = $3
+      AND i.id = ANY($4::uuid[]) AND i.assignee_type = 'agent'
+), received AS (
+    SELECT target.id AS target_id, d.issue_id, c.source_task_id, min(c.created_at) AS available_at
+    FROM targets target
+    JOIN decision_notice d ON d.workspace_id = target.workspace_id
+        AND d.recipient_issue_id = target.id AND d.recipient_agent_id = target.assignee_id
+    JOIN comment c ON c.id = d.comment_id AND c.workspace_id = target.workspace_id
+        AND c.issue_id = target.id AND c.source_task_id IS NOT NULL
+    WHERE EXISTS (
+        SELECT 1 FROM agent_task_queue receiver
+        WHERE receiver.issue_id = target.id AND receiver.agent_id = target.assignee_id
+          AND receiver.chat_session_id IS NULL AND c.id = ANY(receiver.delivered_comment_ids)
+    )
+    GROUP BY target.id, d.issue_id, c.source_task_id
+)
+SELECT target.id AS target_id, t.id AS run_id, t.created_at,
        t.dispatched_at, t.started_at, t.completed_at, t.runtime_id,
-       (SELECT min(c.created_at) FROM comment c
+       LEAST(received.available_at, (SELECT min(c.created_at) FROM comment c
         WHERE c.issue_id = target.id AND c.workspace_id = target.workspace_id
           AND c.research_wake_key = 'child:' || t.id::text
           AND EXISTS (
@@ -23,21 +41,26 @@ SELECT child.parent_issue_id AS target_id, t.id AS run_id, t.created_at,
                 AND receiver.chat_session_id IS NULL
                 AND (receiver.trigger_comment_id = c.id OR c.id = ANY(receiver.coalesced_comment_ids)
                      OR c.id = ANY(receiver.delivered_comment_ids))
-          ))::timestamptz AS available_at
-FROM issue target
-JOIN issue child ON child.parent_issue_id = target.id
-    AND child.workspace_id = target.workspace_id AND child.project_id = target.project_id
+          )))::timestamptz AS available_at
+FROM targets target
+JOIN issue child ON child.workspace_id = target.workspace_id AND child.project_id = target.project_id
+    AND child.id <> target.id
 JOIN agent_task_queue t ON t.issue_id = child.id AND t.chat_session_id IS NULL
-WHERE target.workspace_id = $1 AND target.project_id = $2
-  AND target.id = ANY($3::uuid[])
-  AND (t.created_at >= $4::timestamptz OR t.status IN ('queued','dispatched','waiting_local_directory','running','deferred'))
+LEFT JOIN received ON received.target_id = target.id AND received.issue_id = child.id
+    AND received.source_task_id = t.id
+WHERE (child.parent_issue_id = target.id OR EXISTS (
+    SELECT 1 FROM agent_task_queue delegator
+    WHERE delegator.id = t.delegated_from_task_id AND delegator.issue_id = target.id
+      AND delegator.agent_id = target.assignee_id AND delegator.chat_session_id IS NULL
+))
+  AND (t.created_at >= $1::timestamptz OR t.status IN ('queued','dispatched','waiting_local_directory','running','deferred'))
 `
 
 type ListResearchCallbackRunsParams struct {
+	Since       pgtype.Timestamptz `json:"since"`
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`
 	ProjectID   pgtype.UUID        `json:"project_id"`
 	TargetIds   []pgtype.UUID      `json:"target_ids"`
-	Since       pgtype.Timestamptz `json:"since"`
 }
 
 type ListResearchCallbackRunsRow struct {
@@ -51,14 +74,16 @@ type ListResearchCallbackRunsRow struct {
 	AvailableAt  pgtype.Timestamptz `json:"available_at"`
 }
 
-// Only explicit child handoffs have a stable run-to-callback identity and
-// transactional delivery. The consumer link verifies the intended agent.
+// Delegated node runs need not be issue children. Select the route before
+// looking at its outcome so unreturned work is also present during replay.
+// A queued child wake is consumable immediately. Decision notices require a
+// claim receipt, with the original comment time marking queue availability.
 func (q *Queries) ListResearchCallbackRuns(ctx context.Context, arg ListResearchCallbackRunsParams) ([]ListResearchCallbackRunsRow, error) {
 	rows, err := q.db.Query(ctx, listResearchCallbackRuns,
+		arg.Since,
 		arg.WorkspaceID,
 		arg.ProjectID,
 		arg.TargetIds,
-		arg.Since,
 	)
 	if err != nil {
 		return nil, err

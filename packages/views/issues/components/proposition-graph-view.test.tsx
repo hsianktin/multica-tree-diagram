@@ -555,3 +555,31 @@ it("keeps the Legend control accessible on a narrow tree and remembers the choic
   rerender(view("legend-a"));
   expect(button()).toHaveAttribute("aria-expanded", "true");
 });
+
+it("shows resource reasons and an accessible distinct glyph without replacing scientific status", () => {
+  const base = { workspace_id: "ws", project_id: "p", created_at: "2026-01-01", updated_at: "2026-01-01", status: "running" };
+  const tree = PropositionTreeSchema.parse({
+    nodes: [
+      { ...base, id: "root", relation_type: "ROOT", title: "Root" },
+      { ...base, id: "leaf", parent_node_id: "root", relation_type: "AND", title: "Leaf" },
+    ],
+    node_states: { root: "resource_waiting", leaf: "resource_waiting" },
+    issue_activity: [{ node_id: "leaf", issue_id: "i", binding: "direct", identifier: "R-1", title: "Estimate",
+      status: "in_progress", last_activity_at: base.created_at, comment_count: 0, run_count: 1,
+      resource_waits: [{ id: "wait", agent_id: "a", issue_id: "i", title: "Estimate", condition: { kind: "quota.available", provider: "codex", min_remaining: 20 } }],
+    }],
+  });
+  const view = (data: PropositionTree, unavailable = false) =>
+    <PropositionGraphView tree={data} stateUnavailable={unavailable} selectedId={null} onSelectNode={vi.fn()} />;
+  const { container, rerender } = renderWithI18n(view(tree));
+  const leaf = container.querySelector('[data-proposition-id="leaf"]')!;
+  expect(leaf).toHaveAttribute("data-status", "running");
+  expect(leaf).toHaveAttribute("data-work-state", "resource_waiting");
+  expect(leaf).toHaveAccessibleName(/Leaf · Resource waits.*quota.*20%/i);
+  expect(leaf.querySelector('[data-waiting-glyph="resource_waiting"]')).not.toBeNull();
+  rerender(view(tree, true));
+  expect(leaf).toHaveAttribute("data-work-state", "unknown");
+  rerender(view({ ...tree, live_runs: [{ node_id: "leaf", task_id: "t", agent_id: "a", run_status: "running" }] as PropositionTree["live_runs"] }));
+  expect(leaf).toHaveAttribute("data-work-state", "running");
+  expect(leaf).toHaveAccessibleName(/quota.*20%/i);
+});

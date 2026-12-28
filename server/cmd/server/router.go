@@ -1466,6 +1466,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// once the run ends, and the same task-scoped read backs the
 		// acceptance check and ISS-14/ISS-15's swimlane and bill.
 		r.Post("/tasks/{taskId}/telemetry", h.ReportTaskTelemetry)
+		r.Post("/tasks/{taskId}/cache-observation", h.ReportTaskCacheObservation)
 		r.Get("/tasks/{taskId}/telemetry", h.GetTaskRunTelemetry)
 		r.Post("/tasks/{taskId}/cancel-ack", h.AckTaskCancelled)
 		r.Post("/tasks/{taskId}/compute-callback", h.PostComputeCallback)
@@ -1992,6 +1993,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetProject)
 					r.Put("/", h.UpdateProject)
+					r.Post("/mode-preview", h.PreviewProjectMode)
 					r.Delete("/", h.DeleteProject)
 					r.Get("/files", h.ListProjectFiles)
 					r.Get("/files/pins", h.ListProjectFilePins)
@@ -2226,6 +2228,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/failures/by-agent", h.GetDashboardFailuresByAgent)
 			})
 
+			// Cache reuse predictions
+			r.Get("/api/cache/status", h.CacheStatus)
+
 			// Durable compute supervision
 			r.Get("/api/compute", h.ListCompute)
 			r.Post("/api/compute/jobs", h.SubmitCompute)
@@ -2293,6 +2298,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Post("/api/events", h.SubscribeEvent)
 			r.Get("/api/events", h.ListEventSubscriptions)
 			r.Get("/api/events/waiting", h.ListAgentWaitingEvents)
+			r.Patch("/api/events/waiting/{subscriptionId}", h.ManageAgentWaitingEvent)
+			r.Delete("/api/events/waiting/{subscriptionId}", h.ManageAgentWaitingEvent)
 			r.Get("/api/events/{subscriptionId}", h.GetEventSubscription)
 			r.Delete("/api/events/{subscriptionId}", h.CancelEventSubscription)
 

@@ -341,7 +341,9 @@ func (q *Queries) ListResearchActivity(ctx context.Context, arg ListResearchActi
 const listResearchRecoveryProjects = `-- name: ListResearchRecoveryProjects :many
 SELECT p.id, p.workspace_id, p.manager_issue_id, p.manager_agent_id, p.manager_assigned_by
 FROM project p
-WHERE p.mode = 'research' AND EXISTS (
+WHERE p.mode = 'research'
+AND (p.mode_changed_at IS NULL OR p.mode_changed_at <= now() - interval '15 minutes')
+AND EXISTS (
     SELECT 1 FROM research_issue_binding b WHERE b.workspace_id = p.workspace_id AND b.project_id = p.id
 )
 `
@@ -392,12 +394,14 @@ WITH RECURSIVE subtree(root_id, issue_id) AS (
 ), work AS (
     SELECT m.issue_id, i.status_changed_at,
            COALESCE(r.active, false)::boolean AS active_task,
+           COALESCE(r.running, false)::boolean AS running_task,
            r.last_run_at::timestamptz AS last_run_at,
            r.latest_task::uuid AS latest_task,
            r.latest_work_task::uuid AS latest_work_task
     FROM members m JOIN issue i ON i.id = m.issue_id AND i.workspace_id = $1
     CROSS JOIN LATERAL (
         SELECT bool_or(t.status IN ('queued', 'dispatched', 'waiting_local_directory', 'running', 'deferred')) AS active,
+               bool_or(t.status = 'running') AS running,
                max(GREATEST(t.created_at, t.started_at)) AS last_run_at,
                (array_agg(t.id ORDER BY t.created_at DESC, t.id DESC))[1] AS latest_task,
                (array_agg(t.id ORDER BY t.created_at DESC, t.id DESC) FILTER (
@@ -408,7 +412,7 @@ WITH RECURSIVE subtree(root_id, issue_id) AS (
         WHERE t.issue_id = m.issue_id AND t.chat_session_id IS NULL
     ) r
 )
-SELECT subtree.root_id, work.issue_id, work.status_changed_at, work.active_task, work.last_run_at, work.latest_task, work.latest_work_task FROM subtree JOIN work ON work.issue_id = subtree.issue_id
+SELECT subtree.root_id, work.issue_id, work.status_changed_at, work.active_task, work.running_task, work.last_run_at, work.latest_task, work.latest_work_task FROM subtree JOIN work ON work.issue_id = subtree.issue_id
 `
 
 type ListResearchSubtreeWorkParams struct {
@@ -421,6 +425,7 @@ type ListResearchSubtreeWorkRow struct {
 	IssueID         pgtype.UUID        `json:"issue_id"`
 	StatusChangedAt pgtype.Timestamptz `json:"status_changed_at"`
 	ActiveTask      bool               `json:"active_task"`
+	RunningTask     bool               `json:"running_task"`
 	LastRunAt       pgtype.Timestamptz `json:"last_run_at"`
 	LatestTask      pgtype.UUID        `json:"latest_task"`
 	LatestWorkTask  pgtype.UUID        `json:"latest_work_task"`
@@ -441,6 +446,7 @@ func (q *Queries) ListResearchSubtreeWork(ctx context.Context, arg ListResearchS
 			&i.IssueID,
 			&i.StatusChangedAt,
 			&i.ActiveTask,
+			&i.RunningTask,
 			&i.LastRunAt,
 			&i.LatestTask,
 			&i.LatestWorkTask,

@@ -143,6 +143,7 @@ func init() {
 	projectGetCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// project create
+	projectCreateCmd.Flags().String("mode", "", "Project mode: research or development")
 	projectCreateCmd.Flags().String("title", "", "Project title (required)")
 	projectCreateCmd.Flags().String("description", "", "Project description")
 	projectCreateCmd.Flags().String("status", "", "Project status")
@@ -193,13 +194,17 @@ func init() {
 	projectResourceRemoveCmd.Flags().String("output", "table", "Output format: table or json")
 
 	// project update
+	projectUpdateCmd.Flags().Bool("dry-run", false, "Preview the mode mapping without committing")
+	projectUpdateCmd.Flags().Bool("include-closed", false, "Map closed issues to research nodes")
+	projectUpdateCmd.Flags().Bool("create-missing-issues", false, "Create backlog issues for unlinked research nodes")
+	projectUpdateCmd.Flags().String("mode", "", "Project mode: research or development")
 	projectUpdateCmd.Flags().String("title", "", "New title")
 	projectUpdateCmd.Flags().String("description", "", "New description")
 	projectUpdateCmd.Flags().String("status", "", "New status")
 	projectUpdateCmd.Flags().String("priority", "", "New priority")
 	projectUpdateCmd.Flags().String("icon", "", "New icon (emoji)")
 	projectUpdateCmd.Flags().String("default-node-manager", "", "Research default node manager name or ID (pass empty string to clear)")
-	projectUpdateCmd.Flags().String("lead", "", "New lead name (member or agent)")
+	projectUpdateCmd.Flags().String("lead", "", "New lead name (member or agent); pass empty string to clear")
 	projectUpdateCmd.Flags().String("start-date", "", "New start date (calendar day, YYYY-MM-DD; pass empty string to clear)")
 	projectUpdateCmd.Flags().String("due-date", "", "New due date (calendar day, YYYY-MM-DD; pass empty string to clear)")
 	projectUpdateCmd.Flags().String("output", "json", "Output format: table or json")
@@ -251,7 +256,7 @@ func runProjectList(cmd *cobra.Command, _ []string) error {
 
 	fullID, _ := cmd.Flags().GetBool("full-id")
 	actors := loadActorDisplayLookup(ctx, client)
-	headers := []string{"ID", "TITLE", "STATUS", "LEAD", "CREATED"}
+	headers := []string{"ID", "TITLE", "STATUS", "MODE", "LEAD", "CREATED"}
 	rows := make([][]string, 0, len(projectsRaw))
 	for _, raw := range projectsRaw {
 		p, ok := raw.(map[string]any)
@@ -267,6 +272,7 @@ func runProjectList(cmd *cobra.Command, _ []string) error {
 			displayID(strVal(p, "id"), fullID),
 			strVal(p, "title"),
 			strVal(p, "status"),
+			strVal(p, "mode"),
 			lead,
 			created,
 		})
@@ -306,11 +312,12 @@ func runProjectGet(cmd *cobra.Command, args []string) error {
 	if output == "table" {
 		actors := loadActorDisplayLookup(ctx, client)
 		lead := formatLead(project, actors)
-		headers := []string{"ID", "TITLE", "STATUS", "LEAD", "MANAGER", "DESCRIPTION"}
+		headers := []string{"ID", "TITLE", "STATUS", "MODE", "LEAD", "MANAGER", "DESCRIPTION"}
 		rows := [][]string{{
 			strVal(project, "id"),
 			strVal(project, "title"),
 			strVal(project, "status"),
+			strVal(project, "mode"),
 			lead,
 			actors.actor("agent", strVal(project, "manager_agent_id")),
 			strVal(project, "description"),
@@ -337,6 +344,14 @@ func runProjectCreate(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	body := map[string]any{"title": title}
+	if cmd.Flags().Changed("mode") {
+		mode, _ := cmd.Flags().GetString("mode")
+		if mode != "development" && mode != "research" {
+			return fmt.Errorf("invalid project mode %q", mode)
+		}
+		body["mode"] = mode
+	}
+
 	if v, _ := cmd.Flags().GetString("description"); v != "" {
 		body["description"] = v
 	}
@@ -398,11 +413,12 @@ func runProjectCreate(cmd *cobra.Command, _ []string) error {
 
 	output, _ := cmd.Flags().GetString("output")
 	if output == "table" {
-		headers := []string{"ID", "TITLE", "STATUS"}
+		headers := []string{"ID", "TITLE", "STATUS", "MODE"}
 		rows := [][]string{{
 			strVal(result, "id"),
 			strVal(result, "title"),
 			strVal(result, "status"),
+			strVal(result, "mode"),
 		}}
 		cli.PrintTable(os.Stdout, headers, rows)
 		return nil
@@ -426,6 +442,14 @@ func runProjectUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	body := map[string]any{}
+	if cmd.Flags().Changed("mode") {
+		mode, _ := cmd.Flags().GetString("mode")
+		if mode != "development" && mode != "research" {
+			return fmt.Errorf("invalid project mode %q", mode)
+		}
+		body["mode"] = mode
+	}
+
 	if cmd.Flags().Changed("title") {
 		v, _ := cmd.Flags().GetString("title")
 		body["title"] = v
@@ -464,12 +488,14 @@ func runProjectUpdate(cmd *cobra.Command, args []string) error {
 	}
 	if cmd.Flags().Changed("lead") {
 		v, _ := cmd.Flags().GetString("lead")
-		aType, aID, resolveErr := resolveAssignee(ctx, client, v, memberOrAgentKinds)
-		if resolveErr != nil {
-			return fmt.Errorf("resolve lead: %w", resolveErr)
+		body["lead_type"], body["lead_id"] = nil, nil
+		if v != "" {
+			aType, aID, resolveErr := resolveAssignee(ctx, client, v, memberOrAgentKinds)
+			if resolveErr != nil {
+				return fmt.Errorf("resolve lead: %w", resolveErr)
+			}
+			body["lead_type"], body["lead_id"] = aType, aID
 		}
-		body["lead_type"] = aType
-		body["lead_id"] = aID
 	}
 	// Changed() (not "") so an explicit --start-date "" reaches the server as a
 	// clear, mirroring the issue update CLI.
@@ -482,24 +508,47 @@ func runProjectUpdate(cmd *cobra.Command, args []string) error {
 		body["due_date"] = v
 	}
 
+	for _, flag := range []string{"dry-run", "include-closed", "create-missing-issues"} {
+		if enabled, _ := cmd.Flags().GetBool(flag); enabled {
+			if body["mode"] == nil {
+				return fmt.Errorf("--%s requires --mode", flag)
+			}
+			body[strings.ReplaceAll(flag, "-", "_")] = true
+		}
+	}
 	if len(body) == 0 {
 		return fmt.Errorf("no fields to update; use flags like --title, --status, --priority, --description, --icon, --lead, --start-date, --due-date")
 	}
 
 	var result map[string]any
-	if err := client.PutJSON(ctx, "/api/projects/"+projectRef.ID, body, &result); err != nil {
+	if body["dry_run"] == true {
+		err = client.PostJSON(ctx, "/api/projects/"+projectRef.ID+"/mode-preview", body, &result)
+	} else {
+		err = client.PutJSON(ctx, "/api/projects/"+projectRef.ID, body, &result)
+	}
+	if err != nil {
 		return fmt.Errorf("update project: %w", err)
 	}
 
 	output, _ := cmd.Flags().GetString("output")
 	if output == "table" {
-		headers := []string{"ID", "TITLE", "STATUS"}
+		headers := []string{"ID", "TITLE", "STATUS", "MODE"}
 		rows := [][]string{{
 			strVal(result, "id"),
 			strVal(result, "title"),
 			strVal(result, "status"),
+			strVal(result, "mode"),
 		}}
 		cli.PrintTable(os.Stdout, headers, rows)
+		if mapping, ok := result["mode_mapping"].([]any); ok && len(mapping) > 0 {
+			mappingRows := make([][]string, 0, len(mapping))
+			for _, raw := range mapping {
+				if entry, ok := raw.(map[string]any); ok {
+					mappingRows = append(mappingRows, []string{strVal(entry, "action"), strVal(entry, "title"), strVal(entry, "issue"), strVal(entry, "node"), strVal(entry, "target"), strVal(entry, "reason")})
+				}
+			}
+			cli.PrintTable(os.Stdout, []string{"ACTION", "TITLE", "ISSUE", "NODE", "TARGET", "REASON"}, mappingRows)
+		}
 		return nil
 	}
 

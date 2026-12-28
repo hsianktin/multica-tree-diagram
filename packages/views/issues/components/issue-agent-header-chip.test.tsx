@@ -11,6 +11,7 @@ import { renderWithI18n } from "../../test/i18n";
 
 const mockState = vi.hoisted(() => ({
   tasks: [] as unknown[],
+  waits: [] as unknown[],
   taskMessagesOptions: vi.fn(),
   // Captures the props the chip passes to PopoverTrigger so a test can assert
   // the card is wired to open on hover, not only on click.
@@ -127,6 +128,7 @@ vi.mock("@tanstack/react-query", async () => {
       if (opts.queryKey?.[0] === "issues" && opts.queryKey?.[1] === "tasks") {
         return { data: mockState.tasks };
       }
+      if (opts.queryKey?.[2] === "agent-waiting-events") return { data: { rows: mockState.waits, partial: false } };
       return actual.useQuery(opts as Parameters<typeof actual.useQuery>[0]);
     },
   };
@@ -156,7 +158,7 @@ function newClient() {
 function renderChip(qc: QueryClient, issueId = "issue-1") {
   return renderWithI18n(
     <QueryClientProvider client={qc}>
-      <IssueAgentHeaderChip issueId={issueId} />
+      <IssueAgentHeaderChip wsId="ws-test" issueId={issueId} />
     </QueryClientProvider>,
   );
 }
@@ -183,6 +185,7 @@ beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
   mockState.tasks = [];
+  mockState.waits = [];
   mockState.triggerProps = undefined;
   listTaskMessages.mockReset();
   listTaskMessages.mockResolvedValue([]);
@@ -192,7 +195,7 @@ describe("IssueAgentHeaderChip", () => {
   it("shows the active agent name without event count or elapsed time", () => {
     mockState.tasks = [makeTask({})];
 
-    renderWithI18n(<IssueAgentHeaderChip issueId="issue-1" />);
+    renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />);
 
     expect(
       screen.getByRole("button", { name: "Walt is working" }),
@@ -206,7 +209,7 @@ describe("IssueAgentHeaderChip", () => {
   it("keeps the header popover card with active task rows", () => {
     mockState.tasks = [makeTask({ id: "task-running" })];
 
-    renderWithI18n(<IssueAgentHeaderChip issueId="issue-1" />);
+    renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />);
 
     expect(screen.getByTestId("agent-popover-content")).toBeInTheDocument();
     expect(screen.getByTestId("active-task-row")).toHaveTextContent(
@@ -237,7 +240,7 @@ describe("IssueAgentHeaderChip", () => {
     mockState.tasks = [];
     rerender(
       <QueryClientProvider client={qc}>
-        <IssueAgentHeaderChip issueId="issue-2" />
+        <IssueAgentHeaderChip wsId="ws-test" issueId="issue-2" />
       </QueryClientProvider>,
     );
 
@@ -269,7 +272,7 @@ describe("IssueAgentHeaderChip", () => {
     ];
     rerender(
       <QueryClientProvider client={qc}>
-        <IssueAgentHeaderChip issueId="issue-2" />
+        <IssueAgentHeaderChip wsId="ws-test" issueId="issue-2" />
       </QueryClientProvider>,
     );
 
@@ -281,7 +284,7 @@ describe("IssueAgentHeaderChip", () => {
   it("opens the activity card on hover, not only on click", () => {
     mockState.tasks = [makeTask({})];
 
-    renderWithI18n(<IssueAgentHeaderChip issueId="issue-1" />);
+    renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />);
 
     // Base UI gates hover-to-open on `openOnHover` on the trigger. Without it
     // the chip would be click-only, which is the behavior MUL-3507 replaces.
@@ -298,7 +301,7 @@ describe("IssueAgentHeaderChip", () => {
       makeTask({ id: "task-2", agent_id: "agent-2" }),
     ];
 
-    renderWithI18n(<IssueAgentHeaderChip issueId="issue-1" />);
+    renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />);
 
     expect(
       screen.getByRole("button", { name: "2 agents working" }),
@@ -311,7 +314,7 @@ describe("IssueAgentHeaderChip", () => {
   it("uses the requested Chinese single-agent copy", () => {
     mockState.tasks = [makeTask({})];
 
-    renderWithI18n(<IssueAgentHeaderChip issueId="issue-1" />, {
+    renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />, {
       locale: "zh-Hans",
     });
 
@@ -334,8 +337,32 @@ describe("IssueAgentHeaderChip", () => {
       }),
     ];
 
-    renderWithI18n(<IssueAgentHeaderChip issueId="issue-1" />);
+    renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />);
 
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
+});
+
+it("displays an independent resource wait while a run is working and after it settles", () => {
+  const row = { id: "wait", agent_id: "agent-1", issue_id: "issue-1", title: "Issue", condition: { kind: "quota.available", provider: "codex", min_remaining: 20 } };
+  mockState.waits = [row];
+  mockState.tasks = [makeTask({})];
+  const { rerender } = renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />);
+  expect(screen.getByText("Resource waits")).toBeVisible();
+  expect(screen.getByText("Walt is working")).toBeVisible();
+  expect(screen.getByRole("img", { name: /quota.*20%/i })).toBeVisible();
+  mockState.tasks = [];
+  rerender(<IssueAgentHeaderChip key="settled" wsId="ws-test" issueId="issue-1" />);
+  expect(screen.getByText("Resource waits")).toBeVisible();
+  expect(screen.queryByText("Walt is working")).not.toBeInTheDocument();
+  mockState.waits = [];
+  rerender(<IssueAgentHeaderChip key="resumed" wsId="ws-test" issueId="issue-1" />);
+  expect(screen.queryByText("Resource waits")).not.toBeInTheDocument();
+});
+
+it("keeps the task actions for a resource-blocked directory lock", () => {
+  mockState.tasks = [makeTask({ status: "waiting_local_directory" })];
+  renderWithI18n(<IssueAgentHeaderChip wsId="ws-test" issueId="issue-1" />);
+  expect(screen.getByRole("button", { name: /Resource waits.*local directory/i })).toBeVisible();
+  expect(screen.getByTestId("active-task-row")).toHaveTextContent(LIVE_TASK_ID);
 });

@@ -13,6 +13,11 @@ Projects are durable context containers. Resources attached to a project can aff
 
 ```bash
 multica project list --output json
+multica project create --title "<title>" --mode research --output json
+multica project update <project-id> --mode research --dry-run
+multica project update <project-id> --mode research
+multica project update <project-id> --mode development --dry-run
+multica project update <project-id> --mode development
 multica project get <project-id> --output json
 multica project resource list <project-id> --output json
 ```
@@ -92,6 +97,8 @@ multica project resource update <project-id> <resource-id> --ref <branch-or-sha>
 multica project resource remove <project-id> <resource-id> --output json
 ```
 
+Project list and get show the current mode. Run `--dry-run` before changing it; the response includes `mode_mapping` entries with the action and skip reason. Development to Research creates one independent SUBSET node for each open top-level issue, while routine children inherit their nearest linked ancestor. Use `--include-closed` to include completed or cancelled issues as pending nodes. Research to Development retains nodes and verdicts and restores issue parents where they are unset. Use `--create-missing-issues` to give unlinked nodes backlog issues, excluding the automatic default root. Mode changes do not dispatch agents. Untouched imported issues appear in the bounded idle-node digest until post-conversion activity makes them eligible for individual stall notices.
+
 `--execution-mode` decides how tasks share a `local_directory`. `in_place` (default) runs the agent in the user's
 directory, one task at a time; a second task waits in `waiting_local_directory`. `worktree` gives each task its own
 git worktree of that repo, so tasks run concurrently and each delivers its work as an `agent/<agent>/<task>` branch
@@ -165,7 +172,7 @@ Only managers create nodes. Among agents, `tree create` is limited to the projec
 
 A tree issue can report `stalled: true` with `stalled_reason` of `never_started`, `idle_without_handoff`, `compute_heartbeat_stale`, or `compute_callback_missed`. The server checks active runs and compute throughout the issue subtree before flagging ordinary inactivity. For a compute alert, inspect the job and the owner issue before starting another run. The project or branch manager receives a deduplicated system wake.
 
-A node keeps the status `running` from its first run until its verdict, whether or not anyone works on it. `node_states` in `tree list` gives the current state of each open node, and `work_state` that of each open issue: `running` (an unfinished agent run or compute job on it or below it), `idle` (open with neither), `review`, `blocked`, and `backlog` for issues or `pending` for nodes not started. A node is `blocked` only when every open issue on it is. Use `multica project tree issues <project>` to list idle and blocked issues with their node, assignee and last run. `--state` selects other states and `--node` one node. `nodes_without_open_issues` lists open nodes that have nothing left to resume. Every five minutes the server checks for nodes, other than roots, idle for at least 15 minutes and lists them in the project manager's main conversation, which starts a manager run. It waits while the manager is working and for 15 minutes after its turn, skips paused and closed projects, and repeats a node still idle after 2 to 24 hours. Resume or conclude the node, or set its issue to `blocked`, to stop the reminder.
+A node keeps the status `running` from its first run until its verdict, whether or not anyone works on it. `node_states` in `tree list` gives the current state of each open node, and `work_state` that of each open issue: `running` (an executing agent run or compute job on it or below it), `resource_waiting` (a scoped quota, runtime, Compute or other resource wait), `queued` (pending execution or ordinary retry), `idle` (open with no such work), `review`, `blocked`, and `backlog` for issues or `pending` for nodes not started. A node is `blocked` only when every open issue on it is. Use `multica project tree issues <project>` to list idle and blocked issues with their node, assignee and last run. `--state` selects other states and `--node` one node. `nodes_without_open_issues` lists open nodes that have nothing left to resume. Every five minutes the server checks for nodes, other than roots, idle for at least 15 minutes and lists them in the project manager's main conversation, which starts a manager run. It waits while the manager is working and for 15 minutes after its turn, skips paused and closed projects, and repeats a node still idle after 2 to 24 hours. Running, resource waiting and queued states take precedence in that order. Visible wait reasons are in `issue_activity[].resource_waits`. Resume or conclude the node, register a genuine resource wait, or set its issue to `blocked`, to stop the reminder.
 
 Read `issue_activity` in `tree list` for issue status, parent, stage, comments, latest run, active task IDs and active compute jobs. An unfinished (queued, starting or running) compute job keeps its owner issue's node on the Active Front and in `live_runs` (with `job_id`) even after the submitting agent exits; the node counts once however many agents and jobs work on it. An empty Active Front can still mean a quiet worker past the activity window. Check both `active_task_ids` and `active_jobs` before dispatch. `this_run_task_id` marks your own execution (this run), which matches `MULTICA_TASK_ID`. Other active task IDs and active compute jobs are separate work. If either shows work in progress, identify that work and check its status. On a launch conflict refresh the tree before deciding what to do. Active jobs include progress when reported. Open a job from its node, Project Activity or the workspace status bar for details. Project Activity also shows jobs finished in the past 24 hours.
 

@@ -28,6 +28,7 @@ export function ProjectTreeConversation({
   tree,
   workStatus,
   workState,
+  resourceWaits,
   conversationRequest = 0,
   focusComposer = false,
   onComposerFocused,
@@ -48,6 +49,7 @@ export function ProjectTreeConversation({
   tree: PropositionTree;
   workStatus?: NodeWork["status"];
   workState?: string;
+  resourceWaits?: import("@multica/core/api/schemas").AgentWaitingEvent[];
   /** Each change reopens the Node conversation tab for the current node. */
   conversationRequest?: number;
   focusComposer?: boolean;
@@ -198,7 +200,7 @@ export function ProjectTreeConversation({
             {conversation}
           </TabsContent>
           <TabsContent value="overview" className="min-h-0 overflow-y-auto p-3">
-            <ProjectNodeOverview node={node} workStatus={workStatus} workState={workState} hasProof={!!tree.proofs?.[node.id]} draft={summaries[node.id]}
+            <ProjectNodeOverview node={node} workStatus={workStatus} workState={workState} resourceWaits={resourceWaits} hasProof={!!tree.proofs?.[node.id]} draft={summaries[node.id]}
               onDraft={(value) => setSummaries((current) => ({ ...current, [node.id]: value }))} />
             <ProjectNodeProof key={`proof:${node.id}`} node={node} tree={tree} onOpenNode={onOpenReference} />
             <ProjectNodeReferences key={`references:${node.id}`} node={node} tree={tree} onOpenNode={onOpenReference} />

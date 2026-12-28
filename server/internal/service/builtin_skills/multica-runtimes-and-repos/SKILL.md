@@ -165,3 +165,7 @@ scheduled description overrides the issue's automatic assignee-start behavior.
 
 Existing invoke permissions, runtime-health and queue-slot checks still apply.
 Actual execution can be later if the runtime is offline or busy.
+
+## Inspect cache reuse predictions
+
+`multica cache status` reads workspace model posteriors and accessible conversation predictions. Use `--issue <UUID-or-identifier>` or `--session <session-key-or-chat-UUID>` to narrow the conversation list. The estimated event is a subsequent request reading at least half its input from cache. A forecast contains the posterior mean, 90% credible interval and probability that the underlying reuse chance exceeds one half. The interval and confidence derive from the posterior grid. Running sessions, known next fresh sessions, compaction after the last measured request, missing session pointers, and unknown request boundaries have no forecast. A completed first task or a completed task that compacted or changed models still has a forecast when its last measured request is trustworthy. A route with zero observations is marked prior-only. This command does not start an agent or warm its cache.

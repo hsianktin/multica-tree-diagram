@@ -304,6 +304,17 @@ var concurrentIndexCleanups = map[string]string{
 	"516_proposition_proof_identity_index":                      "proposition_proof_identity_idx",
 	"518_issue_progress_follow_identity":                        "issue_progress_follow_identity",
 	"519_issue_progress_milestone_identity":                     "issue_progress_milestone_identity",
+	"523_project_file_pin_label":                                "project_file_pin_label",
+	"524_workspace_status_activity":                             "activity_log_workspace_status_time",
+	"526_conversation_file_pin_label":                           "conversation_file_pin_label",
+	"529_event_subscription_id":                                 "event_subscription_id_idx",
+	"530_event_subscription_due":                                "event_subscription_due_idx",
+	"531_event_subscription_scope":                              "event_subscription_scope_idx",
+	"532_compute_event_identity":                                "compute_event_identity_idx",
+	"533_event_subscription_resource":                           "event_subscription_resource_idx",
+	"535_event_compute_host_identity":                           "event_compute_host_identity_idx",
+	"537_task_cache_observation_task":                           "task_cache_observation_task_idx",
+	"538_task_cache_observation_session":                        "task_cache_observation_session_idx",
 	// ISS-13 run telemetry spans (470-475). Every index is built CONCURRENTLY on
 	// a table the daemon writes continuously, so an interrupted build must not
 	// be mistaken for a successful one on retry.

@@ -22,6 +22,7 @@ function isQueuedTaskStatus(status: AgentTask["status"]) {
   return (
     status === "queued" ||
     status === "dispatched" ||
+    status === "deferred" ||
     status === "waiting_local_directory"
   );
 }
@@ -47,7 +48,7 @@ export function selectIssueTasks(
   const running: AgentTask[] = [];
   const queued: AgentTask[] = [];
   for (const task of snapshot) {
-    if (task.issue_id !== issueId) continue;
+    if (task.issue_id !== issueId || task.chat_session_id) continue;
     if (task.status === "running") running.push(task);
     else if (isQueuedTaskStatus(task.status)) queued.push(task);
   }
@@ -60,7 +61,7 @@ export function deriveIssueSurfaceActivity(
   const activityByIssueId = new Map<string, IssueActivityState>();
 
   for (const task of tasks) {
-    if (!task.issue_id) continue;
+    if (!task.issue_id || task.chat_session_id) continue;
     if (task.status !== "running" && !isQueuedTaskStatus(task.status)) {
       continue;
     }

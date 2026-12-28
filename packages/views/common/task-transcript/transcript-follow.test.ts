@@ -35,6 +35,27 @@ describe("createLiveEndFollow", () => {
     expect(follow.isFollowing()).toBe(true);
   });
 
+  it("confirms a scroll whose own rows change the content height", () => {
+    // Regression: rows mounted by the scroll measured 3px taller than their
+    // estimate, so the distance grew by 653px for a 650px wheel claim and the
+    // reader was pinned back on every notch.
+    const { follow, tick } = makeFollow();
+    tick(1000);
+    follow.input(650);
+    tick(30);
+    expect(follow.onScroll(653, 3)).toBe(false);
+    expect(follow.isFollowing()).toBe(false);
+  });
+
+  it("does not credit content growth to the reader", () => {
+    const { follow, tick } = makeFollow();
+    tick(1000);
+    expect(follow.onScroll(500, 500)).toBe(true);
+    follow.input(30);
+    expect(follow.onScroll(500, 200)).toBe(true);
+    expect(follow.isFollowing()).toBe(true);
+  });
+
   it("a system shift after a confirmed scroll is pinned, not treated as continued motion", () => {
     // Regression: confirming a small scroll opened a motion window that any
     // same-direction displacement could extend, so a prepend landing inside it

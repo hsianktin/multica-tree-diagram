@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { isTaskMessageTaskId, taskMessagesOptions } from "@multica/core/chat/queries";
 import { agentWaitingEventsOptions } from "@multica/core/agents";
 import type { AgentWaitingEvent } from "@multica/core/api/schemas";
-import { ConversationWait, WaitingDataNotice } from "../../common/agent-waiting-events";
+import { ConversationWait, WaitingActions, WaitingDataNotice } from "../../common/agent-waiting-events";
 import type { AgentTask } from "@multica/core/types";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { ChatProcessSteps } from "../../chat/components/chat-process-steps";
@@ -39,6 +39,7 @@ function LiveRun({ task, wait }: { task: AgentTask; wait?: AgentWaitingEvent }) 
         {getActorName("agent", task.agent_id)}
       </div>
       {middle.length > 0 && <ChatProcessSteps items={middle} isStreaming phase="streaming" />}
+      {wait && <WaitingActions row={wait} />}
       <TaskStatusPill pendingTask={task} taskMessages={messages ?? []} availability={undefined} wait={wait} scheduled={task.status === "deferred" && !task.parent_task_id && !wait} />
     </li>
   );

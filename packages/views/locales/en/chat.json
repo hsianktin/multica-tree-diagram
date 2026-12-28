@@ -207,6 +207,15 @@
     "offline": "{{name}} is offline — your message will be delivered when they're back."
   },
   "resource_wait": {
+    "priority": "Priority",
+    "cancel": "Cancel wait",
+    "cancel_all": "Cancel all manageable waits",
+    "confirm_cancel": "Cancel this waiting event?",
+    "confirm_all": "Cancel all {{count}} manageable waiting events?",
+    "action_failed": "Unable to complete the action. Refresh and try again.",
+    "directory_locked": "Directory lock cannot be managed.",
+    "unknown": "Waiting status unknown",
+    "queued": "Queued / retrying",
     "unavailable": "Waiting status temporarily unavailable; displayed waits may be outdated.",
     "partial": "Some waiting records could not be read.",
     "longest": "Longest {{duration}}",

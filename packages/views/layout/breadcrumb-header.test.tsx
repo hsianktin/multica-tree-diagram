@@ -43,6 +43,9 @@ it("reserves Electron's menu and window controls as the detail pane resizes", as
   expect(header.style.paddingRight).toContain(", 121px)");
   resizeTo(window.innerWidth);
   expect(header.style.paddingRight).toContain(", 161px)");
+  // A preview sliding in is measured while it is still past the window edge.
+  resizeTo(window.innerWidth + 400);
+  expect(header.style.paddingRight).toContain(", 161px)");
   await act(async () => {
     root.classList.add("mc-fullscreen");
   });

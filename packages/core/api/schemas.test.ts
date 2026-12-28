@@ -15,6 +15,7 @@ import {
   EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE,
   AgentTaskListSchema,
   AgentWaitingEventsSchema,
+  WaitingMutationSchema,
   AutopilotQuotaUsageSchema,
   AutopilotRunSchema,
   FALLBACK_AUTOPILOT_RUN,
@@ -2029,4 +2030,14 @@ describe("issue status catalog schemas", () => {
 
 it("rejects incomplete token breakdowns instead of inventing counts", () => {
   expect(DashboardTokensSchema.safeParse([{ agent_id: "a", input_tokens: "bad" }]).success).toBe(false);
+});
+
+ describe("WaitingMutationSchema", () => {
+  it("rejects malformed mutation responses", () => {
+    expect(WaitingMutationSchema.safeParse({ id: 1 }).success).toBe(false);
+    const malformed = AgentWaitingEventsSchema.parse([{id:"wait",agent_id:"agent",issue_id:"issue",condition:{kind:"retry"},source:"unknown",priority:8,can_manage:"true"}]);
+    expect(malformed.rows[0]).toMatchObject({source:undefined,priority:undefined,can_manage:undefined});
+    expect(WaitingMutationSchema.safeParse({}).success).toBe(false);
+    expect(WaitingMutationSchema.safeParse({ id: "00000000-0000-4000-8000-000000000001" }).success).toBe(true);
+  });
 });

@@ -25,13 +25,15 @@ func init() {
 	f.String("issue", "", "Destination issue (human credential)")
 	f.String("chat-session", "", "Destination chat session UUID (human credential)")
 	f.String("agent", "", "Destination agent UUID (human credential, issue only)")
+	f.String("priority", "", "Priority: urgent, high, medium, low or none")
 	f.String("expires-at", "", "Expiry in RFC3339")
 	f.String("idempotency-key", "", "Key for safe registration retry")
 	eventCmd.AddCommand(subscribe,
-		&cobra.Command{Use: "list", Short: "List your own registered subscriptions (latest 200)", Args: cobra.NoArgs, RunE: runEventRead},
-		&cobra.Command{Use: "waiting", Short: "List visible current resource waits and retry reasons (read-only)", Args: cobra.NoArgs, RunE: runEventRead},
+		&cobra.Command{Use: "list", Short: "List visible waiting events", Args: cobra.NoArgs, RunE: runEventRead},
+		&cobra.Command{Use: "waiting", Short: "List visible current resource waits and retry reasons", Args: cobra.NoArgs, RunE: runEventRead},
 		&cobra.Command{Use: "status <subscription-id>", Short: "Show condition, evidence, outcome and continuation task ID", Args: cobra.ExactArgs(1), RunE: runEventRead},
-		&cobra.Command{Use: "cancel <subscription-id>", Short: "Cancel a still-waiting subscription; does not cancel a queued task", Args: cobra.ExactArgs(1), RunE: runEventRead})
+		&cobra.Command{Use: "cancel <subscription-id>", Short: "Cancel a still-waiting event or retry", Args: cobra.ExactArgs(1), RunE: runEventRead},
+		&cobra.Command{Use: "priority <event-id> <priority>", Short: "Change waiting event priority", Args: cobra.ExactArgs(2), RunE: runEventRead})
 }
 
 func runEventSubscribe(cmd *cobra.Command, args []string) error {
@@ -61,7 +63,7 @@ func runEventSubscribe(cmd *cobra.Command, args []string) error {
 	}
 	body := map[string]any{"condition": condition}
 	for _, flag := range []struct{ cli, wire string }{
-		{"issue", "issue_id"}, {"chat-session", "chat_session_id"}, {"agent", "agent_id"}, {"expires-at", "expires_at"}, {"idempotency-key", "idempotency_key"},
+		{"issue", "issue_id"}, {"chat-session", "chat_session_id"}, {"agent", "agent_id"}, {"expires-at", "expires_at"}, {"idempotency-key", "idempotency_key"}, {"priority", "priority"},
 	} {
 		if value, _ := cmd.Flags().GetString(flag.cli); value != "" {
 			body[flag.wire] = value
@@ -82,14 +84,18 @@ func runEventRead(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(cmd.Context())
 	defer cancel()
 	path := "/api/events"
-	if cmd.Name() == "waiting" {
+	if cmd.Name() == "waiting" || cmd.Name() == "list" {
 		path += "/waiting"
+	} else if cmd.Name() == "cancel" || cmd.Name() == "priority" {
+		path += "/waiting/" + url.PathEscape(args[0])
 	} else if len(args) > 0 {
 		path += "/" + url.PathEscape(args[0])
 	}
 	var result any
 	if cmd.Name() == "cancel" {
 		err = client.DeleteJSONResponse(ctx, path, &result)
+	} else if cmd.Name() == "priority" {
+		err = client.PatchJSON(ctx, path, map[string]string{"priority": args[1]}, &result)
 	} else {
 		err = client.GetJSON(ctx, path, &result)
 	}

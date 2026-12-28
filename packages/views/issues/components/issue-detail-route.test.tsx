@@ -127,7 +127,7 @@ describe("useCanonicalIssueUrl", () => {
 
 describe("parseCommentHighlightHash", () => {
   it.each([
-    ["#comment-02b02814-f098-7309-8286-0b249c66884d", "02b02814-f098-7309-8286-0b249c66884d"],
+    ["#comment-02b00000-0000-7000-8000-000000000005", "02b00000-0000-7000-8000-000000000005"],
     ["#comment-comment_7", "comment_7"],
     ["#activity", undefined],
     ["#comment-", undefined],

@@ -1,6 +1,7 @@
 import { parseWorkspaceProgress, type ProgressWindow } from "../workspace/progress";
 import { parseProjectCoordination, type CoordinationWindow } from "../projects/coordination";
 import { z } from "zod";
+import { CachePredictionSchema, decompressCachePredictionGrids, type CachePredictionSnapshot } from "./cache-prediction-schema";
 import { ProjectTelemetryBillingSchema, type ProjectTelemetryBilling } from "./project-telemetry-billing-schema";
 import { configStore } from "../config";
 import type {
@@ -251,6 +252,7 @@ import {
   AgentQuotaResponseSchema,
   AgentTaskListSchema,
   AgentWaitingEventsSchema,
+  WaitingMutationSchema,
   type AgentWaitingEventsSnapshot,
   AttachmentResponseSchema,
   CancelTaskResponseSchema,
@@ -2491,6 +2493,14 @@ export class ApiClient {
     return this.fetch(`/api/agents/${agentId}/tasks`);
   }
 
+  async manageWaitingEvent(id: string, priority?: "urgent" | "high" | "medium" | "low" | "none") {
+    const endpoint = `/api/events/waiting/${encodeURIComponent(id)}`;
+    const raw = await this.fetch(endpoint, priority === undefined ? { method: "DELETE" } : { method: "PATCH", body: JSON.stringify({ priority }) });
+    const result = parseWithFallback<{ id: string } | null>(raw, WaitingMutationSchema, null, { endpoint });
+    if (!result || result.id !== id) throw new Error("Invalid waiting event response");
+    return result;
+  }
+
   async getAgentWaitingEvents() {
     const raw = await this.fetch("/api/events/waiting");
     const snapshot = parseWithFallback<AgentWaitingEventsSnapshot | null>(raw, AgentWaitingEventsSchema, null, {
@@ -2560,6 +2570,17 @@ export class ApiClient {
       signal,
     });
     return parseWorkspaceProgress(raw);
+  }
+
+  /** Workspace cache posteriors and accessible session predictions. */
+  async getCachePredictions(scope: { issue?: string; session?: string } = {}): Promise<CachePredictionSnapshot> {
+    const params = new URLSearchParams();
+    if (scope.issue) params.set("issue", scope.issue);
+    if (scope.session) params.set("session", scope.session);
+    const raw = await this.fetch<unknown>(`/api/cache/status?${params.toString()}`);
+    return parseWithFallback<CachePredictionSnapshot>(await decompressCachePredictionGrids(raw), CachePredictionSchema,
+      { as_of: "", gap_basis: "", measured_gap_bounds_seconds: [], models: [], sessions: [] },
+      { endpoint: "GET /api/cache/status" });
   }
 
   /**
@@ -4158,6 +4179,15 @@ export class ApiClient {
       body: JSON.stringify(data),
     });
     return this.parseProject(raw, "POST /api/projects");
+  }
+
+  async previewProjectMode(id: string, mode: NonNullable<Project["mode"]>): Promise<Project> {
+    const result = this.parseProject(await this.fetch<unknown>(`/api/projects/${id}/mode-preview`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }), "POST /api/projects/:id/mode-preview");
+    if (!result.mode_mapping || result.mode !== mode) throw new Error("Invalid project mode preview");
+    return result;
   }
 
   async updateProject(id: string, data: UpdateProjectRequest): Promise<Project> {

@@ -195,12 +195,22 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 	if err = lockEvents(ctx, tx); err != nil {
 		return false, err
 	}
-	s, err := scanEvent(tx.QueryRow(ctx, "SELECT "+eventFields+" FROM event_subscription WHERE status='waiting' AND next_check_at<=now() ORDER BY next_check_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"))
+	s, err := scanEvent(tx.QueryRow(ctx, "SELECT "+eventFields+" FROM event_subscription WHERE status='waiting' AND next_check_at<=now() ORDER BY LEAST(4, COALESCE(priority,2) + priority_bypasses) DESC,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	commitFinished := func() error {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		h.publishEventWaitingChanged(s)
+		return nil
+	}
+	if !s.Priority.Valid {
+		s.Priority = pgtype.Int4{Int32: 2, Valid: true}
 	}
 	now := time.Now()
 	// A failed queue insert (for example a concurrent ordinary enqueue) rolls
@@ -225,7 +235,7 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 		if err != nil {
 			return false, err
 		}
-		return true, tx.Commit(ctx)
+		return true, commitFinished()
 	}
 	q := h.Queries.WithTx(tx)
 	ws := uuidToString(s.WorkspaceID)
@@ -241,7 +251,7 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 		if err = finishEvent(ctx, tx, s.ID, "unavailable", map[string]any{"reason": "destination authorization or agent removed"}, pgtype.UUID{}); err != nil {
 			return false, err
 		}
-		return true, tx.Commit(ctx)
+		return true, commitFinished()
 	}
 	var issue db.Issue
 	var chat db.ChatSession
@@ -260,7 +270,7 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 		if err = finishEvent(ctx, tx, s.ID, "unavailable", map[string]any{"reason": "conversation removed or inaccessible"}, pgtype.UUID{}); err != nil {
 			return false, err
 		}
-		return true, tx.Commit(ctx)
+		return true, commitFinished()
 	}
 	if err != nil {
 		return false, err
@@ -289,7 +299,7 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 			if err = finishEvent(ctx, tx, s.ID, "unavailable", map[string]any{"reason": "watched runtime removed or inaccessible"}, pgtype.UUID{}); err != nil {
 				return false, err
 			}
-			return true, tx.Commit(ctx)
+			return true, commitFinished()
 		}
 		if h.eventRuntimeOnline(ctx, runtime, now) {
 			evidence = map[string]any{"runtime_id": s.Condition.RuntimeID, "online": true, "observed_at": now}
@@ -327,33 +337,24 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 			if err = finishEvent(ctx, tx, s.ID, "unavailable", map[string]any{"reason": "job owner no longer accessible"}, pgtype.UUID{}); err != nil {
 				return false, err
 			}
-			return true, tx.Commit(ctx)
+			return true, commitFinished()
 		}
 		evidence = map[string]any{"job_id": s.Condition.JobID, "terminal_state": status, "observed_at": observed}
 		if s.Condition.TerminalState != "" && s.Condition.TerminalState != status {
 			if err = finishEvent(ctx, tx, s.ID, "unavailable", evidence, pgtype.UUID{}); err != nil {
 				return false, err
 			}
-			return true, tx.Commit(ctx)
+			return true, commitFinished()
 		}
 		if existingWake.Valid {
 			if err = finishEvent(ctx, tx, s.ID, "queued", evidence, existingWake); err != nil {
 				return false, err
 			}
-			return true, tx.Commit(ctx)
+			return true, commitFinished()
 		}
 	}
 	if evidence == nil {
 		return true, tx.Commit(ctx)
-	}
-	if s.Condition.Kind == "compute.capacity" || s.Condition.Kind == "quota.available" {
-		var recent bool
-		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM event_subscription WHERE resource_key=$1 AND status='queued' AND finished_at>now()-make_interval(secs=>$2))", s.ResourceKey, eventResourceCooldown.Seconds()).Scan(&recent); err != nil {
-			return false, err
-		}
-		if recent {
-			return true, tx.Commit(ctx)
-		}
 	}
 	// Keep ready work waiting through an offline destination. Otherwise the
 	// ordinary runtime sweeper can retire a queued task before it reconnects.
@@ -389,12 +390,79 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 			if err = finishEvent(ctx, tx, s.ID, "unavailable", map[string]any{"reason": "source task no longer exists"}, pgtype.UUID{}); err != nil {
 				return false, err
 			}
-			return true, tx.Commit(ctx)
+			return true, commitFinished()
+		}
+	}
+	bypass := func() error {
+		if _, err := tx.Exec(ctx, "UPDATE event_subscription SET priority_bypasses=LEAST(4,priority_bypasses+1) WHERE id=$1", s.ID); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	// Due retries and subscriptions share the same resource ordering. The retry
+	// promotion path reciprocally defers to higher-ranked due subscriptions.
+	if s.Condition.Kind == "quota.available" || s.Condition.Kind == "runtime.online" {
+		var higherRetry bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(
+          SELECT 1 FROM agent_task_queue retry
+          JOIN agent_task_queue failed ON failed.id=COALESCE(retry.retry_of_task_id,retry.parent_task_id)
+          JOIN agent_runtime runtime ON runtime.id=retry.runtime_id
+          WHERE retry.status='deferred' AND retry.fire_at<=now()
+            AND (retry.retry_of_task_id IS NOT NULL OR (retry.attempt>1 AND retry.parent_task_id IS NOT NULL))
+            AND runtime.status='online' AND COALESCE(runtime.last_seen_at,runtime.updated_at)>=now()-make_interval(secs=>$4)
+            AND CASE
+              WHEN failed.failure_reason IN ('runtime_offline','runtime_recovery') THEN 'runtime:'||retry.runtime_id::text
+              WHEN failed.failure_reason IN ('agent_error.provider_quota_limit','agent_error.provider_capacity_or_rate_limit') THEN 'quota:'||CASE lower(runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(runtime.provider) END
+            END=$1
+            AND (LEAST(4,retry.priority+retry.priority_bypasses),-extract(epoch FROM retry.created_at))
+              > (LEAST(4,$2::integer+$5::integer),-extract(epoch FROM $3::timestamptz))
+            AND NOT EXISTS (SELECT 1 FROM agent_task_queue occupant WHERE occupant.agent_id=retry.agent_id
+              AND occupant.issue_id IS NOT DISTINCT FROM retry.issue_id AND occupant.chat_session_id IS NOT DISTINCT FROM retry.chat_session_id
+              AND occupant.id<>retry.id AND occupant.status IN ('queued','dispatched','running','waiting_local_directory'))
+        )`, s.ResourceKey, s.Priority.Int32, s.CreatedAt, float64(service.RuntimeClaimFreshnessSeconds), s.PriorityBypasses).Scan(&higherRetry)
+		if err != nil {
+			return false, err
+		}
+		if higherRetry {
+			return true, bypass()
+		}
+	}
+
+	if s.Condition.Kind == "compute.capacity" || s.Condition.Kind == "quota.available" {
+		var recent bool
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM event_subscription WHERE resource_key=$1 AND status='queued' AND finished_at>now()-make_interval(secs=>$2))", s.ResourceKey, eventResourceCooldown.Seconds()).Scan(&recent); err != nil {
+			return false, err
+		}
+		if recent {
+			return true, bypass()
 		}
 	}
 	task, message, chatMessage, err := h.enqueueEvent(ctx, q, s, issue, chat, runtimeID, callbackComment, evidence)
 	if err != nil {
 		return false, err
+	}
+	if s.PriorityBypasses > 0 {
+		if _, err = tx.Exec(ctx, "UPDATE agent_task_queue SET priority_bypasses=$2 WHERE id=$1", task.ID, s.PriorityBypasses); err != nil {
+			return false, err
+		}
+	}
+	// Only a confirmed release can age a due, healthy retry on this resource.
+	if s.Condition.Kind == "quota.available" || s.Condition.Kind == "runtime.online" {
+		if _, err = tx.Exec(ctx, `UPDATE agent_task_queue SET priority_bypasses=LEAST(4,priority_bypasses+1)
+          WHERE id IN (SELECT retry.id FROM agent_task_queue retry
+            JOIN agent_task_queue failed ON failed.id=COALESCE(retry.retry_of_task_id,retry.parent_task_id)
+            JOIN agent_runtime runtime ON runtime.id=retry.runtime_id
+            WHERE retry.status='deferred' AND retry.fire_at<=now()
+              AND (retry.retry_of_task_id IS NOT NULL OR (retry.attempt>1 AND retry.parent_task_id IS NOT NULL))
+              AND runtime.status='online' AND COALESCE(runtime.last_seen_at,runtime.updated_at)>=now()-make_interval(secs=>$2)
+              AND CASE WHEN failed.failure_reason IN ('runtime_offline','runtime_recovery') THEN 'runtime:'||retry.runtime_id::text
+                WHEN failed.failure_reason IN ('agent_error.provider_quota_limit','agent_error.provider_capacity_or_rate_limit') THEN 'quota:'||CASE lower(runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(runtime.provider) END END=$1
+              AND NOT EXISTS (SELECT 1 FROM agent_task_queue occupant WHERE occupant.agent_id=retry.agent_id
+                AND occupant.issue_id IS NOT DISTINCT FROM retry.issue_id AND occupant.chat_session_id IS NOT DISTINCT FROM retry.chat_session_id
+                AND occupant.id<>retry.id AND occupant.status IN ('queued','dispatched','running','waiting_local_directory'))
+            FOR UPDATE OF retry SKIP LOCKED) AND status='deferred'`, s.ResourceKey, float64(service.RuntimeClaimFreshnessSeconds)); err != nil {
+			return false, err
+		}
 	}
 	if s.Condition.Kind == "compute.finished" {
 		if _, err = tx.Exec(ctx, "UPDATE compute_event SET wake_task_id=$3 WHERE workspace_id=$1 AND job_id=$2", s.WorkspaceID, s.Condition.JobID, task.ID); err != nil {
@@ -413,6 +481,7 @@ func (h *Handler) sweepOneEvent(ctx context.Context, quotas map[string]agentquot
 	if chatMessage.ID.Valid {
 		h.publishChat(protocol.EventChatMessage, ws, "system", "", uuidToString(chat.ID), protocol.ChatMessagePayload{ChatSessionID: uuidToString(chat.ID), MessageID: uuidToString(chatMessage.ID), Role: chatMessage.Role, Content: chatMessage.Content, TaskID: uuidToString(task.ID), CreatedAt: timestampToString(chatMessage.CreatedAt)})
 	}
+	h.publishEventWaitingChanged(s)
 	h.TaskService.BroadcastTaskQueued(ctx, task)
 	h.TaskService.NotifyTaskEnqueued(ctx, task)
 	return true, nil
@@ -457,10 +526,10 @@ func (h *Handler) enqueueEvent(ctx context.Context, q *db.Queries, s eventSubscr
 			comment = row.Comment()
 			commentID = comment.ID
 		}
-		task, err := q.CreateAgentTask(ctx, db.CreateAgentTaskParams{ID: dbid.NewV7(), AgentID: s.AgentID, RuntimeID: runtimeID, IssueID: issue.ID, Priority: 2, TriggerCommentID: commentID, TriggerSummary: pgtype.Text{String: summary, Valid: true}, OriginatorUserID: origin, AccountableUserID: origin, OriginatorSource: source, DelegatedFromTaskID: s.SourceTaskID, TriggerEvidenceKind: kind, TriggerEvidenceRefID: s.ID})
+		task, err := q.CreateAgentTask(ctx, db.CreateAgentTaskParams{ID: dbid.NewV7(), AgentID: s.AgentID, RuntimeID: runtimeID, IssueID: issue.ID, Priority: s.Priority.Int32, TriggerCommentID: commentID, TriggerSummary: pgtype.Text{String: summary, Valid: true}, OriginatorUserID: origin, AccountableUserID: origin, OriginatorSource: source, DelegatedFromTaskID: s.SourceTaskID, TriggerEvidenceKind: kind, TriggerEvidenceRefID: s.ID})
 		return task, comment, db.ChatMessage{}, err
 	}
-	task, err := q.CreateChatTask(ctx, db.CreateChatTaskParams{ID: dbid.NewV7(), AgentID: s.AgentID, RuntimeID: runtimeID, ChatSessionID: chat.ID, Priority: 2, InitiatorUserID: s.CreatorUserID, OriginatorUserID: origin, AccountableUserID: origin, OriginatorSource: source, TriggerEvidenceKind: kind, TriggerEvidenceRefID: s.ID})
+	task, err := q.CreateChatTask(ctx, db.CreateChatTaskParams{ID: dbid.NewV7(), AgentID: s.AgentID, RuntimeID: runtimeID, ChatSessionID: chat.ID, Priority: s.Priority.Int32, InitiatorUserID: s.CreatorUserID, OriginatorUserID: origin, AccountableUserID: origin, OriginatorSource: source, TriggerEvidenceKind: kind, TriggerEvidenceRefID: s.ID})
 	if err != nil {
 		return task, db.Comment{}, db.ChatMessage{}, err
 	}

@@ -15,7 +15,7 @@ import { Button } from "@multica/ui/components/ui/button";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { useT } from "../../i18n";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
-import { buildNodeStates, buildNodeWork } from "../../issues/components/proposition-graph-model";
+import { buildNodeStates, buildNodeWaits, buildNodeWork } from "../../issues/components/proposition-graph-model";
 import { IssueGraphView } from "../../issues/components/issue-graph-view";
 import { resolveTreeNode } from "./tree-node-link";
 import { FileDockLayout, useFileDock } from "./file-dock";
@@ -59,15 +59,17 @@ export function ProjectTree({
   adaptive?: boolean;
 }) {
   const { t } = useT("projects");
-  const { data, isPending, refetch } = useQuery({
+  const { data, isPending, isError, fetchStatus, refetch } = useQuery({
     ...projectTreeOptions(wsId, projectId),
     // Compute snapshots and issue-only edits can change without a Front event.
     refetchInterval: 10_000,
   });
+  const stateUnavailable = isError || fetchStatus === "paused";
   const statuses = useIssueStatuses(wsId);
   const { categoryOf } = statuses;
   const nodeWork = useMemo(() => data && buildNodeWork(data, categoryOf), [data, categoryOf]);
   const nodeStates = useMemo(() => data && buildNodeStates(data), [data]);
+  const nodeWaits = useMemo(() => data && buildNodeWaits(data), [data]);
   const { data: agents } = useQuery(agentListOptions(wsId));
   const agentNames = useMemo(() => new Map(agents?.map((agent) => [agent.id, agent.name])), [agents]);
   // Joins the project's scope (tree.front.updated) and reconciles the cached
@@ -231,6 +233,7 @@ export function ProjectTree({
             // The canvas frames itself once. Reframe when switching layouts.
             key={adaptive ? `${projectId}_${singlePane}` : projectId}
             nodeWork={nodeWork}
+            stateUnavailable={stateUnavailable}
             statuses={statuses}
             agentNames={agentNames}
             selectedId={selected?.id ?? null}
@@ -269,7 +272,8 @@ export function ProjectTree({
             node={activeNode}
             nodeUnavailable={nodeUnavailable}
             workStatus={activeNode ? nodeWork?.get(activeNode.id)?.status : undefined}
-            workState={activeNode ? nodeStates?.get(activeNode.id) : undefined}
+            workState={activeNode ? (stateUnavailable && ["running", "pending"].includes(activeNode.status) ? "unknown" : nodeStates?.get(activeNode.id)) : undefined}
+            resourceWaits={activeNode ? nodeWaits?.get(activeNode.id) : undefined}
             tree={data}
             conversationRequest={conversationRequest}
             focusComposer={!activeNode && focusMainComposer}

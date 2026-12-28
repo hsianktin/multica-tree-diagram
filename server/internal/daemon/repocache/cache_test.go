@@ -2224,8 +2224,8 @@ func TestBarePathIsIndependentOfExistence(t *testing.T) {
 // where Windows enforces MAX_PATH.
 func TestTaskKeyMatchesExecenvContract(t *testing.T) {
 	t.Parallel()
-	const id = "02b01ec0-e69d-7000-8000-0123456789ab"
-	if got, want := taskKey(id), "0123456789ab"; got != want {
+	const id = "02b00000-0000-7000-8000-000000000002"
+	if got, want := taskKey(id), "000000000002"; got != want {
 		t.Fatalf("taskKey(%q) = %q, want %q — the segment must be the random tail, not the timestamp head", id, got, want)
 	}
 	if got := taskKey(id); len(got) != taskKeyLen {
@@ -2241,8 +2241,8 @@ func TestTaskKeyMatchesExecenvContract(t *testing.T) {
 // git for the same ref.
 func TestBranchNameDistinctForSharedUUIDv7Prefix(t *testing.T) {
 	t.Parallel()
-	a := fmt.Sprintf("agent/%s/%s", sanitizeName("Windows Codex"), taskKey("02b01ec0-e69d-7000-8000-000000000001"))
-	b := fmt.Sprintf("agent/%s/%s", sanitizeName("Windows Codex"), taskKey("02b01ec0-f014-7000-8000-000000000002"))
+	a := fmt.Sprintf("agent/%s/%s", sanitizeName("Windows Codex"), taskKey("02b00000-0000-7000-8000-000000000001"))
+	b := fmt.Sprintf("agent/%s/%s", sanitizeName("Windows Codex"), taskKey("02b00000-0000-7000-8000-000000000003"))
 	if a == b {
 		t.Fatalf("both tasks resolved to branch %q", a)
 	}

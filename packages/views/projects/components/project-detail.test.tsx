@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   mode: "research",
   copyText: vi.fn(),
   deleteProject: vi.fn(),
+  previewMode: vi.fn(),
+  updateProject: vi.fn(),
   getShareableUrl: vi.fn((path: string) => `https://app.example${path}`),
   push: vi.fn(),
   replace: vi.fn(),
@@ -65,7 +67,8 @@ vi.mock("@multica/core/projects/telemetry-billing", () => ({
 }));
 
 vi.mock("@multica/core/projects/mutations", () => ({
-  useUpdateProject: () => ({ mutate: vi.fn() }),
+  useUpdateProject: () => ({ mutate: mocks.updateProject }),
+  usePreviewProjectMode: () => ({ mutate: mocks.previewMode }),
   useDeleteProject: () => ({ mutate: mocks.deleteProject }),
   // Behaviour lives in project-manager-section.test.tsx; this suite only
   // checks the section is mounted beside the lead.
@@ -384,6 +387,8 @@ beforeEach(() => {
   mocks.role = "admin";
   mocks.copyText.mockReset().mockResolvedValue(true);
   mocks.deleteProject.mockReset();
+  mocks.previewMode.mockReset();
+  mocks.updateProject.mockReset();
   mocks.getShareableUrl.mockClear();
   mocks.push.mockReset();
   mocks.replace.mockReset();
@@ -555,7 +560,7 @@ describe("ProjectDetail view tabs", () => {
 
 describe("ProjectDetail sharing", () => {
   it("passes a direct Tree link to the requested project and node", () => {
-    const node = "4c59f621-4e8a-45b7-a4a2-dc1a958018d5";
+    const node = "f1c71001-0000-4000-8000-000000000001";
     renderWithI18n(<ProjectDetailHarness initialView="tree" node={node} />);
     const tree = screen.getByTestId("tree-panel");
     expect(tree).toHaveAttribute("data-project", PROJECT.id);
@@ -614,4 +619,23 @@ describe("ProjectDetail project deletion", () => {
       screen.queryByRole("button", { name: "Delete project" }),
     ).not.toBeInTheDocument();
   });
+});
+
+it("previews the project mode mapping before committing the change", async () => {
+  const user = userEvent.setup();
+  mocks.previewMode.mockImplementation((_input, options) =>
+    options.onSuccess({ ...PROJECT, mode: "development", mode_mapping: [{ action: "skip", title: "Unlinked node", reason: "node has no backing issue" }] }),
+  );
+  renderProjectDetail();
+  await user.click(screen.getByRole("button", { name: "Toggle right sidebar" }));
+  await user.click(screen.getByRole("button", { name: "Mode" }));
+  await user.click(screen.getByRole("button", { name: "Development" }));
+  expect(mocks.previewMode).toHaveBeenCalledWith({ id: PROJECT.id, mode: "development" }, expect.any(Object));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Skipped");
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Node has no backing issue");
+  await user.click(screen.getByText("Skipped", { exact: true }));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Unlinked node");
+  expect(mocks.updateProject).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Change mode" }));
+  expect(mocks.updateProject).toHaveBeenCalledWith({ id: PROJECT.id, mode: "development" }, expect.any(Object));
 });

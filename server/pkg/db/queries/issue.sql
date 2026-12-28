@@ -355,6 +355,11 @@ LIMIT 1;
 WITH target AS (
     SELECT issue.id FROM issue WHERE issue.id = $1 AND issue.workspace_id = $2
 ),
+cleared_cache_observations AS (
+    DELETE FROM task_cache_observation WHERE task_id IN (
+        SELECT t.id FROM agent_task_queue t JOIN target ON t.issue_id = target.id
+    )
+),
 detached_nodes AS (
     UPDATE proposition_nodes SET issue_id = NULL, updated_at = clock_timestamp()
     WHERE workspace_id = $2 AND issue_id IN (SELECT target.id FROM target)
@@ -616,3 +621,9 @@ FROM (
       AND NOT EXISTS (SELECT 1 FROM project mp WHERE mp.workspace_id = i.workspace_id AND mp.manager_issue_id = i.id)
     LIMIT sqlc.arg('limit')::bigint
 ) bounded_issues;
+
+-- name: LockIssueForRetryCancellation :one
+SELECT issue.* FROM issue
+JOIN agent_task_queue AS retry ON retry.issue_id=issue.id
+WHERE retry.id=$1
+FOR UPDATE OF issue;

@@ -145,6 +145,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => ({
     usage: () => "/acme/usage",
     runtimes: () => "/acme/runtimes",
     compute: () => "/acme/compute",
+    cache: () => "/acme/cache",
     skills: () => "/acme/skills",
     settings: () => "/acme/settings",
     issueDetail: (id: string) => `/acme/issues/${id}`,
@@ -236,6 +237,7 @@ describe("sidebar navigation highlight", () => {
     expect(links[2]).toHaveAttribute("data-href", "/acme/chat");
     expect(links[3]).toHaveAttribute("data-href", "/acme/compute");
     expect(links[3]).toHaveAttribute("aria-current", "page");
+    expect(links[4]).toHaveAttribute("data-href", "/acme/cache");
     expect(container.querySelectorAll('[data-href="/acme/compute"]')).toHaveLength(1);
     expect(container.querySelector('[data-href="/acme/chatgpt"]')).toBeNull();
   });

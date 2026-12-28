@@ -28,8 +28,7 @@ test("a manager notification opens the tree and Main Agent beside the Inbox list
     const switched = await api.authedFetch(`/api/projects/${id}`, { method: "PUT", body: JSON.stringify({ mode: "research" }) });
     expect(switched.status).toBe(200);
     const { node: root } = await post<{ node: { id: string } }>(`/api/projects/${id}/nodes`, { title: "Pausing sets the flux" });
-    const branch = async (title: string, issue_id: string) => (await post<{ node: { id: string } }>(
-      `/api/projects/${id}/nodes/${root.id}/branches`, { title, relation_type: "AND", issue_id })).node.id;
+    const branch = async (title: string, issue_id: string) => (await api.mappedNode(id, issue_id, title)).id;
     const blockedNode = await branch("Traces resolve the pauses", blocked.id);
     const idleNode = await branch("The hazard is constant", idle.id);
     await db.query("UPDATE proposition_nodes SET status = 'running' WHERE project_id = $1", [id]);

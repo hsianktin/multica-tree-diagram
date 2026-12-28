@@ -3703,6 +3703,7 @@ func (h *Handler) StartTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.queueCacheStart(workspaceID, *task)
 	slog.Info("task started", "task_id", taskID, "agent_id", uuidToString(task.AgentID))
 	// Keep the original text array for daemons that predate attributed inputs.
 	var legacyInputs []string
@@ -3919,6 +3920,9 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.emitIssueExecutedOnFirstCompletion(r, task)
+	if _, ok := h.cachePredictions.Load(workspaceID); ok {
+		h.queueCacheRefresh(workspaceID)
+	}
 
 	// MUL-4195: guarantee at-least-once processing. If a member posted a
 	// deliberate comment while this run was executing (or one was merged into

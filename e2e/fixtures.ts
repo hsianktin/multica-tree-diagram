@@ -37,6 +37,7 @@ export interface TestTableIssueSeed {
   status?: TestIssueStatus;
   priority?: TestIssuePriority;
   parentIssueId?: string | null;
+  projectId?: string | null;
   position?: number;
 }
 
@@ -261,6 +262,23 @@ export class TestApiClient {
     return issue;
   }
 
+  /** The node a switch to Research made for an existing issue, optionally retitled. */
+  async mappedNode(projectId: string, issueId: string, title?: string) {
+    const client = new pg.Client(DATABASE_URL);
+    await client.connect();
+    try {
+      const { rows } = await client.query<{ id: string; issue_id: string; title: string }>(
+        `UPDATE proposition_nodes SET title = COALESCE($3, title)
+         WHERE project_id = $1 AND issue_id = $2 RETURNING id, issue_id, title`,
+        [projectId, issueId, title ?? null],
+      );
+      if (!rows[0]) throw new Error(`Issue ${issueId} was not mapped to a node`);
+      return rows[0];
+    } finally {
+      await client.end();
+    }
+  }
+
   /**
    * Insert a large, deterministic issue fixture in one transaction.
    *
@@ -314,6 +332,7 @@ export class TestApiClient {
             creator_type,
             creator_id,
             parent_issue_id,
+            project_id,
             position,
             number
           )
@@ -325,6 +344,7 @@ export class TestApiClient {
             'member',
             $2::uuid,
             fixture.parent_issue_id,
+            fixture.project_id,
             fixture.position,
             fixture.number
           FROM unnest(
@@ -332,13 +352,15 @@ export class TestApiClient {
             $4::text[],
             $5::text[],
             $6::uuid[],
-            $7::double precision[],
-            $8::integer[]
+            $7::uuid[],
+            $8::double precision[],
+            $9::integer[]
           ) WITH ORDINALITY AS fixture(
             title,
             status,
             priority,
             parent_issue_id,
+            project_id,
             position,
             number,
             ordinal
@@ -353,6 +375,7 @@ export class TestApiClient {
           rows.map((row) => row.status ?? "backlog"),
           rows.map((row) => row.priority ?? "none"),
           rows.map((row) => row.parentIssueId ?? null),
+          rows.map((row) => row.projectId ?? null),
           rows.map((row, index) => row.position ?? index + 1),
           rows.map((_row, index) => firstNumber + index),
         ],

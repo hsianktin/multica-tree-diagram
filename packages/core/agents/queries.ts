@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import type {
   WorkspaceWorkingAgentMineRelation,
@@ -187,5 +187,16 @@ export function agentQuotaOptions(wsId: string) {
     refetchInterval: 60 * 1000,
     refetchOnWindowFocus: true,
     retry: false,
+  });
+}
+
+export function useManageWaitingEvents(wsId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ ids, priority }: { ids: string[]; priority?: "urgent" | "high" | "medium" | "low" | "none" }) => {
+      const results = await Promise.allSettled(ids.map((id) => api.manageWaitingEvent(id, priority)));
+      if (results.some((result) => result.status === "rejected")) throw new Error("Waiting event management failed");
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: agentWaitingEventsKey(wsId) }),
   });
 }

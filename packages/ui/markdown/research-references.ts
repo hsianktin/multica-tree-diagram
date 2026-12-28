@@ -12,9 +12,9 @@ import {
  * Rewrites research references into mention links that the readonly renderer
  * resolves against the project that owns the content:
  *
- *   node 4c59f621-4e8a-45b7-a4a2-dc1a958018d5       → mention://node/<id>
- *   consensus 4c59f621-4e8a-45b7-a4a2-dc1a958018d5  → mention://consensus/<id>
- *   consensus 4c59f621                              → mention://consensus/<prefix>
+ *   node f1c71001-0000-4000-8000-000000000001       → mention://node/<id>
+ *   consensus f1c71001-0000-4000-8000-000000000001  → mention://consensus/<id>
+ *   consensus f1c71001                              → mention://consensus/<prefix>
  *   status report v3 / status report S3             → mention://report/status/3
  *   final report v3                                 → mention://report/final/3
  *

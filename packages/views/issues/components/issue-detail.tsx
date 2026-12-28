@@ -104,6 +104,7 @@ import { isImeComposing } from "@multica/core/utils";
 import { ThreadMinimap } from "./thread-minimap";
 import { ThreadNavPanel, mentionsUser, type ThreadNavThread } from "./thread-nav-panel";
 import { IssueAgentHeaderChip } from "./issue-agent-header-chip";
+import { CacheIndicator } from "../../cache";
 import { ComputePopover } from "../../compute/compute-popover";
 import { ExecutionLogSection } from "./execution-log-section";
 import { QuickActionsSection } from "./quick-actions-section";
@@ -111,7 +112,7 @@ import { PluginPanelSection } from "../../plugins";
 import { PullRequestList } from "./pull-request-list";
 import { useGitHubSettings } from "@multica/core/github";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileDockLayout, useFileDock } from "../../projects/components/file-dock";
+import { FileDockConversation, FileDockLayout, useFileDock } from "../../projects/components/file-dock";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
@@ -2085,7 +2086,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   }, [autoOpenCustomProp]);
 
   const {
-    groupRef, composerRef, toggle: toggleDesktopSidebar, onLayoutChange, onTransitionEnd, release: releaseSidebarToggle,
+    groupRef, composerRef, toggle: toggleDesktopSidebar, onLayoutChange, onTransitionEnd,
   } = useIssueSidebarToggle({
     issueId: id,
     scroller: scrollContainerEl,
@@ -2096,25 +2097,29 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
     open: desktopSidebarOpen,
   });
 
+  // The preview slides over Details. Tell it how much Details already covers,
+  // so the conversation only gives up the rest of the preview's width.
   useLayoutEffect(() => {
-    if (fileDock.visible) releaseSidebarToggle();
-  }, [fileDock.visible, releaseSidebarToggle]);
+    const details = pane?.querySelector<HTMLElement>("[data-right-sidebar-panel]");
+    if (!pane || !details || !fileDock.visible) return;
+    const measure = () => pane.style.setProperty("--file-dock-overlap", `${details.offsetWidth}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(details);
+    return () => observer.disconnect();
+  }, [pane, fileDock.visible]);
 
   useLayoutEffect(() => {
-    if (fileDock.visible || fileDock.exiting || !focusDetails.current || !toggleRef.current) return;
+    if (fileDock.visible || !focusDetails.current || !toggleRef.current) return;
     focusDetails.current = false;
     toggleRef.current.focus({ preventScroll: true });
-  }, [sidebarOpen, fileDock.visible, fileDock.exiting]);
+  }, [sidebarOpen, fileDock.visible]);
   const handleToggleSidebar = useCallback(() => {
     focusDetails.current = !isMobile;
-    if (fileDock.visible || fileDock.exiting) {
-      if (fileDock.visible) fileDock.hide();
+    if (fileDock.visible) {
+      fileDock.hide();
+      // Details is already laid out underneath the preview.
       if (sidebarOpen) return;
-      if (!isMobile) {
-        // The Pin layout already animates the two panels and holds the log.
-        toggleDesktopSidebar(false);
-        return;
-      }
     }
     if (isMobile) setMobileSidebarOpen((open) => !open);
     else toggleDesktopSidebar();
@@ -2323,7 +2328,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   );
 
   // Everything about the issue that is not a message.
-  const showDetails = sidebarOpen && !fileDock.visible && !fileDock.exiting;
+  const showDetails = sidebarOpen && !fileDock.visible;
   const toggleLabel = t(($) => showDetails ? $.detail.hide_details : $.detail.show_details);
   const toggleDetails = (
     <Button
@@ -2346,6 +2351,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
         {isMobile ? <SheetTitle>{t(($) => $.detail.issue_details)}</SheetTitle> : t(($) => $.detail.issue_details)}
         {showDetails && toggleDetails}
       </div>
+      <div className="px-2"><CacheIndicator issue={issue.id} /></div>
       <div className="px-2">
           {titleLazy.active && (
             <div className={titleLazy.ready ? undefined : "hidden"}>
@@ -3223,7 +3229,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
 
   const headerActions = (
     <>
-    <IssueAgentHeaderChip issueId={id} />
+    <IssueAgentHeaderChip issueId={id} wsId={wsId} />
     {fileDock.trigger}
     {/* Durable compute jobs on this issue and its sub-issues, with a
         popover listing them; self-hides when there are none. */}
@@ -3505,24 +3511,22 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
   // Keep the conversation mounted when resizing the Inbox or rotating a tablet.
   return (
     <>
-    {/* Measure the full issue pane even while Pin and Details trade space. */}
-    <div ref={setPane} data-file-dock-container className="@container/dock flex min-h-0 min-w-0 flex-1">
+    <FileDockLayout fileDock={fileDock} paneRef={setPane} split>
     <ResizablePanelGroup
       orientation="horizontal"
       className={cn(
         "flex-1 min-h-0",
         isMobile && "[&>[data-right-sidebar-panel]]:hidden! [&>[data-separator]]:hidden!",
       )}
-      data-issue-pin={fileDock.visible ? "open" : fileDock.exiting ? "closing" : undefined}
       elementRef={groupRef}
       defaultLayout={defaultLayout}
       onLayoutChange={onLayoutChange}
       onLayoutChanged={isMobile ? undefined : onLayoutChanged}
     >
       <ResizablePanel id="content" minSize="40%">
-        <FileDockLayout fileDock={fileDock} withinContainer>{detailContent}</FileDockLayout>
+        <FileDockConversation fileDock={fileDock}>{detailContent}</FileDockConversation>
       </ResizablePanel>
-      <ResizableHandle disabled={fileDock.visible || fileDock.exiting} />
+      <ResizableHandle disabled={fileDock.visible} />
       <ResizablePanel
         id="sidebar"
         {...rightSidebarPanelMotionProps}
@@ -3534,16 +3538,11 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
         collapsible
         groupResizeBehavior="preserve-pixel-size"
         panelRef={sidebarRef}
-        inert={fileDock.visible || fileDock.exiting}
+        inert={fileDock.visible}
         onResize={(size) => {
           if (isMobile || (pane && pane.clientWidth < 900)) return;
-          // Pin changes the rendered size, but the panel's imperative layout
-          // retains the chosen desktop width for restoration after rotation.
-          const logicalSize = sidebarRef.current?.getSize();
-          desktopWidth.current = pane && logicalSize
-            ? pane.clientWidth * logicalSize.asPercentage / 100
-            : size.inPixels;
-          if (!fileDock.visible && !fileDock.exiting) handleDesktopSidebarResize(size);
+          desktopWidth.current = size.inPixels;
+          handleDesktopSidebarResize(size);
         }}
         onTransitionEnd={onTransitionEnd}
       >
@@ -3552,7 +3551,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
         </AnimatedRightSidebar>
       </ResizablePanel>
     </ResizablePanelGroup>
-    </div>
+    </FileDockLayout>
     {isMobile && (
       <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
         <SheetContent side="right" showCloseButton={false} className="overflow-y-auto p-0 data-[side=right]:w-[min(92vw,420px)] data-[side=right]:sm:max-w-[420px]">

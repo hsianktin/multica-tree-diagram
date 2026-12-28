@@ -11,6 +11,7 @@ interface LegacyFixture {
 }
 
 test("project modes preserve the Tree, Consensus and backing issue across a round trip", async ({ page, browser }) => {
+  test.setTimeout(180000);
   const fixturePath = process.env.PROJECT_MODES_LEGACY_FIXTURE;
   const legacy: LegacyFixture | undefined = fixturePath
     ? JSON.parse(readFileSync(fixturePath, "utf8"))
@@ -52,11 +53,12 @@ test("project modes preserve the Tree, Consensus and backing issue across a roun
   };
   const tab = (name: string) => page.getByRole("tab", { name, exact: true });
   const swimlanesTab = page.getByRole("tab", { name: /Swimlanes/ });
-  const active = async (name: string) => expect(tab(name)).toHaveAttribute("aria-selected", "true");
+  const active = async (name: string) => expect(tab(name)).toHaveAttribute("aria-selected", "true", { timeout: 20000 });
   const switchMode = async (mode: "Research" | "Development", landing: "Tree" | "Home") => {
     await page.getByRole("button", { name: "Toggle right sidebar" }).click();
     await page.getByRole("button", { name: "Mode", exact: true }).click();
     await page.getByRole("menuitem", { name: mode, exact: true }).click();
+    await page.getByRole("button", { name: "Change mode", exact: true }).click();
     await active(landing);
   };
 
@@ -83,7 +85,10 @@ test("project modes preserve the Tree, Consensus and backing issue across a roun
     await page.reload();
     await active("Tree");
 
-    const { node } = await request(`${base}/nodes`, "POST", 201, { title: "Preserved root", issue_id: issueId });
+    const tree = await request(`${base}/tree`, "GET", 200);
+    const mapped = tree.nodes.find((candidate: { issue_id?: string }) => candidate.issue_id === issueId);
+    expect(mapped).toBeDefined();
+    const { node } = await request(`${base}/nodes`, "POST", 201, { title: "Preserved root" });
     const entity = await request(`${base}/consensus`, "POST", 201, {
       entity_type: "LEMMA", title: "Preserved lemma", summary: "Original evidence", source_node_id: node.id,
     });
@@ -160,7 +165,7 @@ test("project modes preserve the Tree, Consensus and backing issue across a roun
 
     await switchMode("Research", "Tree");
     expect((await request(`${base}/tree`, "GET", 200)).nodes).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: node.id, issue_id: issueId })]),
+      expect.arrayContaining([expect.objectContaining({ id: node.id }), expect.objectContaining({ id: mapped.id, issue_id: issueId })]),
     );
     expect(await request(`${base}/consensus/${entity.id}`, "GET", 200)).toMatchObject({
       id: entity.id, title: "Preserved lemma",
@@ -175,5 +180,49 @@ test("project modes preserve the Tree, Consensus and backing issue across a roun
       await api.authedFetch(base, { method: "DELETE" });
       await api.authedFetch(issuePath, { method: "DELETE" });
     }
+  }
+});
+
+test("large project mode preview fits a narrow browser", async ({ page }, testInfo) => {
+  test.setTimeout(180000);
+  const api = new TestApiClient();
+  const suffix = randomUUID().slice(0, 8);
+  await api.login(`mode-preview-${suffix}@multica.ai`, "Mode Preview");
+  const workspace = await api.ensureWorkspace("Mode Preview", `mode-preview-${suffix}`);
+  await api.markUserOnboarded();
+  const response = await api.authedFetch("/api/projects", { method: "POST", body: JSON.stringify({ title: "Reading project", mode: "development" }) });
+  expect(response.status).toBe(201);
+  const project = await response.json();
+  try {
+    await api.seedTableIssues(Array.from({ length: 391 }, (_, index) => ({
+      title: `Reading question ${index + 1}`,
+      status: index < 360 ? "todo" : "done",
+      priority: "none",
+      projectId: project.id,
+    })));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript((token) => {
+      if (token) localStorage.setItem("multica_token", token);
+      localStorage.setItem("multica:chat:isOpen", "false");
+    }, api.getToken());
+    await page.goto(`/${workspace.slug}/projects/${project.id}`);
+    await page.getByRole("button", { name: "Toggle right sidebar" }).click();
+    await page.getByRole("button", { name: "Mode", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Research", exact: true }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText("392");
+    await expect(dialog).toContainText("361");
+    await expect(dialog).toContainText("31");
+    await expect(dialog.getByText("Closed issue", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Change mode" })).toBeVisible();
+    await dialog.screenshot({ path: testInfo.outputPath("mode-preview-392-narrow.png") });
+    await dialog.getByText("New nodes", { exact: true }).click();
+    await expect(dialog.getByText("Reading question 1", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Change mode" })).toBeVisible();
+    await dialog.screenshot({ path: testInfo.outputPath("mode-preview-392-expanded.png") });
+    expect((await (await api.authedFetch(`/api/projects/${project.id}`)).json()).mode).toBe("development");
+  } finally {
+    await api.authedFetch(`/api/projects/${project.id}`, { method: "DELETE" });
+    await api.cleanup();
   }
 });

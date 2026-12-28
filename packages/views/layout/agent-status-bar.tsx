@@ -143,7 +143,7 @@ export function AgentStatusBar() {
     refetchInterval: 30_000,
   });
   const { data: events, isError: waitsError } = useQuery(agentWaitingEventsOptions(wsId));
-  const resourceWaits = (events?.rows ?? []).filter(isResourceWait);
+  const resourceWaits = (events?.rows ?? []).filter((row) => isResourceWait(row) || row.source === "subscription" || row.source === "retry");
   const waitsIncomplete = waitsError || events?.partial;
   const waitCount = waitsError ? (resourceWaits.length ? `~${resourceWaits.length}` : "?")
     : events?.partial ? `${resourceWaits.length}+` : resourceWaits.length;

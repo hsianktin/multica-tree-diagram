@@ -369,13 +369,26 @@ WHERE runtime_id = $1 AND kind = 'user'
 RETURNING *;
 
 -- name: DeleteAgentRuntime :exec
-DELETE FROM agent_runtime WHERE id = $1;
+WITH cleared_cache_observations AS (
+    DELETE FROM task_cache_observation WHERE task_id IN (
+        SELECT t.id FROM agent_task_queue t WHERE t.runtime_id = $1
+    )
+)
+DELETE FROM agent_runtime WHERE agent_runtime.id = $1;
 
 -- name: DeleteSystemAgentsByRuntime :exec
 -- System agents are invisible execution infrastructure (for example the Agent
 -- Builder). Remove them before deleting their runtime so the RESTRICT runtime
 -- FK cannot block an otherwise dependency-free delete.
-DELETE FROM agent WHERE runtime_id = $1 AND kind = 'system';
+WITH target AS (
+    SELECT agent.id FROM agent WHERE agent.runtime_id = $1 AND agent.kind = 'system'
+),
+cleared_cache_observations AS (
+    DELETE FROM task_cache_observation WHERE task_id IN (
+        SELECT t.id FROM agent_task_queue t JOIN target ON t.agent_id = target.id
+    )
+)
+DELETE FROM agent WHERE agent.id IN (SELECT target.id FROM target);
 
 -- name: CountActiveAgentsByRuntime :one
 SELECT count(*) FROM agent WHERE runtime_id = $1 AND archived_at IS NULL;

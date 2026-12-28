@@ -377,6 +377,12 @@ const ChatTranscript = memo(function ChatTranscript({
       <RichContentScrollRootProvider scrollRoot={scrollContainerEl}>
       <Virtuoso
         customScrollParent={scrollContainerEl}
+        // Re-measure wrapped rows before the paint that shows them. Waiting a frame
+        // paints the old offsets when the pane changes width in one step.
+        skipAnimationFrameInResizeObserver
+        // Virtuoso sizes this box from its estimate, which trails newly mounted rows
+        // by a frame and lifts the live end. Let the rows themselves size it.
+        className="h-auto! [&>[data-viewport-type]]:relative! [&>[data-viewport-type]]:h-auto!"
         data={renderItems}
         firstItemIndex={firstIndex}
         // Restore the visible message and its offset across surfaces. A session

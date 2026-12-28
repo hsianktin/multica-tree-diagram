@@ -682,7 +682,7 @@ func (h *Handler) addComputeWaits(ctx context.Context, b *coordinationBuilder) e
 }
 
 // Same references as the issue graph reads from depends_on metadata.
-var coordinationReference = regexp.MustCompile(`(?i)[A-Z][A-Z0-9]*-\d+|[0-9a-f]{8}-[0-9a-f]{4}-[1-9a-f][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
+var coordinationReference = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-9a-f][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[A-Z][A-Z0-9]*-\d+`)
 
 // addConversations resolves every referenced issue, its ancestors, and in
 // Research the issues of its node's ancestors.

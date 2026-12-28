@@ -4,6 +4,7 @@ import type { AgentTask } from "@multica/core/types";
 
 const mockState = vi.hoisted(() => ({
   snapshot: [] as unknown[],
+  waits: [] as unknown[],
 }));
 
 vi.mock("@multica/core/hooks", () => ({
@@ -14,6 +15,7 @@ vi.mock("@multica/core/agents", () => ({
   agentTaskSnapshotOptions: (wsId: string) => ({
     queryKey: ["agents", "task-snapshot", wsId],
   }),
+  agentWaitingEventsOptions: (wsId: string) => ({ queryKey: ["agents", "waiting", wsId] }),
 }));
 
 vi.mock("../../agents/components/agent-avatar-stack", () => ({
@@ -77,6 +79,7 @@ vi.mock("@tanstack/react-query", async () => {
             : mockState.snapshot,
         };
       }
+      if (opts.queryKey?.[1] === "waiting") return { data: opts.select?.({ rows: mockState.waits, partial: false }) };
       return { data: undefined };
     },
   };
@@ -105,6 +108,7 @@ function makeTask(overrides: Partial<AgentTask> = {}): AgentTask {
 beforeEach(() => {
   cleanup();
   mockState.snapshot = [makeTask()];
+  mockState.waits = [];
 });
 
 describe("IssueAgentActivityIndicator", () => {

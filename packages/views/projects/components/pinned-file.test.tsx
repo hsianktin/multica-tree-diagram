@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createQueryClient } from "@multica/core/query-client";
 import { useFileDock } from "./file-dock";
-import { conversationFilePinsOptions } from "@multica/core/projects/queries";
+import { conversationFilePinsOptions, projectKeys } from "@multica/core/projects/queries";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { renderWithI18n } from "../../test/i18n";
@@ -117,6 +117,38 @@ it("checks metadata on focus and forces a new read on refresh even for identical
   api.listProjectFiles.mockResolvedValue(listing("2026-01-02"));
   fireEvent.focus(window);
   await waitFor(() => expect(screen.getByTitle("a.pdf")).toHaveAttribute("src", "blob:3#navpanes=0&view=FitH"));
+});
+
+it("keeps an unchanged file open through project events and background checks", async () => {
+  const client = createQueryClient();
+  const pin = (id: string) => ({ label: "Paper", attachment_id: id, filename: "paper.pdf", path: "", size: 5 });
+  api.listConversationFilePins.mockResolvedValue([pin("first"), { label: "a.pdf", path: "fig/a.pdf" }]);
+  api.getConversationPinAttachment.mockImplementation(async (_, id) => new Blob([id]));
+  renderWithI18n(<QueryClientProvider client={client}><Harness /></QueryClientProvider>);
+  click("Pinned files");
+  const projectEvent = () => act(() => client.invalidateQueries({ queryKey: projectKeys.all("ws") }));
+
+  const attached = await screen.findByTitle("paper.pdf");
+  await projectEvent();
+  expect(api.getConversationPinAttachment).toHaveBeenCalledTimes(1);
+  expect(screen.getByTitle("paper.pdf")).toBe(attached);
+
+  fireEvent.click(screen.getAllByRole("button", { name: "a.pdf" }).at(-1)!);
+  const mounted = await screen.findByTitle("a.pdf");
+  const checks = api.listProjectFiles.mock.calls.length;
+  const pending = Promise.withResolvers<ReturnType<typeof listing>>();
+  api.listProjectFiles.mockReturnValueOnce(pending.promise);
+  fireEvent.focus(window);
+  await waitFor(() => expect(api.listProjectFiles).toHaveBeenCalledTimes(checks + 1));
+  expect(screen.getByRole("button", { name: "Refresh files" })).toBeEnabled();
+  await act(() => pending.resolve(listing("2026-01-01")));
+  await projectEvent();
+  expect(api.getProjectFile).toHaveBeenCalledTimes(1);
+  expect(screen.getByTitle("a.pdf")).toBe(mounted);
+
+  api.listProjectFiles.mockResolvedValue(listing("2026-01-02"));
+  await projectEvent();
+  await waitFor(() => expect(api.getProjectFile).toHaveBeenCalledTimes(2));
 });
 
 it("drops removed content, explains unmounting", async () => {
@@ -285,4 +317,17 @@ it("captures the live reader position before refresh even before a scroll event 
   click("Refresh files");
   await screen.findByText("revised");
   expect(region.scrollTop).toBe(300);
+});
+
+it("reopens an unchanged attachment without loading it again", async () => {
+  api.listConversationFilePins.mockResolvedValue([{ label: "Draft", attachment_id: "first", filename: "draft.pdf", path: "", size: 5 }]);
+  api.getConversationPinAttachment.mockImplementation(async (_, id) => new Blob([id]));
+  renderWithI18n(pane());
+  click("Pinned files");
+  await screen.findByTitle("draft.pdf");
+  fireEvent.keyDown(screen.getByRole("complementary"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByTitle("draft.pdf")).toBeNull());
+  click("Pinned files");
+  await screen.findByTitle("draft.pdf");
+  expect(api.getConversationPinAttachment).toHaveBeenCalledTimes(1);
 });

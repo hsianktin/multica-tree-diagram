@@ -87,9 +87,14 @@ func (h *Handler) remindOfIdleNodes(ctx context.Context, p db.ListResearchRecove
 	if err != nil {
 		return err
 	}
-	activity, err := h.researchActivity(ctx, q, propositionScope{workspaceID: p.WorkspaceID, projectID: p.ID}, pgtype.UUID{})
+	activity, err := h.researchActivity(ctx, q, tx, propositionScope{workspaceID: p.WorkspaceID, projectID: p.ID}, pgtype.UUID{}, nil)
 	if err != nil {
 		return err
+	}
+	for _, a := range activity {
+		if a.Binding == "manager" && len(a.ResourceWaits) > 0 {
+			return nil
+		}
 	}
 	front, err := h.PropositionFront.SnapshotWithJobs(ctx, q, p.WorkspaceID, p.ID, h.computeStore().frontJobs(p.WorkspaceID.String()))
 	if err != nil {
@@ -116,7 +121,17 @@ func (h *Handler) remindOfIdleNodes(ctx context.Context, p db.ListResearchRecove
 		}
 	}
 	tree, issues := researchNodeWork(nodes, activity)
-	idle := proptree.IdleNodes(tree, researchNodeStates(nodes, activity, front), issues, active)
+	states := researchNodeStates(nodes, activity, front)
+	// Imported open issues with no post-conversion activity have pending nodes.
+	// Include them in the bounded digest even before their first research run.
+	for _, a := range activity {
+		node := uuidToString(a.NodeID)
+		if a.Binding != "manager" && a.WorkState == proptree.WorkIdle && states[node] == proptree.WorkPending &&
+			!a.modeChangedAt.IsZero() && a.LastActivityAt.Time.Before(a.modeChangedAt) {
+			states[node] = proptree.WorkIdle
+		}
+	}
+	idle := proptree.IdleNodes(tree, states, issues, active)
 	if !proptree.IdleReminderDue(now, turn.LastReminderAt.Time, idle) {
 		return nil
 	}

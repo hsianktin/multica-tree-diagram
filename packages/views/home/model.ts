@@ -1,3 +1,5 @@
+import type { AgentWaitingEvent } from "@multica/core/api/schemas";
+import { isResourceWait, operationalState, type OperationalState } from "@multica/core/issues/surface/operational-state";
 import type { ComputeJob } from "@multica/core/compute";
 import type { ProgressRow, ProgressWindow, WorkspaceProgress } from "@multica/core/workspace/queries";
 import { isActiveJob, sortJobs } from "../compute/compute-model";
@@ -46,6 +48,7 @@ export function summarize(
   jobs: ComputeJob[],
   range: Range,
   project: string,
+  complete = true,
 ) {
   const now = Date.parse(snapshot.as_of);
   const since = now - windows[range] * day;
@@ -75,7 +78,18 @@ export function summarize(
         if (row.kind === "issue") ids.add(row.id);
         // The response can cover more than the chosen range.
         const segments = row.segments.filter((s) => !s.end ? s.kind === "run" || Date.parse(s.start) >= since : Date.parse(s.end) >= since);
-        const visible = row.visible && (row.active || !!row.attention || !!segments.length || !row.issues.length);
+        const waits = (row.waits ?? []).filter((wait) => ids.has(wait.issue_id ?? "") && (!wait.project_id || wait.project_id === p.id) &&
+          !wait.chat_session_id && isResourceWait(wait) && (!wait.since || Date.parse(wait.since) <= now) &&
+          (!wait.until || Date.parse(wait.until) >= since));
+        const currentWaits = waits.filter((wait) => !wait.until);
+        // Older snapshots combined root and descendant attention. The
+        // related issues in the same response still carry their own status.
+        const related = row.issues.filter((issue) => row.kind === "node" || issue.id !== row.id);
+        const relatedAttention = row.related_attention ??
+          (related.some((issue) => issue.status === "blocked") ? "blocked" :
+            related.some((issue) => issue.status === "in_review") ? "in_review" : undefined);
+        const visible = (row.visible || waits.length > 0) && (row.active || !!row.attention || !!relatedAttention ||
+          row.status === "blocked" || row.status === "in_review" || !!segments.length || !!waits.length || !row.issues.length);
         const work = [...ids]
           .flatMap((id) => grouped.get(id) ?? [])
           .filter((job) => !job.project_id || job.project_id === p.id);
@@ -95,7 +109,14 @@ export function summarize(
           }
         }
         const live = work.filter(isActiveJob);
-        const active = row.active || !!live.length;
+        const operation = operationalState({
+          running: segments.some(isRunning) || live.some((job) => job.status === "running"),
+          waiting: currentWaits.length > 0,
+          queued: segments.some((segment) => segment.kind === "run" && !segment.end &&
+            !currentWaits.some((wait) => wait.id === segment.id)) || live.some((job) => job.status !== "running"),
+          complete: complete && snapshot.waits_complete === true && !snapshot.truncated,
+        });
+        const active = row.active || !!live.length || !!currentWaits.length;
         const flags = { all: true, mine: row.needs_me, active, done: row.completed };
         for (const key of filters) if (flags[key]) counts[key]++;
         for (const job of live) {
@@ -106,16 +127,34 @@ export function summarize(
             issue_title: job.issue_title || row.issues.find((issue) => issue.id === job.owner_issue_id)?.title || row.title,
           });
         }
-        return [{ ...row, visible, segments, jobs: work, flags }];
+        return [{ ...row, visible, related_attention: relatedAttention, segments, waits, operation, jobs: work, flags }];
       });
       return { ...p, rows, pulse: pulse(rows, p.last_progress?.at) };
     });
+  // The list also covers conversations that have no row, such as a project manager's.
+  const mentions = (snapshot.mentions ?? [])
+    .filter((m) => !project || m.project_id === project)
+    .map((m) => ({ ...m, project: snapshot.projects.find((p) => p.id === m.project_id)?.title }));
+  if (snapshot.mentions) counts.mine = mentions.length;
   running.sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.id.localeCompare(b.id));
   counts.computing = activeJobs.size;
-  return { projects, counts, now, running, activeJobs: sortJobs([...activeJobs.values()]) };
+  return { projects, counts, now, running, mentions, activeJobs: sortJobs([...activeJobs.values()]) };
 }
 
-export type Work = ProgressRow & { jobs: ComputeJob[]; flags: Record<Filter, boolean> };
+export type MentionItem = ReturnType<typeof summarize>["mentions"][number];
+export type Work = ProgressRow & { waits: AgentWaitingEvent[]; operation: OperationalState; jobs: ComputeJob[]; flags: Record<Filter, boolean> };
+
+// Only observations with a real start can form an interval. A current
+// directory lock still contributes to the row state without a fabricated bar.
+export function waitIntervals(work: Work, now: number, range: Range) {
+  const since = now - windows[range] * day;
+  return work.waits.flatMap((wait) => {
+    const start = Date.parse(wait.since ?? "");
+    const end = wait.until ? Date.parse(wait.until) : now;
+    return start <= now && end >= start && end >= since
+      ? [{ wait, start: Math.max(start, since), end: Math.min(end, now) }] : [];
+  });
+}
 export type Span = { start: number; end: number; job: boolean; live: boolean; failed: boolean; runs: number };
 
 // Recorded execution inside the window, oldest first. Queued work has not executed yet.
@@ -186,7 +225,7 @@ export function openingRange(snapshot: WorkspaceProgress): Range {
 }
 
 // A row earns a place on the timeline by having something on it.
-export const isRecorded = (work: Work) => work.segments.length > 0 || work.jobs.length > 0;
+export const isRecorded = (work: Work) => work.segments.length > 0 || work.jobs.length > 0 || work.waits.length > 0;
 
 export type ProjectWork = ReturnType<typeof summarize>["projects"][number];
 
@@ -196,10 +235,19 @@ function pulse(rows: Work[], known?: string) {
   let runs = 0;
   let jobs = 0;
   let queued = false;
+  let waits = 0;
+  let waitingSince = -Infinity;
   let began = -Infinity;
   let last = known ? Date.parse(known) : -Infinity;
   const at = (date?: string) => (date ? Date.parse(date) || -Infinity : -Infinity);
   for (const row of rows) {
+    for (const wait of row.waits) {
+      if (!wait.until) {
+        waits++;
+        waitingSince = Math.max(waitingSince, at(wait.since));
+      }
+      last = Math.max(last, at(wait.since), at(wait.until));
+    }
     for (const s of row.segments) {
       if (isRunning(s)) {
         runs++;
@@ -221,7 +269,7 @@ function pulse(rows: Work[], known?: string) {
       last = Math.max(last, at(job.started_at), at(job.completed_at));
     }
   }
-  return { runs, jobs, queued, live: runs + jobs > 0, began, last };
+  return { runs, jobs, queued, waits, waitingSince, live: runs + jobs > 0, began, last };
 }
 
 // Running projects first, newest start on top, then by latest progress. Times compare by the
@@ -234,14 +282,15 @@ export function rankProjects<T extends Pick<ProjectWork, "pulse">>(projects: T[]
       Number(b.pulse.live) - Number(a.pulse.live) ||
       (a.pulse.live
         ? by(minute(a.pulse.began), minute(b.pulse.began))
-        : by(minute(a.pulse.last), minute(b.pulse.last))),
+        : Number(b.pulse.waits > 0) - Number(a.pulse.waits > 0) ||
+          by(minute(a.pulse.waits ? a.pulse.waitingSince : a.pulse.last), minute(b.pulse.waits ? b.pulse.waitingSince : b.pulse.last))),
   );
 }
 
 // What needs the viewer, then what is running. The rest is ordered by time spent.
 function priority(work: Work) {
   if (work.needs_me) return 0;
-  return work.segments.some(isRunning) || work.jobs.some((job) => job.status === "running") ? 1 : 2;
+  return work.operation === "running" ? 1 : work.operation === "resource_waiting" ? 2 : work.operation === "queued" ? 3 : 4;
 }
 
 export const staleDays = { min: 14, max: 90, limit: 3 } as const;

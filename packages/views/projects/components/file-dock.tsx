@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type ReactNode, type Ref, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Files, Link2, PanelRightClose, Pin } from "lucide-react";
@@ -15,10 +15,12 @@ import { PreviewTabs } from "./preview-tabs";
 import { paths, useWorkspaceSlug } from "@multica/core/paths";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { useOptionalNavigation } from "../../navigation";
+import { DOCK_HEADER, dockHeaderRef } from "./dock-header";
 import { visibleRow } from "../../common/visible-conversation-row";
 
 const PinnedFile = lazy(() => import("./pinned-file"));
-const DOCK_TRANSITION_MS = 220;
+// Keep in sync with --file-dock-duration in packages/ui/styles/base.css.
+const DOCK_TRANSITION_MS = 260;
 const DOCK_SETTLE_MS = DOCK_TRANSITION_MS + 120;
 const EMPTY_PINS: ProjectFilePin[] = [];
 
@@ -33,21 +35,32 @@ function pinRouteIntent(
   return matches ? params.get("pin") ?? "" : null;
 }
 
-export function FileDockLayout({ fileDock, children, withinContainer = false }: {
-  fileDock: Pick<ReturnType<typeof useFileDock>, "visible" | "dock">;
+type FileDock = Pick<ReturnType<typeof useFileDock>, "visible" | "dock">;
+
+/**
+ * Hosts the preview above everything inside it. Opening or closing never
+ * animates a width: the conversation takes its final width in one layout, and
+ * the preview slides over that layout as a finished surface.
+ */
+export function FileDockLayout({ fileDock, children, paneRef, split = false }: {
+  fileDock: FileDock;
   children: ReactNode;
-  withinContainer?: boolean;
+  paneRef?: Ref<HTMLDivElement>;
+  /** The children place `FileDockConversation` beside panels the preview covers. */
+  split?: boolean;
 }) {
   return (
-    <div data-file-dock-layout data-file-dock-container={withinContainer ? undefined : true}
-      className={cn("relative flex min-h-0 min-w-0 flex-1", withinContainer ? "h-full" : "@container/dock")}>
-      <div className={cn(
-        "flex min-w-0 flex-1 flex-col",
-        fileDock.visible && "invisible absolute inset-0 @min-[1080px]/dock:visible @min-[1080px]/dock:static",
-      )}>
-        {children}
-      </div>
+    <div ref={paneRef} data-file-dock-layout className="@container/dock relative flex min-h-0 min-w-0 flex-1">
+      {split ? children : <FileDockConversation fileDock={fileDock}>{children}</FileDockConversation>}
       {fileDock.dock}
+    </div>
+  );
+}
+
+export function FileDockConversation({ fileDock, children }: { fileDock: FileDock; children: ReactNode }) {
+  return (
+    <div data-file-dock-conversation={fileDock.visible ? "docked" : "full"} className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      {children}
     </div>
   );
 }
@@ -116,14 +129,19 @@ export function useFileDock(wsId: string, conversation: PinConversation | null, 
   const focus = useRef<"panel" | "trigger" | null>(null);
   const previousIntent = useRef<string | null>(null);
 
-  // Hold the first visible message through the dock's width change. Leave
-  // bottom-following to each conversation's existing scroll controller.
+  // Hold the reader's place when the conversation changes width: the live end
+  // if they are there, otherwise the first visible message. A conversation's own
+  // bottom-follow may not have noticed a scroll made just before the toggle.
   const anchor = useRef<{ log: HTMLElement; restore: () => void } | null>(null);
   const capturePosition = useCallback(() => {
     anchor.current = null;
     const container = triggerRef.current?.closest("[data-file-dock-layout]");
     const log = container?.querySelector<HTMLElement>('[role="log"], [data-tab-scroll-root]');
-    if (!log || log.scrollHeight - log.scrollTop - log.clientHeight < 2) return;
+    if (!log) return;
+    if (log.scrollHeight - log.scrollTop - log.clientHeight < 2) {
+      anchor.current = { log, restore: () => { log.scrollTop = log.scrollHeight; } };
+      return;
+    }
     const current = visibleRow(log);
     if (!current) return;
     anchor.current = { log, restore: () => {
@@ -162,7 +180,7 @@ export function useFileDock(wsId: string, conversation: PinConversation | null, 
   // An explicit close lasts until the reader changes conversations.
   useLayoutEffect(() => {
     if (!scope || (current && !current.automatic) || !pins.length) return;
-    const container = triggerRef.current?.closest("[data-file-dock-container]");
+    const container = triggerRef.current?.closest("[data-file-dock-layout]");
     if (!container) return;
     const show = () => {
       if (container.clientWidth < 1080) {
@@ -195,7 +213,16 @@ export function useFileDock(wsId: string, conversation: PinConversation | null, 
     const observer = new ResizeObserver(position.restore);
     observer.observe(position.log);
     if (position.log.firstElementChild) observer.observe(position.log.firstElementChild);
-    const stop = () => observer.disconnect();
+    // A virtual list can also move its rows without resizing: it replaces the
+    // estimated height of rows above the reader and keeps the same total. Catch
+    // that before it paints. Do not hold on a timer: that would also undo a jump
+    // to another message made while the pane settles.
+    const mutations = new MutationObserver(position.restore);
+    mutations.observe(position.log, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
+    const stop = () => {
+      observer.disconnect();
+      mutations.disconnect();
+    };
     const timeout = setTimeout(stop, DOCK_SETTLE_MS);
     position.log.addEventListener("wheel", stop, { passive: true });
     position.log.addEventListener("touchstart", stop, { passive: true });
@@ -263,7 +290,7 @@ export function useFileDock(wsId: string, conversation: PinConversation | null, 
     <PanelRightClose />
   </Button>;
   return {
-    visible, exiting, hide, pins, change,
+    visible, hide, pins, change,
     trigger: conversation && (
       <Button ref={triggerRef} variant={visible ? "brandSubtle" : "ghost"} size="icon"
         aria-expanded={visible} aria-label={title} title={title} onClick={() => {
@@ -279,11 +306,7 @@ export function useFileDock(wsId: string, conversation: PinConversation | null, 
       <div key={scope} data-file-dock-slide={visible ? "open" : "closed"} inert={!visible}
         onTransitionEnd={event => {
           if (!exiting) return;
-          const wide = getComputedStyle(event.currentTarget).position === "relative";
-          const finished = wide
-            ? event.target === event.currentTarget && event.propertyName === "width"
-            : event.target === event.currentTarget.firstElementChild && event.propertyName === "opacity";
-          if (finished) setExitingScope(undefined);
+          if (event.target === event.currentTarget.firstElementChild && event.propertyName === "transform") setExitingScope(undefined);
         }}>
       <aside ref={panelRef} tabIndex={-1} aria-label={title} aria-hidden={!visible}
         className="flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground outline-none @min-[1080px]/dock:border-l"
@@ -294,7 +317,7 @@ export function useFileDock(wsId: string, conversation: PinConversation | null, 
           }
         }}>
         {selected && !query.isError ? (
-          <Suspense fallback={<div className="flex items-center p-2"><Skeleton className="mr-2 h-8 flex-1" />{close}</div>}>
+          <Suspense fallback={<div ref={dockHeaderRef} className={cn(DOCK_HEADER, "px-1.5")}><Skeleton className="mr-2 h-8 flex-1" />{close}</div>}>
             <PinnedFile key={scope} wsId={wsId} projectId={projectId ?? ""} conversation={conversation} pin={selected}
               positions={positions} refreshPins={query.refetch} close={close}
               tabs={<PreviewTabs pins={pins} selected={selected.label} select={select} />}
@@ -304,7 +327,7 @@ export function useFileDock(wsId: string, conversation: PinConversation | null, 
           </Suspense>
         ) : (
           <>
-            <div className="flex items-center justify-between border-b py-1 pr-1 pl-3 text-label font-medium">{title}<div className="flex items-center">{copyAll}{close}</div></div>
+            <div ref={dockHeaderRef} className={cn(DOCK_HEADER, "justify-between pr-1.5 pl-3 text-label font-medium")}>{title}<div className="flex items-center">{copyAll}{close}</div></div>
             {query.isError ? <p className="p-3" role="alert">{t(($) => $.files.failed)}</p>
               : query.isPending ? <Skeleton className="m-3 h-32" />
               : pins.length ? <div className="space-y-2 p-3">

@@ -101,7 +101,7 @@ func TestHasMentionAll(t *testing.T) {
 }
 
 func TestParseConversationMentions(t *testing.T) {
-	const id = "4c59f621-4e8a-45b7-a4a2-dc1a958018d5"
+	const id = "f1c71001-0000-4000-8000-000000000001"
 	for content, want := range map[string]string{
 		"[@Main](mention://project/" + id + ")":                                         "project",
 		"[@Node \\[a\\]](mention://node/" + id + ")":                                    "node",

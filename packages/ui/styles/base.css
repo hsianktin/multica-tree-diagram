@@ -312,37 +312,22 @@ html[data-dnd-dragging="true"] * {
   transition: none;
 }
 
-/* The issue's resizable group keeps its full width. Trade the Details
- * share for the Pin preview without changing the group's saved layout. The
- * two flex factors interpolate together, so their sum stays constant. */
-[data-issue-pin="open"] > [data-panel][id="content"] {
-  flex-grow: 100 !important;
+/* The pinned-file preview is a finished surface that slides over its host.
+ * Animating a width instead would wrap every message again on each frame, so
+ * the conversation changes width once and only the preview moves. */
+[data-file-dock-layout] {
+  --file-dock-duration: 260ms;
 }
 
-[data-issue-pin="open"] > [data-right-sidebar-panel] {
-  flex-grow: 0 !important;
-}
-
-[data-issue-pin] > [data-separator] {
-  visibility: hidden;
-}
-
-[data-issue-pin] > [data-panel] {
-  transition: flex-grow 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* Keep the preview at its final reading width while the dock slides. On
- * compact layouts the same panel replaces the conversation. */
 [data-file-dock-slide] {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 20;
   overflow: hidden;
 }
 
 [data-file-dock-slide] > aside {
-  width: 100%;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  transition: transform var(--file-dock-duration) cubic-bezier(0.3, 0.3, 0, 1);
 }
 
 [data-file-dock-slide="closed"] {
@@ -350,37 +335,32 @@ html[data-dnd-dragging="true"] * {
 }
 
 [data-file-dock-slide="closed"] > aside {
-  transform: translateX(24px);
-  opacity: 0;
+  transform: translateX(100%);
 }
 
 @starting-style {
   [data-file-dock-slide="open"] > aside {
-    transform: translateX(24px);
-    opacity: 0;
+    transform: translateX(100%);
   }
 }
 
+/* A compact preview replaces the conversation, but only once it covers it. */
+[data-file-dock-conversation="docked"] {
+  visibility: hidden;
+  transition: visibility 0s linear var(--file-dock-duration);
+}
+
+/* Side by side, the preview also covers any panel to the right of the
+ * conversation. That panel keeps its layout; its width arrives as the overlap. */
 @container dock (min-width: 1080px) {
   [data-file-dock-slide] {
-    position: relative;
-    flex: none;
-    width: 40cqw;
-    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    left: auto;
+    width: max(40cqw, var(--file-dock-overlap, 0px));
   }
 
-  [data-file-dock-slide] > aside {
-    width: 40cqw;
-  }
-
-  [data-file-dock-slide="closed"] {
-    width: 0;
-  }
-
-  @starting-style {
-    [data-file-dock-slide="open"] {
-      width: 0;
-    }
+  [data-file-dock-conversation="docked"] {
+    visibility: visible;
+    padding-right: max(0px, 40cqw - var(--file-dock-overlap, 0px));
   }
 }
 
@@ -402,8 +382,7 @@ html[data-dnd-dragging="true"] * {
     transition: none;
   }
 
-  [data-issue-pin] > [data-panel],
-  [data-file-dock-slide],
+  [data-file-dock-conversation],
   [data-file-dock-slide] > aside {
     transition: none;
   }

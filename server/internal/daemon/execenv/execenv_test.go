@@ -408,7 +408,7 @@ func TestPredictRootDirWorstCaseLabelsStayWithinWindowsBudget(t *testing.T) {
 		WorkspacesRoot:  "/root",
 		WorkspaceID:     "a05b0e10-ee7a-4603-a72d-a548b2390cb2",
 		WorkspaceSlug:   strings.Repeat("workspace", 20),
-		TaskID:          "02b01ec0-e69d-7000-8000-0123456789ab",
+		TaskID:          "02b00000-0000-7000-8000-000000000002",
 		IssueIdentifier: strings.Repeat("issue", 20),
 	})
 	rel, err := filepath.Rel("/root", root)
@@ -6552,9 +6552,9 @@ func TestEnvironmentCleanupStandardModeRemovesWorkdir(t *testing.T) {
 func TestPredictRootDirDistinctForSharedUUIDv7Prefix(t *testing.T) {
 	t.Parallel()
 	ids := []string{
-		"02b01ec0-e69d-7000-8000-000000000001",
-		"02b01ec0-f014-7000-8000-000000000002",
-		"02b01ec0-f927-7000-8000-000000000003",
+		"02b00000-0000-7000-8000-000000000001",
+		"02b00000-0000-7000-8000-000000000003",
+		"02b00000-0000-7000-8000-000000000004",
 	}
 	seen := make(map[string]string, len(ids))
 	for _, id := range ids {
@@ -6577,8 +6577,8 @@ func TestPredictRootDirDistinctForSharedUUIDv7Prefix(t *testing.T) {
 // otherwise both ask git for agent/<name>/<same-prefix>.
 func TestLocalWorktreeBranchDistinctForSharedUUIDv7Prefix(t *testing.T) {
 	t.Parallel()
-	a := fmt.Sprintf("agent/%s/%s", sanitizeName("Reviewer"), taskKey("02b01ec0-e69d-7000-8000-000000000001"))
-	b := fmt.Sprintf("agent/%s/%s", sanitizeName("Reviewer"), taskKey("02b01ec0-f014-7000-8000-000000000002"))
+	a := fmt.Sprintf("agent/%s/%s", sanitizeName("Reviewer"), taskKey("02b00000-0000-7000-8000-000000000001"))
+	b := fmt.Sprintf("agent/%s/%s", sanitizeName("Reviewer"), taskKey("02b00000-0000-7000-8000-000000000003"))
 	if a == b {
 		t.Fatalf("both tasks resolved to branch %q", a)
 	}
@@ -6596,8 +6596,8 @@ func TestPrepareDoesNotDeleteConcurrentTaskEnv(t *testing.T) {
 
 	// Same first 8 hex chars — i.e. created inside the same ~65.5s window.
 	const (
-		taskA = "02b01ec0-e69d-7000-8000-000000000001"
-		taskB = "02b01ec0-f014-7000-8000-000000000002"
+		taskA = "02b00000-0000-7000-8000-000000000001"
+		taskB = "02b00000-0000-7000-8000-000000000003"
 	)
 
 	envA, err := Prepare(PrepareParams{
@@ -6655,12 +6655,12 @@ func TestPrepareDoesNotDeleteConcurrentTaskEnv(t *testing.T) {
 // combination that reintroduces the bug.
 func TestTaskKeyReadsTheRandomTail(t *testing.T) {
 	t.Parallel()
-	const id = "02b01ec0-e69d-7000-8000-0123456789ab"
+	const id = "02b00000-0000-7000-8000-000000000002"
 	got := taskKey(id)
 	if len(got) != taskKeyLen {
 		t.Fatalf("taskKey(%q) = %q (len %d), want len %d — long segments overflow MAX_PATH on Windows", id, got, len(got), taskKeyLen)
 	}
-	if want := "0123456789ab"; got != want {
+	if want := "000000000002"; got != want {
 		t.Fatalf("taskKey(%q) = %q, want %q — the segment must come from the random tail, not the timestamp head", id, got, want)
 	}
 	if short := taskKey("abc"); short != "abc" {
@@ -6675,7 +6675,7 @@ func TestTaskKeyReadsTheRandomTail(t *testing.T) {
 func TestPrepareRefusesEnvRootOwnedByAnotherTask(t *testing.T) {
 	t.Parallel()
 	workspacesRoot := t.TempDir()
-	const taskID = "02b01ec0-e69d-7000-8000-0123456789ab"
+	const taskID = "02b00000-0000-7000-8000-000000000002"
 
 	envRoot := PredictRootDir(RootDirParams{
 		WorkspacesRoot:  workspacesRoot,
@@ -6720,7 +6720,7 @@ func TestPrepareRefusesEnvRootOwnedByAnotherTask(t *testing.T) {
 func TestPrepareResetsItsOwnEnvRoot(t *testing.T) {
 	t.Parallel()
 	workspacesRoot := t.TempDir()
-	const taskID = "02b01ec0-e69d-7000-8000-0123456789ab"
+	const taskID = "02b00000-0000-7000-8000-000000000002"
 
 	first, err := Prepare(PrepareParams{
 		WorkspacesRoot: workspacesRoot,
@@ -6904,7 +6904,7 @@ func prepareSameTask(t *testing.T, workspacesRoot, taskID string) (*Environment,
 func TestPrepareRefusesOverlappingExecutionOfSameTask(t *testing.T) {
 	t.Parallel()
 	workspacesRoot := t.TempDir()
-	const taskID = "02b01ec0-e69d-7000-8000-0123456789ab"
+	const taskID = "02b00000-0000-7000-8000-000000000002"
 
 	live, err := prepareSameTask(t, workspacesRoot, taskID)
 	if err != nil {
@@ -6938,7 +6938,7 @@ func TestPrepareRefusesOverlappingExecutionOfSameTask(t *testing.T) {
 func TestPrepareResetsAfterPriorExecutionEnded(t *testing.T) {
 	t.Parallel()
 	workspacesRoot := t.TempDir()
-	const taskID = "02b01ec0-e69d-7000-8000-0123456789ab"
+	const taskID = "02b00000-0000-7000-8000-000000000002"
 
 	first, err := prepareSameTask(t, workspacesRoot, taskID)
 	if err != nil {
@@ -7077,7 +7077,7 @@ func TestClaimEnvRootRecoversOwnerTempLeftBeforeRename(t *testing.T) {
 func TestReleaseLockFreesEnvRootForALaterDispatch(t *testing.T) {
 	t.Parallel()
 	workspacesRoot := t.TempDir()
-	const taskID = "02b01ec0-e69d-7000-8000-0123456789ab"
+	const taskID = "02b00000-0000-7000-8000-000000000002"
 
 	first, err := prepareSameTask(t, workspacesRoot, taskID)
 	if err != nil {

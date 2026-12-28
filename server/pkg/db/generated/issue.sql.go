@@ -379,6 +379,11 @@ const deleteIssue = `-- name: DeleteIssue :exec
 WITH target AS (
     SELECT issue.id FROM issue WHERE issue.id = $1 AND issue.workspace_id = $2
 ),
+cleared_cache_observations AS (
+    DELETE FROM task_cache_observation WHERE task_id IN (
+        SELECT t.id FROM agent_task_queue t JOIN target ON t.issue_id = target.id
+    )
+),
 detached_nodes AS (
     UPDATE proposition_nodes SET issue_id = NULL, updated_at = clock_timestamp()
     WHERE workspace_id = $2 AND issue_id IN (SELECT target.id FROM target)
@@ -1525,6 +1530,50 @@ type LockIssueForDescriptionUpdateParams struct {
 // the same transaction while holding this lock.
 func (q *Queries) LockIssueForDescriptionUpdate(ctx context.Context, arg LockIssueForDescriptionUpdateParams) (Issue, error) {
 	row := q.db.QueryRow(ctx, lockIssueForDescriptionUpdate, arg.ID, arg.WorkspaceID)
+	var i Issue
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Title,
+		&i.Description,
+		&i.Status,
+		&i.Priority,
+		&i.AssigneeType,
+		&i.AssigneeID,
+		&i.CreatorType,
+		&i.CreatorID,
+		&i.ParentIssueID,
+		&i.AcceptanceCriteria,
+		&i.ContextRefs,
+		&i.Position,
+		&i.DueDate,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Number,
+		&i.ProjectID,
+		&i.OriginType,
+		&i.OriginID,
+		&i.FirstExecutedAt,
+		&i.StartDate,
+		&i.Metadata,
+		&i.Stage,
+		&i.Properties,
+		&i.Revision,
+		&i.LastActivityAt,
+		&i.StatusChangedAt,
+	)
+	return i, err
+}
+
+const lockIssueForRetryCancellation = `-- name: LockIssueForRetryCancellation :one
+SELECT issue.id, issue.workspace_id, issue.title, issue.description, issue.status, issue.priority, issue.assignee_type, issue.assignee_id, issue.creator_type, issue.creator_id, issue.parent_issue_id, issue.acceptance_criteria, issue.context_refs, issue.position, issue.due_date, issue.created_at, issue.updated_at, issue.number, issue.project_id, issue.origin_type, issue.origin_id, issue.first_executed_at, issue.start_date, issue.metadata, issue.stage, issue.properties, issue.revision, issue.last_activity_at, issue.status_changed_at FROM issue
+JOIN agent_task_queue AS retry ON retry.issue_id=issue.id
+WHERE retry.id=$1
+FOR UPDATE OF issue
+`
+
+func (q *Queries) LockIssueForRetryCancellation(ctx context.Context, id pgtype.UUID) (Issue, error) {
+	row := q.db.QueryRow(ctx, lockIssueForRetryCancellation, id)
 	var i Issue
 	err := row.Scan(
 		&i.ID,

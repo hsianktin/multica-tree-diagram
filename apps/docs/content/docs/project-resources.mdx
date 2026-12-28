@@ -141,3 +141,17 @@ Resource changes affect tasks created afterwards; they do not rewrite records of
 - [Projects](/projects) — learn about project context, progress, and the lead.
 - [Daemons and runtimes](/daemon-runtimes) — learn which computer picks up a task.
 - [Tasks](/tasks) — see run states such as `waiting_local_directory`.
+
+## Change project mode
+
+Create a Research project or convert an existing project. Preview the mapping before confirming a change.
+
+```bash
+multica project create --title "Research" --mode research
+multica project update <project-id> --mode research --dry-run
+multica project update <project-id> --mode research
+multica project update <project-id> --mode development --dry-run
+multica project update <project-id> --mode development
+```
+
+Open top-level issues become independent nodes. Children inherit the nearest linked ancestor. Use `--include-closed` to include closed issues without assigning a scientific verdict. In Development mode, linked issues recover their unset parent relationships, while the research tree and its conclusions remain stored. Use `--create-missing-issues` to create unassigned backlog issues for unlinked nodes, excluding the automatic default root. The mapping preview reports changes and skipped entries. Converting does not start agents.

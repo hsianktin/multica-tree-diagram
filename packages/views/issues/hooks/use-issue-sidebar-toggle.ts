@@ -77,14 +77,13 @@ export function useIssueSidebarToggle({
     else held.current?.align();
   }, [open, motionEnabled, release]);
 
-  const toggle = useCallback((holdLayout = true) => {
+  const toggle = useCallback(() => {
     const panel = panelRef.current;
     if (!panel) return;
     const opening = panel.isCollapsed();
     const group = groupRef.current;
     const composer = composerRef.current;
-    if (!holdLayout) release();
-    else if (group && composer && scroller && !held.current) {
+    if (group && composer && scroller && !held.current) {
       held.current = holdConversation(scroller, composer, following);
     }
 
@@ -97,11 +96,11 @@ export function useIssueSidebarToggle({
     else panel.collapse();
     target.current = panel.getSize().asPercentage;
 
-    if (holdLayout && group && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (group && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const narrow = Math.max(before, target.current);
       held.current?.constrain((group.getBoundingClientRect().width * (100 - narrow)) / 100);
     }
-  }, [panelRef, scroller, following, beginToggle, release]);
+  }, [panelRef, scroller, following, beginToggle]);
 
   const onLayoutChange = useCallback((layout: Layout) => {
     // A divider drag or group resize supersedes the programmatic destination.
@@ -114,5 +113,5 @@ export function useIssueSidebarToggle({
     }
   }, [release]);
 
-  return { groupRef, composerRef, toggle, onLayoutChange, onTransitionEnd, release };
+  return { groupRef, composerRef, toggle, onLayoutChange, onTransitionEnd };
 }

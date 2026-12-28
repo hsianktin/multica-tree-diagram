@@ -7,7 +7,9 @@ import type { PinConversation, ProjectFilePin } from "@multica/core/api/schemas"
 import { projectFilesOptions } from "@multica/core/projects/queries";
 import { Button } from "@multica/ui/components/ui/button";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
+import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
+import { DOCK_HEADER, dockHeaderRef } from "./dock-header";
 import { useProjectFilePreview } from "./project-file-preview";
 
 type Props = {
@@ -30,7 +32,7 @@ export default function PinnedFile({ wsId, projectId, conversation, pin, refresh
   const { path, attachment_id: attachmentId } = pin;
   const folder = path.substring(0, path.lastIndexOf("/"));
   const name = path.slice(path.lastIndexOf("/") + 1);
-  const { data, isError, isFetchedAfterMount, isFetching, refetch } = useQuery({
+  const { data, isError, isFetchedAfterMount, refetch } = useQuery({
     ...projectFilesOptions(wsId, projectId, folder),
     enabled: !!projectId && !!path,
     staleTime: 0,
@@ -38,6 +40,8 @@ export default function PinnedFile({ wsId, projectId, conversation, pin, refresh
     refetchInterval: path ? 10_000 : false,
     retry: false,
   });
+  // The metadata check above is silent. Only a refresh the reader asked for
+  // spins the button; a spinner every ten seconds reads as a reload.
   // A nested directory returns 404 when the entire mount goes away.
   const root = useQuery({
     ...projectFilesOptions(wsId, projectId, ""),
@@ -79,7 +83,7 @@ export default function PinnedFile({ wsId, projectId, conversation, pin, refresh
 
   return (
     <>
-      <div className="flex shrink-0 items-center gap-0.5 border-b px-1.5 py-1">
+      <div ref={dockHeaderRef} className={cn(DOCK_HEADER, "gap-0.5 px-1.5")}>
         {tabs}
         <div className="mx-1 h-4 w-px bg-border" />
         {html && <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-11"
@@ -87,13 +91,13 @@ export default function PinnedFile({ wsId, projectId, conversation, pin, refresh
           {raw ? <Eye /> : <CodeXml />}
         </Button>}
         <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-11" aria-label={t(($) => $.files.refresh)}
-          title={t(($) => $.files.refresh)} disabled={isFetching || preview.refreshing} onClick={() => {
+          title={t(($) => $.files.refresh)} disabled={preview.refreshing} onClick={() => {
             // A scroll event can still be queued when the reader presses
             // refresh. Capture the actual position before the preview collapses.
             if (preview.ready && scroller.current) positions.current.set(pin.label, scroller.current.scrollTop);
             void preview.refresh();
           }}>
-          <RefreshCw className={isFetching || preview.refreshing ? "motion-safe:animate-spin" : ""} />
+          <RefreshCw className={preview.refreshing ? "motion-safe:animate-spin" : ""} />
         </Button>
         <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-11" aria-label={t(($) => $.files.unpin)}
           title={t(($) => $.files.unpin)} onClick={onUnpin}>

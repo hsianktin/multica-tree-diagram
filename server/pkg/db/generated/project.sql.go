@@ -31,7 +31,7 @@ INSERT INTO project (
     lead_type, lead_id, priority, start_date, due_date, mode
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::text, 'development')
-) RETURNING id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id
+) RETURNING id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at
 ), ensure_root AS (
     INSERT INTO proposition_nodes (workspace_id, project_id, relation_type, title, is_default_root)
     SELECT s.workspace_id, s.id, 'ROOT', s.title, true FROM saved s
@@ -40,7 +40,7 @@ INSERT INTO project (
         WHERE n.workspace_id = s.workspace_id AND n.project_id = s.id AND n.parent_node_id IS NULL
     )
 )
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id FROM saved
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at FROM saved
 `
 
 type CreateProjectParams struct {
@@ -77,6 +77,7 @@ type CreateProjectRow struct {
 	ManagerIssueID            pgtype.UUID        `json:"manager_issue_id"`
 	Mode                      string             `json:"mode"`
 	DefaultNodeManagerAgentID pgtype.UUID        `json:"default_node_manager_agent_id"`
+	ModeChangedAt             pgtype.Timestamptz `json:"mode_changed_at"`
 }
 
 func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (CreateProjectRow, error) {
@@ -114,6 +115,7 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (C
 		&i.ManagerIssueID,
 		&i.Mode,
 		&i.DefaultNodeManagerAgentID,
+		&i.ModeChangedAt,
 	)
 	return i, err
 }
@@ -136,7 +138,7 @@ func (q *Queries) DeleteProject(ctx context.Context, arg DeleteProjectParams) er
 }
 
 const getProjectInWorkspace = `-- name: GetProjectInWorkspace :one
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id FROM project
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at FROM project
 WHERE id = $1 AND workspace_id = $2
 `
 
@@ -168,6 +170,7 @@ func (q *Queries) GetProjectInWorkspace(ctx context.Context, arg GetProjectInWor
 		&i.ManagerIssueID,
 		&i.Mode,
 		&i.DefaultNodeManagerAgentID,
+		&i.ModeChangedAt,
 	)
 	return i, err
 }
@@ -209,7 +212,7 @@ func (q *Queries) GetProjectIssueStats(ctx context.Context, projectIds []pgtype.
 }
 
 const listProjects = `-- name: ListProjects :many
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id FROM project
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at FROM project
 WHERE workspace_id = $1
   AND ($2::text IS NULL OR status = $2)
   AND ($3::text IS NULL OR priority = $3)
@@ -251,6 +254,7 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 			&i.ManagerIssueID,
 			&i.Mode,
 			&i.DefaultNodeManagerAgentID,
+			&i.ModeChangedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -290,6 +294,7 @@ UPDATE project SET
     icon = $4,
     status = COALESCE($5, status),
     priority = COALESCE($6, priority),
+    mode_changed_at = CASE WHEN mode IS DISTINCT FROM COALESCE($7, mode) THEN now() ELSE mode_changed_at END,
     mode = COALESCE($7, mode),
     default_node_manager_agent_id = CASE
         WHEN COALESCE($7::text, mode) <> 'research' THEN NULL
@@ -302,7 +307,7 @@ UPDATE project SET
     due_date = $13,
     updated_at = now()
 WHERE project.id = $1
-RETURNING id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id
+RETURNING id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at
 ), ensure_root AS (
     INSERT INTO proposition_nodes (workspace_id, project_id, relation_type, title, is_default_root)
     SELECT s.workspace_id, s.id, 'ROOT', s.title, true FROM saved s
@@ -311,7 +316,7 @@ RETURNING id, workspace_id, title, description, icon, status, lead_type, lead_id
         WHERE n.workspace_id = s.workspace_id AND n.project_id = s.id AND n.parent_node_id IS NULL
     )
 )
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id FROM saved
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, manager_agent_id, manager_assigned_by, manager_chat_session_id, manager_issue_id, mode, default_node_manager_agent_id, mode_changed_at FROM saved
 `
 
 type UpdateProjectParams struct {
@@ -350,6 +355,7 @@ type UpdateProjectRow struct {
 	ManagerIssueID            pgtype.UUID        `json:"manager_issue_id"`
 	Mode                      string             `json:"mode"`
 	DefaultNodeManagerAgentID pgtype.UUID        `json:"default_node_manager_agent_id"`
+	ModeChangedAt             pgtype.Timestamptz `json:"mode_changed_at"`
 }
 
 func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (UpdateProjectRow, error) {
@@ -389,6 +395,7 @@ func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (U
 		&i.ManagerIssueID,
 		&i.Mode,
 		&i.DefaultNodeManagerAgentID,
+		&i.ModeChangedAt,
 	)
 	return i, err
 }

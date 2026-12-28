@@ -1471,6 +1471,14 @@ export const ProjectSchema = z.object({
   issue_count: z.number().default(0),
   done_count: z.number().default(0),
   resource_count: z.number().default(0),
+  mode_mapping: z.array(z.object({
+    action: z.string(),
+    title: z.string().optional(),
+    issue: z.string().optional(),
+    node: z.string().optional(),
+    target: z.string().optional(),
+    reason: z.string().optional(),
+  })).optional(),
 }).loose();
 
 export const ListProjectsResponseSchema = z.object({
@@ -1622,6 +1630,7 @@ const ResearchActivitySchema = z.object({
   last_task_status: z.string().default(""),
   // Older servers omit it. Empty means the issue is closed.
   work_state: z.string().optional().catch(undefined),
+  resource_waits: z.array(z.lazy(() => AgentWaitingEventSchema)).optional().catch(undefined),
   stalled: z.boolean().optional().catch(undefined),
   stalled_reason: z.string().optional().catch(undefined),
   active_task_ids: z.array(z.string()).catch([]),
@@ -2270,14 +2279,21 @@ const TaskUsageSchema = z.object({
   cost_usd_ticks: z.number().optional(),
 }).loose();
 
+export const WaitingPrioritySchema = z.enum(["urgent", "high", "medium", "low", "none"]);
+export const WaitingMutationSchema = z.object({ id: z.string().uuid() });
 export const AgentWaitingEventSchema = z.object({
+  source: z.enum(["subscription", "retry", "directory"]).optional().catch(undefined),
+  priority: WaitingPrioritySchema.optional().catch(undefined),
+  can_manage: z.boolean().optional().catch(undefined),
+  management_reason: z.string().optional().catch(undefined),
   id: z.string().min(1),
   agent_id: z.string().min(1),
-  issue_id: z.string().optional().catch(undefined),
-  chat_session_id: z.string().optional().catch(undefined),
+  issue_id: z.string().optional(),
+  chat_session_id: z.string().optional(),
   title: z.string().catch(""),
-  project_id: z.string().optional().catch(undefined),
-  since: z.string().optional().catch(undefined),
+  project_id: z.string().optional(),
+  since: z.string().optional(),
+  until: z.string().optional(),
   job_title: z.string().optional().catch(undefined),
   host_label: z.string().optional().catch(undefined),
   retry_reason: z.string().optional().catch(undefined),
@@ -2303,7 +2319,12 @@ export const AgentWaitingEventsSchema = z.array(z.unknown()).transform((raw) => 
     const result = AgentWaitingEventSchema.safeParse(value);
     if (result.success) rows.push(result.data);
   }
-  return { rows, partial: rows.length !== raw.length };
+  return {
+    rows,
+    partial: rows.length !== raw.length || rows.some((row) => (!row.issue_id && !row.chat_session_id) ||
+      (!!row.issue_id && !!row.chat_session_id) || (!!row.since && !Number.isFinite(Date.parse(row.since))) ||
+      (!!row.until && !Number.isFinite(Date.parse(row.until)))),
+  };
 });
 export type AgentWaitingEventsSnapshot = z.infer<typeof AgentWaitingEventsSchema>;
 

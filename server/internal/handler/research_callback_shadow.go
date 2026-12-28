@@ -14,7 +14,7 @@ import (
 
 const ResearchCallbackShadowInterval = 5 * time.Minute
 
-// SweepResearchCallbackShadow only observes explicit child-run handoffs.
+// SweepResearchCallbackShadow observes child wakes and received decision notices.
 // Until compute submissions and callbacks share a structured logical ID, an
 // in-flight compute job makes the session forecast unavailable.
 func (h *Handler) SweepResearchCallbackShadow(ctx context.Context, replay bool) {
@@ -94,7 +94,7 @@ func (h *Handler) observeResearchCallbacks(ctx context.Context, now time.Time, p
 			}
 		}
 		log := slog.With("project_id", project.ID.String(), "issue_id", session.ID.String(),
-			"agent_id", session.AssigneeID.String(), "session_id", prior.SessionID.String, "as_of", now, "scope", "child_run_handoffs")
+			"agent_id", session.AssigneeID.String(), "session_id", prior.SessionID.String, "as_of", now, "scope", "child_and_delegated_runs")
 		if replay {
 			log.InfoContext(ctx, "research callback replay", "scores_5_15_30", replayCallbacks(now, since, journeys[session.ID]))
 		} else if untracked {

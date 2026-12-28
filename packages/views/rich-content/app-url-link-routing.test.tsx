@@ -94,7 +94,7 @@ describe("RichContent link routing", () => {
   });
 
   it("keeps a pasted Tree URL intact outside its project", () => {
-    const path = "/acme/projects/8f14e45f-ceea-4d0e-a1a2-9b1c0d3e4f5a?view=tree&node=4c59f621-4e8a-45b7-a4a2-dc1a958018d5";
+    const path = "/acme/projects/8f14e45f-ceea-4d0e-a1a2-9b1c0d3e4f5a?view=tree&node=f1c71001-0000-4000-8000-000000000001";
     renderContent(APP_ORIGIN + path);
     screen.getByRole("link").click();
     expect(navigatedPaths).toEqual([path]);

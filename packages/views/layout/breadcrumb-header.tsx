@@ -1,10 +1,11 @@
 "use client";
 
-import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@multica/ui/lib/utils";
 import { PageHeader } from "./page-header";
 import { AppLink } from "../navigation";
+import { clearWindowControls } from "./window-controls";
 
 /**
  * One ancestor crumb. Always a clickable link to the segment's container — the
@@ -22,6 +23,8 @@ export interface BreadcrumbSegment {
    */
   className?: string;
 }
+
+const headerRef = clearWindowControls("calc(var(--spacing) * 4)");
 
 interface BreadcrumbHeaderProps {
   /** Ancestor links, rendered left-to-right with chevron separators. */
@@ -46,44 +49,6 @@ interface BreadcrumbHeaderProps {
  * real containers and clicking one navigates up to it.
  */
 export function BreadcrumbHeader({ segments, leaf, actions, pinnedActions, leading, className }: BreadcrumbHeaderProps) {
-  const headerRef = useRef<HTMLElement>(null);
-
-  useLayoutEffect(() => {
-    const header = headerRef.current;
-    if (!header) return;
-
-    // The demo1 Electron wrapper publishes the widths of its overlaid window
-    // controls and menu on the root. Its title-bar probe can miss a header
-    // that grows into that area during a sidebar transition.
-    const root = document.documentElement;
-    const applyInset = () => {
-      const controls = root.style.getPropertyValue("--mc-controls");
-      if (!controls) return;
-
-      const menu = root.style.getPropertyValue("--mc-button");
-      const frameWidth = (parseFloat(controls) || 0) + (parseFloat(menu) || 0);
-      const { right, top } = header.getBoundingClientRect();
-      const inset = top < 48 && frameWidth > 0 && !root.classList.contains("mc-fullscreen")
-        ? Math.max(0, Math.ceil(right - (window.innerWidth - frameWidth - 8)))
-        : 0;
-      // Override the wrapper's probe-based padding, which is also important.
-      header.style.setProperty("padding-right", `max(calc(var(--spacing) * 4), ${inset}px)`, "important");
-    };
-
-    const resize = new ResizeObserver(applyInset);
-    const frame = new MutationObserver(applyInset);
-    resize.observe(header, { box: "border-box" });
-    frame.observe(root, { attributes: true, attributeFilter: ["class", "style"] });
-    window.addEventListener("resize", applyInset);
-    applyInset();
-    return () => {
-      resize.disconnect();
-      frame.disconnect();
-      window.removeEventListener("resize", applyInset);
-      header.style.removeProperty("padding-right");
-    };
-  }, []);
-
   return (
     <PageHeader ref={headerRef} leading={leading} className={cn("bg-background text-body", className)}>
       <div className="flex min-w-0 flex-auto items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">

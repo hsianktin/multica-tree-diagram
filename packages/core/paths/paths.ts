@@ -62,6 +62,7 @@ function workspaceScoped(slug: string) {
       `${ws}/chat?session=${encode(sessionId)}`,
     myIssues: () => `${ws}/my-issues`,
     runtimes: () => `${ws}/runtimes`,
+    cache: () => `${ws}/cache`,
     compute: () => `${ws}/compute`,
     computeJob: (jobId: string) => `${ws}/compute?job=${encode(jobId)}`,
     runtimeDetail: (id: string) => `${ws}/runtimes/${encode(id)}`,

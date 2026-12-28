@@ -203,6 +203,9 @@ WITH
 batch AS MATERIALIZED (
     SELECT id FROM unnest(@task_ids::uuid[]) AS t(id)
 ),
+deleted_task_cache_observations AS (
+    DELETE FROM task_cache_observation WHERE task_id IN (SELECT id FROM batch)
+),
 deleted_task_usage AS (
     DELETE FROM task_usage WHERE task_id IN (SELECT id FROM batch)
 ),

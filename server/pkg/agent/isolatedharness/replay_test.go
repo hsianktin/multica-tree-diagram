@@ -12,7 +12,7 @@ import (
 func demo13594FailureEvents() []Event {
 	return []Event{
 		{ID: "root-82f9", IssueID: "DEMO1-3595", AgentID: "simulator", Role: RoleMainAgent, Kind: "dispatch"},
-		{ID: "root-07d8", IssueID: "DEMO1-3595", AgentID: "simulator", Role: RoleMainAgent, Kind: "notification", ThreadID: "02b29e2d-07d3"},
+		{ID: "root-07d8", IssueID: "DEMO1-3595", AgentID: "simulator", Role: RoleMainAgent, Kind: "notification", ThreadID: "example-thread"},
 		{ID: "childA-result", IssueID: "DEMO1-3596", AgentID: "simulator", Role: RoleWorker, Kind: "result", Packet: validPacket("accept_result")},
 		{ID: "childB-run", IssueID: "DEMO1-3597", AgentID: "simulator", Role: RoleWorker, Kind: "dispatch"},
 		{ID: "childB-blocked", IssueID: "DEMO1-3597", AgentID: "simulator", Role: RoleWorker, Kind: "blocked", Packet: validPacket("request_recovery")},
