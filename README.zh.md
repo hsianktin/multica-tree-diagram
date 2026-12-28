@@ -1,8 +1,9 @@
+<!-- Images use a CDN pinned to a commit because raw.githubusercontent.com sometimes returns 503. When an image changes, push it first and then update the commit in these URLs. -->
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-  <img src="docs/assets/logo-light.svg" width="64" alt="Multica 标识">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/logo-dark.svg">
+  <img src="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/logo-light.svg" width="64" alt="Multica 标识">
 </picture>
 
 # Multica - Tree Diagram ver.
@@ -19,7 +20,7 @@ Tree Diagram 是基于 [Multica](https://github.com/multica-ai/multica) 的独�
 
 </div>
 
-![Multica Super Agent 系统图，展示持久项目上下文、两种协作拓扑、监督计算及证据回流](docs/assets/workspace-edition/super-agent-system.svg)
+![Multica Super Agent 系统图，展示持久项目上下文、两种协作拓扑、监督计算及证据回流](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/super-agent-system.svg)
 
 ## 我们的核心观点：项目是持续协作的基本单位
 
@@ -48,13 +49,13 @@ Tree Diagram 在上游 Multica 的 Issue 和 Agent 基础上，进一步支持 *
 
 #### Development · Manager 中心拓扑
 
-![以项目 Manager 为中心的 Issue 协作拓扑](docs/assets/workspace-edition/development-coordination.png)
+![以项目 Manager 为中心的 Issue 协作拓扑](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/development-coordination.png)
 
 追踪 Manager 的派发、Issue 之间的交接与审核。
 
 #### Research · 研究树交互拓扑
 
-![研究节点树上叠加的 Agent 交互路径](docs/assets/workspace-edition/research-coordination.png)
+![研究节点树上叠加的 Agent 交互路径](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/research-coordination.png)
 
 在研究树的节点上直接查看不同分支及上级之间的交互关系。
 
@@ -94,7 +95,7 @@ Manager 派发数据分析任务。Agent 先运行单核试验，再根据资源
 
 ### 看见整个项目组合的进展
 
-![工作区首页，按项目聚合 Agent 运行、计算任务与时间线](docs/assets/workspace-edition/home.png)
+![工作区首页，按项目聚合 Agent 运行、计算任务与时间线](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/home.png)
 
 首页自动刷新，汇聚活跃 Agent、Compute 作业、Issue 里程碑和研究节点的执行时间线。活跃项目优先展示，同时保留待关注事项与近期少有进展的项目。状态栏突出需要关注的运行和资源状态。
 
@@ -102,7 +103,7 @@ Manager 派发数据分析任务。Agent 先运行单核试验，再根据资源
 
 | **研究树与 Main Agent** | **Project Home 共享上下文** |
 | :--- | :--- |
-| [![研究树与项目 Manager 的对话](docs/assets/workspace-edition/research-tree.png)](docs/assets/workspace-edition/research-tree.png) | [![Project Home 的共享简介与项目资源](docs/assets/workspace-edition/project-context.png)](docs/assets/workspace-edition/project-context.png) |
+| [![研究树与项目 Manager 的对话](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/research-tree.png)](docs/assets/workspace-edition/research-tree.png) | [![Project Home 的共享简介与项目资源](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/project-context.png)](docs/assets/workspace-edition/project-context.png) |
 | 围绕研究问题组织节点、依赖、证据与结论。 | 记录项目目标、方法、规则及关键资料，供不同 Agent 使用。 |
 
 - **Project Manager** 拥有独立的 Main Agent 对话和版本化记忆，协调派发、评审和后续任务。
@@ -112,7 +113,7 @@ Manager 派发数据分析任务。Agent 先运行单核试验，再根据资源
 
 ### 让 Agent 使用真实计算资源
 
-![独立 Compute 界面，展示主机资源、计算进度和预计耗时](docs/assets/workspace-edition/compute-estimates.png)
+![独立 Compute 界面，展示主机资源、计算进度和预计耗时](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/compute-estimates.png)
 
 Compute 将长时间计算交给连接的主机监督，Agent 可以在作业运行期间结束自己的对话轮次。
 
@@ -128,8 +129,8 @@ Compute 将长时间计算交给连接的主机监督，Agent 可以在作业运
 ### 让证据与对话相伴
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workspace-edition/dock-dark.png">
-  <img src="docs/assets/workspace-edition/dock-light.png" alt="Issue 对话旁的 Markdown 报告，包含实验结果与复现命令">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/dock-dark.png">
+  <img src="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/dock-light.png" width="100%" alt="Issue 对话旁的 Markdown 报告，包含实验结果与复现命令">
 </picture>
 
 Agent 可以把 Markdown、PDF、图片和自包含 HTML 固定到对话侧栏。每个 Issue、研究节点、Main Agent 对话以及独立 Chat 都有各自的 Pin。

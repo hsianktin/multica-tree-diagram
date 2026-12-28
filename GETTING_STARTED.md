@@ -1,3 +1,4 @@
+<!-- Images use a CDN pinned to a commit because raw.githubusercontent.com sometimes returns 503. When an image changes, push it first and then update the commit in these URLs. -->
 # Getting Started · Multica - Tree Diagram ver.
 
 [← README](README.md) · [中文简介](README.zh.md) · [Release notes](RELEASE.md)
@@ -105,7 +106,7 @@ Keep the project brief focused on durable context. The Project Manager's revisio
 3. Split the root into branches for implementation, independent reproduction and error analysis. Assign agents to the work; choose different providers or runtimes when helpful.
 4. Review the nodes' evidence and conclusions in **Consensus** and **Reports**. The tree tracks activity separately from scientific verdicts; the project time axis tracks task and compute activity.
 
-![Research tree example with demonstration node states](docs/assets/workspace-edition/research-tree.png)
+![Research tree example with demonstration node states](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/research-tree.png)
 
 The manager, delegated agents and supervised compute together form the Super Agent. Agents can inspect the offline instructions for the available operations before changing the tree:
 
@@ -145,7 +146,7 @@ multica project pin add PROJECT_ID --issue ISSUE_ID --label Draft --path paper/d
 
 Uploaded attachments work even without a project directory. Self-contained HTML previews are supported up to 1 MiB. Inline assets into that HTML; separate tabs are independent previews.
 
-![Native Markdown evidence beside the issue conversation with demonstration data](docs/assets/workspace-edition/dock-light.png)
+![Native Markdown evidence beside the issue conversation with demonstration data](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/dock-light.png)
 
 ## 5. Run a compute pilot
 

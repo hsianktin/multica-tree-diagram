@@ -1,8 +1,9 @@
+<!-- Images use a CDN pinned to a commit because raw.githubusercontent.com sometimes returns 503. When an image changes, push it first and then update the commit in these URLs. -->
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-  <img src="docs/assets/logo-light.svg" width="64" alt="Multica logo">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/logo-dark.svg">
+  <img src="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/logo-light.svg" width="64" alt="Multica logo">
 </picture>
 
 # Multica - Tree Diagram ver.
@@ -19,7 +20,7 @@ Tree Diagram is an independent flavored fork of [Multica](https://github.com/mul
 
 </div>
 
-![The Multica Super Agent: persistent Project Home, two coordination structures, supervised compute and evidence review](docs/assets/workspace-edition/super-agent-system.svg)
+![The Multica Super Agent: persistent Project Home, two coordination structures, supervised compute and evidence review](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/super-agent-system.svg)
 
 ## Our core idea: the project is the persistent unit of collaboration
 
@@ -48,13 +49,13 @@ Every project has a dedicated **Coordination** tab with two complementary views.
 
 #### Development · Manager-centric topology
 
-![Development coordination view showing a project manager connected to issue conversations](docs/assets/workspace-edition/development-coordination.png)
+![Development coordination view showing a project manager connected to issue conversations](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/development-coordination.png)
 
 Follow delegated work and review requests across the issue network.
 
 #### Research · Tree-centric topology
 
-![Research coordination view overlaying interaction paths onto the project research tree](docs/assets/workspace-edition/research-coordination.png)
+![Research coordination view overlaying interaction paths onto the project research tree](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/research-coordination.png)
 
 Follow conversations along the research hierarchy, with interaction paths overlaid directly on its nodes.
 
@@ -94,7 +95,7 @@ If quota, runtime connectivity or compute capacity becomes unavailable, durable 
 
 ### See your entire project portfolio at a glance
 
-![Workspace Home with running agents, Compute jobs and timelines grouped by project](docs/assets/workspace-edition/home.png)
+![Workspace Home with running agents, Compute jobs and timelines grouped by project](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/home.png)
 
 Workspace Home brings active agent runs, Compute jobs, issue milestones and research-node activity together on an automatically refreshed timeline. Project ordering emphasizes active work. Quiet projects and outstanding decisions remain discoverable, and an attention-focused status bar shows important execution and resource states.
 
@@ -102,7 +103,7 @@ Workspace Home brings active agent runs, Compute jobs, issue milestones and rese
 
 | **Research Tree and Main Agent** | **Project Home and shared context** |
 | :--- | :--- |
-| [![Research Tree next to the Project Manager conversation](docs/assets/workspace-edition/research-tree.png)](docs/assets/workspace-edition/research-tree.png) | [![Project Home showing objectives and project resources](docs/assets/workspace-edition/project-context.png)](docs/assets/workspace-edition/project-context.png) |
+| [![Research Tree next to the Project Manager conversation](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/research-tree.png)](docs/assets/workspace-edition/research-tree.png) | [![Project Home showing objectives and project resources](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/project-context.png)](docs/assets/workspace-edition/project-context.png) |
 | Organize dependencies, evidence and verdicts around a research question. | Maintain a shared brief, methodology, constraints, resources and links for project-bound tasks. |
 
 - **Project Manager.** A dedicated Main Agent conversation and revisioned memory preserve coordination decisions, delegated work, review requests and next actions.
@@ -112,7 +113,7 @@ Workspace Home brings active agent runs, Compute jobs, issue milestones and rese
 
 ### Give agents access to real computation
 
-![Dedicated Compute dashboard with a running simulation, host resources, progress and predicted duration](docs/assets/workspace-edition/compute-estimates.png)
+![Dedicated Compute dashboard with a running simulation, host resources, progress and predicted duration](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/compute-estimates.png)
 
 Agents can submit long-running computations to supervised local or remote hosts rather than keep an interactive turn alive until a program exits.
 
@@ -128,8 +129,8 @@ An optional [Quota Bridge](docs/quota-bridge.md) provides shareable provider all
 ### Keep evidence beside the conversation
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workspace-edition/dock-dark.png">
-  <img src="docs/assets/workspace-edition/dock-light.png" alt="Issue conversation beside a pinned Markdown report with trial results and reproducible commands">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/dock-dark.png">
+  <img src="https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/dock-light.png" width="100%" alt="Issue conversation beside a pinned Markdown report with trial results and reproducible commands">
 </picture>
 
 An Agent can pin a Markdown report, PDF, figure or self-contained HTML preview beside the conversation. Each Issue, research node, Main Agent conversation and independent Chat owns its own pins.
