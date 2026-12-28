@@ -522,12 +522,29 @@ it.each([true, false])("focuses a routed node unless the reader is typing (typin
 
 it("keeps the Legend control accessible on a narrow tree and remembers the choice per project", async ({ onTestFinished }) => {
   const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, value: 330 });
+  let canvasWidth = 330;
+  const observers = new Map<ResizeObserver, ResizeObserverCallback>();
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class implements ResizeObserver {
+    constructor(callback: ResizeObserverCallback) { observers.set(this, callback); }
+    observe() {}
+    unobserve() {}
+    disconnect() { observers.delete(this); }
+  };
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => canvasWidth });
+  const resize = (next: number) => act(() => {
+    canvasWidth = next;
+    for (const [observer, callback] of [...observers]) callback([], observer);
+  });
   onTestFinished(() => {
+    globalThis.ResizeObserver = OriginalResizeObserver;
     if (width) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    window.localStorage.removeItem("multica.researchGraph.legend.v2.legend-a");
     window.localStorage.removeItem("multica.researchGraph.legend.v1.legend-a");
   });
+  // A formerly saved open choice has no information about the canvas size.
+  window.localStorage.setItem("multica.researchGraph.legend.v1.legend-a", "open");
   const user = userEvent.setup();
   const tree = PropositionTreeSchema.parse({ nodes: [{
     id: "goal", workspace_id: "ws", project_id: "legend-a", title: "Goal",
@@ -549,7 +566,17 @@ it("keeps the Legend control accessible on a narrow tree and remembers the choic
   await user.keyboard("{Enter}");
   expect(legend).not.toBeVisible();
   expect(layer.style.transform).toBe(manual);
+  resize(800);
+  expect(button()).toHaveAttribute("aria-expanded", "true");
   await user.click(button());
+  await user.click(button()); // Explicitly open on the wide canvas.
+  resize(330);
+  expect(button()).toHaveAttribute("aria-expanded", "false");
+  expect(legend).not.toBeVisible();
+  resize(800);
+  expect(button()).toHaveAttribute("aria-expanded", "true");
+  resize(330);
+  await user.click(button()); // Narrow mode still supports manual expansion.
   rerender(view("legend-b"));
   expect(button()).toHaveAttribute("aria-expanded", "false");
   rerender(view("legend-a"));

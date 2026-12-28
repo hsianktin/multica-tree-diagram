@@ -172,21 +172,25 @@ function ProjectPropositionGraph({ tree, projectId, statuses = defaultStatuses, 
   const touches = useRef(new Map<number, TouchPoint>());
   const touchStart = useRef<TouchPoint | null>(null);
   const legendId = useId();
-  const legendKey = projectId ? `multica.researchGraph.legend.v1.${projectId}` : null;
-  const [legendPreference, setLegendPreference] = useState<boolean | null>(() => {
+  const legendKey = projectId ? `multica.researchGraph.legend.v2.${projectId}` : null;
+  const [legendPreference, setLegendPreference] = useState<string | null>(() => {
     try {
-      const stored = legendKey && window.localStorage.getItem(legendKey);
-      return stored === null ? null : stored === "open";
+      return legendKey && window.localStorage.getItem(legendKey);
     } catch {
       return null;
     }
   });
   const [wide, setWide] = useState(false);
-  const legendOpen = legendPreference ?? wide;
+  const legendSize = wide ? "wide" : "narrow";
+  // A manual choice applies to the canvas size where it was made. The other
+  // size keeps its automatic default when a conversation pane is opened.
+  const legendOpen = legendPreference === `${legendSize}:open` ||
+    (wide && legendPreference !== `${legendSize}:closed`);
   const toggleLegend = () => {
-    setLegendPreference(!legendOpen);
+    const preference = `${legendSize}:${legendOpen ? "closed" : "open"}`;
+    setLegendPreference(preference);
     try {
-      if (legendKey) window.localStorage.setItem(legendKey, legendOpen ? "closed" : "open");
+      if (legendKey) window.localStorage.setItem(legendKey, preference);
     } catch {
       // The control still works when browser storage is disabled.
     }
