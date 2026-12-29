@@ -89,7 +89,8 @@ func TestComputeListScopesToProject(t *testing.T) {
 	project := dbfx.Project(t, "compute list project", testutil.Cols{"mode": "research"})
 	root := dbfx.Insert(t, "proposition_nodes", testutil.Cols{"workspace_id": testWorkspaceID, "project_id": project, "title": "Run experiments", "relation_type": "ROOT"})
 	otherProject := dbfx.Project(t, "compute list other project")
-	inProject := dbfx.Issue(t, "compute project issue", testutil.Cols{"project_id": project})
+	recipient := dbfx.Agent(t, "compute current assignee", testRuntimeID)
+	inProject := dbfx.Issue(t, "compute project issue", testutil.Cols{"project_id": project, "assignee_type": "agent", "assignee_id": recipient})
 	inOther := dbfx.Issue(t, "compute other project issue", testutil.Cols{"project_id": otherProject})
 	noProject := dbfx.Issue(t, "compute no project issue")
 
@@ -115,6 +116,9 @@ func TestComputeListScopesToProject(t *testing.T) {
 		t.Fatalf("project jobs = %+v, want only job-in", list.Jobs)
 	}
 	job := list.Jobs[0]
+	if job.OwnerAgentID != "agent-x" || job.IssueAssigneeAgentID != recipient || job.IssueAssigneeAgentName != "compute current assignee" {
+		t.Fatalf("submitter and issue assignee were not preserved separately: %+v", job)
+	}
 	if job.NodeID != root || job.NodeTitle != "Run experiments" || job.ProjectID != project || job.IssueTitle != "compute project issue" {
 		t.Fatalf("missing job scope: %+v", job)
 	}
@@ -313,5 +317,28 @@ func TestComputeStoreKeepsLatestAntigravityReading(t *testing.T) {
 	s.apply(computeReport{WorkspaceID: "ws", DaemonID: "demo1"})
 	if r, _ := s.antigravity("ws"); r != nil {
 		t.Fatalf("reading kept after the daemon stopped sending it: %+v", r)
+	}
+}
+
+func TestComputeCancelFollowsIssueAssignment(t *testing.T) {
+	s := newEventTestScene(t, "compute cancel handoff")
+	next := dbfx.Agent(t, "compute cancel recipient", s.runtime)
+	nextTask := dbfx.Task(t, next, testutil.Cols{"issue_id": s.issue, "runtime_id": s.runtime, "status": "running", "originator_user_id": testUserID, "accountable_user_id": testUserID, "originator_source": "direct_human"})
+	eventTestSQL(t, "UPDATE issue SET assignee_id=$2 WHERE id=$1", s.issue, next)
+	h := *testHandler
+	h.Compute = NewComputeStore()
+	job := computeJobFixture("compute-cancel-handoff", s.issue, "running")
+	job.OwnerAgentID, job.OwnerTaskID = s.agent, s.task
+	h.Compute.apply(computeReport{WorkspaceID: testWorkspaceID, DaemonID: "remote-compute", Jobs: []ComputeJob{job}})
+	cancel := func(scene eventTestScene, jobID string) *testutil.Response {
+		return testutil.Call(t, h.CancelCompute, testutil.WithURLParams(scene.request(http.MethodPost, "/api/compute/jobs/"+jobID+"/cancel", nil), "jobId", jobID))
+	}
+	cancel(s, job.ID).Want(http.StatusForbidden)
+	current := eventTestScene{agent: next, task: nextTask, issue: s.issue, runtime: s.runtime}
+	cancel(current, "another-project-job").Want(http.StatusNotFound)
+	var result ComputeJob
+	cancel(current, job.ID).Want(http.StatusAccepted).JSON(&result)
+	if !result.CancelPending || result.OwnerAgentID != s.agent || result.OwnerTaskID != s.task {
+		t.Fatalf("cancel changed original job provenance: %+v", result)
 	}
 }

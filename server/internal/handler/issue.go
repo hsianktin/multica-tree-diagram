@@ -3806,28 +3806,33 @@ func (h *Handler) shouldEnqueueAgentTask(ctx context.Context, issue db.Issue) bo
 // who can view it. Without this check any of those members could dispatch a new
 // task to the private agent simply by commenting (#3300).
 func (h *Handler) shouldEnqueueAssigneeFallback(ctx context.Context, issue db.Issue, actorType, actorID string, opts commentTriggerComputeOptions) bool {
-	_, hasPending, ok := h.assigneeFallbackAgent(ctx, issue, actorType, actorID, opts)
-	return ok && !hasPending
+	_, hasPending, reason := h.assigneeFallbackAgent(ctx, issue, actorType, actorID, opts)
+	return reason == "" && !hasPending
 }
 
-func (h *Handler) assigneeFallbackAgent(ctx context.Context, issue db.Issue, actorType, actorID string, opts commentTriggerComputeOptions) (db.Agent, bool, bool) {
+func (h *Handler) assigneeFallbackAgent(ctx context.Context, issue db.Issue, actorType, actorID string, opts commentTriggerComputeOptions) (db.Agent, bool, DispatchReasonCode) {
 	if !issue.AssigneeType.Valid || issue.AssigneeType.String != "agent" || !issue.AssigneeID.Valid {
-		return db.Agent{}, false, false
+		return db.Agent{}, false, ReasonTargetUnavailable
 	}
-	agent, err := h.Queries.GetAgent(ctx, issue.AssigneeID)
-	if err != nil || !agent.RuntimeID.Valid || agent.ArchivedAt.Valid {
-		return db.Agent{}, false, false
+	agent, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{
+		ID: issue.AssigneeID, WorkspaceID: issue.WorkspaceID,
+	})
+	if err != nil || !h.canInvokeAgent(ctx, agent, actorType, actorID, opts.effectiveInvoker(), uuidToString(issue.WorkspaceID)) {
+		return db.Agent{}, false, ReasonInvocationNotAllowed
 	}
-	if !h.canInvokeAgent(ctx, agent, actorType, actorID, opts.effectiveInvoker(), uuidToString(issue.WorkspaceID)) {
-		return db.Agent{}, false, false
+	if agent.ArchivedAt.Valid {
+		return db.Agent{}, false, ReasonTargetUnavailable
+	}
+	if !agent.RuntimeID.Valid {
+		return db.Agent{}, false, ReasonAgentRuntimeRequired
 	}
 	// Coalescing queue: pending is still a valid route target, but callers
 	// that actually enqueue tasks use this flag to avoid piling on duplicates.
 	hasPending, err := h.hasPendingTaskForIssueAndAgent(ctx, issue.ID, issue.AssigneeID, opts)
 	if err != nil {
-		return db.Agent{}, false, false
+		return db.Agent{}, false, ReasonInternalError
 	}
-	return agent, hasPending, true
+	return agent, hasPending, ""
 }
 
 // isAgentRunningOnIssue reports whether the calling agent's current task

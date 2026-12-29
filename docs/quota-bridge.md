@@ -12,6 +12,14 @@ Set `MULTICA_QUOTA_BRIDGE_URL` to the complete snapshot URL, for example
 `MULTICA_QUOTA_BRIDGE_TOKEN` in your server's secret store. Restart the API.
 Keep credentials out of URLs, client configuration and source control.
 
+For a runtime routed to a differently named quota account, set
+`MULTICA_RUNTIME_QUOTA_ACCOUNTS` to a JSON object assigning runtime providers
+to the sanitized account IDs shown by the server quota adapter, for example
+`{"freehand":"custom-2"}`. The same mapping supplies dispatch allowance and
+resource-wait scheduling. Custom IDs are positional; keep the adapter account
+order stable and verify the displayed account after any gateway configuration
+change. An absent or stale mapped account cannot satisfy a quota subscription.
+
 The server sends a GET request with `Accept: application/json` and, when set,
 `Authorization: Bearer <token>`. It sends no workspace or user identifiers.
 Use HTTPS for remote endpoints. HTTP is available for local services.

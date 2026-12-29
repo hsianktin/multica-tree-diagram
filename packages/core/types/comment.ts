@@ -40,8 +40,9 @@ export interface Comment {
   // keys off the id rather than a dedicated `type`, because `type` is
   // client-supplied on the generic comment endpoint and would be forgeable.
   quick_action_id?: string | null;
-  // Per-target result of every explicit @agent / @squad mention in this comment
-  // (MUL-4525 §2). Present only on create/edit responses; older servers omit it.
+  // Per-target result of who this comment was meant to start (MUL-4525 §2).
+  // Create/edit responses carry it; a missing field means "not reported", never
+  // "nobody was refused".
   trigger_outcomes?: CommentTriggerOutcome[];
 }
 
@@ -81,4 +82,6 @@ export interface CommentTriggerPreview {
   // Explicit @agent / @squad mentions that will NOT trigger if posted as-is
   // (MUL-4525 §2). Additive: older servers omit it.
   blocked?: CommentTriggerOutcome[];
+  /** Client-side: the response could not be read, so the empty lists say nothing. */
+  unavailable?: boolean;
 }

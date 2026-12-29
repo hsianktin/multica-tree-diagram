@@ -91,6 +91,7 @@ const SNAPSHOT: ComputeSnapshot = {
     {
       id: "job-run-0001", workload: "lineage-sim", class: "production", status: "running",
       owner_issue_id: "issue-1", owner_agent_id: "agent-1", owner_agent_name: "pi-research",
+      issue_assignee_agent_id: "agent-2", issue_assignee_agent_name: "codex-demo1",
       created_at: "2026-11-15T10:00:00Z", cancel_pending: false, hostname: "demo1",
       progress: {
         done: 430, total: 1000, unit: "steps", percent: 43, rate_short: 0.5, rate_long: 0.6,
@@ -155,6 +156,7 @@ describe("ComputePage", () => {
     expect(running.textContent).toContain("slowing");
     expect(running.textContent).toContain("390%");
     expect(running.textContent).toContain("pi-research");
+    expect(running.textContent).toContain("codex-demo1");
     expect(running.textContent).toContain("predicted 10.0 GiB");
     await waitFor(() => expect(running.textContent).toContain("DEMO1-7"));
     expect(running.querySelector('a[href="/acme/issues/issue-1"]')).toBeTruthy();

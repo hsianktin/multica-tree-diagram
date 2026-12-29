@@ -151,6 +151,13 @@ multica agent create \
 
 命令行参数中的明文会进入 shell 历史；stdin 和权限受限的文件不会。
 
+要创建负责协调项目的智能体，可以从内置角色开始：`research-manager`、`development-manager` 或 `node-manager`。角色会填好名称、描述和指令，用对应参数可以覆盖。内容会复制到新智能体中，之后可以自行修改。
+
+```bash
+multica agent template show research-manager
+multica agent create --template research-manager --runtime-id <runtime-id>
+```
+
 已有配置相近的智能体时，可以直接复制：
 
 ```bash

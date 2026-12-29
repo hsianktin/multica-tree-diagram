@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@multica/core/api";
+import { issueKeys } from "@multica/core/issues/queries";
 import type { CommentTriggerPreviewAgent } from "@multica/core/types";
 import {
   commentTriggerPreviewSignature,
@@ -30,13 +31,14 @@ const kimAgent: CommentTriggerPreviewAgent = {
   reason: "",
 };
 
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-    },
-  });
+const refusal = {
+  target_type: "agent",
+  target_id: waltAgent.id,
+  status: "blocked",
+  reason_code: "invocation_not_allowed",
+};
 
+function createWrapper(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return function Wrapper({ children }: { children: ReactNode }) {
     return createElement(QueryClientProvider, { client: queryClient }, children);
   };
@@ -239,6 +241,87 @@ describe("useCommentTriggerPreview", () => {
     expect(previewCommentTriggers).toHaveBeenCalledTimes(2);
   });
 
+  it("separates checking, answered and failed", async () => {
+    let answer!: (preview: { agents: [] }) => void;
+    previewCommentTriggers.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const { result, rerender } = renderHook(
+      ({ content }) => useCommentTriggerPreview({ issueId: "issue-1", content }),
+      { wrapper: createWrapper(), initialProps: { content: "hello" } },
+    );
+    expect(result.current.status).toBe("loading");
+    await advancePreviewDebounce();
+    expect(result.current.status).toBe("loading");
+    await act(async () => answer({ agents: [] }));
+    await vi.waitFor(() => expect(result.current.status).toBe("ready"));
+
+    previewCommentTriggers.mockRejectedValueOnce(new Error("offline"));
+    rerender({ content: `[@Kim](mention://agent/${kimAgent.id})` });
+    expect(result.current.status).toBe("loading");
+    await advancePreviewDebounce();
+    await vi.waitFor(() => expect(result.current.status).toBe("error"));
+
+    rerender({ content: "/note for people" });
+    expect(result.current.status).toBe("idle");
+  });
+
+  it.each([
+    ["the new answer", () => Promise.resolve({ agents: [], blocked: [refusal] }), "ready", [], [refusal]],
+    ["a failed request", () => Promise.reject(new Error("offline")), "error", [waltAgent], []],
+    ["an unreadable response", () => Promise.resolve({ agents: [], unavailable: true }), "error", [waltAgent], []],
+  ] as const)("marks an unchanged draft as unconfirmed until %s arrives", async (_name, reply, status, agents, blocked) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    previewCommentTriggers.mockResolvedValueOnce({ agents: [waltAgent] });
+    const { result } = renderHook(
+      () => useCommentTriggerPreview({ issueId: "issue-1", content: "hello" }),
+      { wrapper: createWrapper(client) },
+    );
+    await advancePreviewDebounce();
+    await vi.waitFor(() => expect(result.current.status).toBe("ready"));
+
+    let settle!: () => void;
+    const held = new Promise<void>((resolve) => { settle = resolve; });
+    previewCommentTriggers.mockImplementationOnce(() => held.then(reply as () => Promise<never>));
+    // What an access, assignee or queue event does.
+    act(() => { void client.invalidateQueries({ queryKey: issueKeys.commentTriggerPreview("issue-1") }); });
+    await vi.waitFor(() => expect(result.current.status).toBe("loading"));
+    expect(result.current.agents).toEqual([waltAgent]);
+
+    await act(async () => settle());
+    await vi.waitFor(() => expect(result.current.status).toBe(status));
+    expect(result.current.agents).toEqual(agents);
+    expect(result.current.blocked).toEqual(blocked);
+  });
+
+  it("marks the old list as unconfirmed as soon as the draft's targets change", async () => {
+    previewCommentTriggers.mockResolvedValueOnce({ agents: [waltAgent] });
+    const { result, rerender } = renderHook(
+      ({ content }) => useCommentTriggerPreview({ issueId: "issue-1", content }),
+      { wrapper: createWrapper(), initialProps: { content: "hello" } },
+    );
+    await advancePreviewDebounce();
+    await vi.waitFor(() => expect(result.current.status).toBe("ready"));
+
+    let answer!: (preview: { agents: CommentTriggerPreviewAgent[] }) => void;
+    previewCommentTriggers.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    rerender({ content: `[@Kim](mention://agent/${kimAgent.id})` });
+    expect(result.current).toMatchObject({ status: "loading", agents: [waltAgent] });
+    await advancePreviewDebounce();
+    expect(result.current).toMatchObject({ status: "loading", agents: [waltAgent] });
+
+    await act(async () => answer({ agents: [kimAgent] }));
+    await vi.waitFor(() => expect(result.current).toMatchObject({ status: "ready", agents: [kimAgent] }));
+  });
+
+  it("treats an unreadable response as failed, not as nobody", async () => {
+    previewCommentTriggers.mockResolvedValue({ agents: [], unavailable: true });
+    const { result } = renderHook(
+      () => useCommentTriggerPreview({ issueId: "issue-1", content: "hello" }),
+      { wrapper: createWrapper() },
+    );
+    await advancePreviewDebounce();
+    await vi.waitFor(() => expect(result.current.status).toBe("error"));
+  });
+
   it("does not preview note drafts", async () => {
     const agentA = "00000000-0000-0000-0000-000000000001";
     const { result } = renderHook(
@@ -251,7 +334,7 @@ describe("useCommentTriggerPreview", () => {
 
     await advancePreviewDebounce();
 
-    expect(result.current).toEqual({ agents: [], blocked: [] });
+    expect(result.current).toEqual({ status: "idle", agents: [], blocked: [] });
     expect(previewCommentTriggers).not.toHaveBeenCalled();
   });
 });

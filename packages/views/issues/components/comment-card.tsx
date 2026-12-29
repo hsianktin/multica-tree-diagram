@@ -34,6 +34,7 @@ import { FileUploadButton } from "@multica/ui/components/common/file-upload-butt
 import { api, dispatchReasonCode, errorCode } from "@multica/core/api";
 import { commentPreview } from "./thread-minimap";
 import { CommentTriggerChips } from "./comment-trigger-chips";
+import { CommentDeliveryStatus } from "./comment-delivery-status";
 import { useCommentTriggerPreview } from "../hooks/use-comment-trigger-preview";
 import { CommentArrivals, fadeBeforeDelete } from "./comment-fade";
 import { CommentEditor } from "./comment-editor";
@@ -272,12 +273,14 @@ function useEditAttachmentState(
   const clearDraft = useCommentDraftStore((s) => s.clearDraft);
 
   useEffect(() => {
+    // Keep skip choices until a recheck confirms who the draft would start.
+    if (triggerPreview.status === "loading" || triggerPreview.status === "error") return;
     const visible = new Set(triggerPreview.agents.map((agent) => agent.id));
     setSuppressedAgentIds((prev) => {
       const next = new Set([...prev].filter((id) => visible.has(id)));
       return next.size === prev.size ? prev : next;
     });
-  }, [triggerPreview.agents]);
+  }, [triggerPreview.agents, triggerPreview.status]);
 
   const toggleSuppressedAgent = useCallback((agentId: string) => {
     setSuppressedAgentIds((prev) => {
@@ -371,9 +374,7 @@ function useEditAttachmentState(
       if (trimmed === (entry.content ?? "").trim() && !attachmentsChanged) {
         return true;
       }
-      const suppressAgentIds = triggerPreview.agents
-        .filter((agent) => suppressedAgentIds.has(agent.id))
-        .map((agent) => agent.id);
+      const suppressAgentIds = [...suppressedAgentIds];
       try {
         await onEdit(
           entry.id,
@@ -515,6 +516,9 @@ export interface CommentMessageProps {
    * moderate comments authored by anyone, as the backend already allows.
    */
   canModerate?: boolean;
+  /** True when the issue belongs to an Agent or squad, so an ordinary comment
+   *  is expected to reach one. */
+  agentAssigned?: boolean;
   /** Set on the first message of an expanded resolved thread. */
   collapseRootId?: string;
   onCollapseThread?: (rootId: string) => void;
@@ -538,6 +542,7 @@ function CommentMessageImpl({
   isHighlighted = false,
   currentUserId,
   canModerate = false,
+  agentAssigned = false,
   collapseRootId,
   onCollapseThread,
   onJumpToComment,
@@ -777,6 +782,7 @@ function CommentMessageImpl({
           <div className="flex items-center justify-between gap-2 mt-2">
             <div className="min-w-0 flex-1">
               <CommentTriggerChips
+                status={edit.triggerPreview.status}
                 agents={edit.triggerPreview.agents}
                 scheduleError={edit.triggerPreview.scheduleError}
                 blocked={edit.triggerPreview.blocked}
@@ -830,6 +836,13 @@ function CommentMessageImpl({
             </div>
             <AttachmentList attachments={entry.attachments} content={entry.content} className="mt-1.5" />
           </div>
+          {isOwn && (entry.comment_type ?? "comment") === "comment" && (
+            <CommentDeliveryStatus
+              issueId={issueId}
+              entry={entry}
+              agentExpected={agentAssigned || parent?.actor_type === "agent"}
+            />
+          )}
           {retryableAgentFailureComment(entry) && (
             <TaskCommentRetryButton
               issueId={issueId}

@@ -1686,6 +1686,35 @@ WHERE id = (
     WHERE atq.agent_id = $2
       AND atq.runtime_id = $3
       AND atq.status = 'queued'
+      -- An ordinary issue Compute continuation can be reassigned before its
+      -- first claim. Lock the current assignment until claim commits.
+      AND (
+          NOT EXISTS (SELECT 1 FROM compute_event ce WHERE ce.wake_task_id = atq.id AND atq.issue_id IS NOT NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM event_subscription es
+                  WHERE atq.trigger_evidence_kind = 'event_subscription'
+                    AND es.id = atq.trigger_evidence_ref_id AND es.issue_id = atq.issue_id
+                    AND es.condition->>'kind' = 'compute.finished'
+              )
+          OR EXISTS (
+              SELECT 1 FROM issue i
+              JOIN agent recipient ON recipient.id=i.assignee_id AND recipient.workspace_id=i.workspace_id
+              JOIN member originator ON originator.workspace_id=i.workspace_id AND originator.user_id=atq.originator_user_id
+              WHERE i.id = atq.issue_id
+                AND i.assignee_type = 'agent' AND i.assignee_id = atq.agent_id
+                AND recipient.archived_at IS NULL AND (
+                    recipient.owner_id=atq.originator_user_id OR (
+                        recipient.permission_mode='public_to' AND EXISTS (
+                            SELECT 1 FROM agent_invocation_target ait WHERE ait.agent_id=recipient.id
+                              AND (ait.target_type='workspace' OR (ait.target_type='member' AND ait.target_id=atq.originator_user_id))
+                        )
+                    )
+                )
+                AND COALESCE((SELECT ist.category FROM issue_status ist
+                    WHERE ist.workspace_id=i.workspace_id AND ist.key=i.status), i.status) NOT IN ('done', 'cancelled')
+              FOR SHARE OF i,recipient,originator
+          )
+      )
       AND ($4::uuid IS NULL OR atq.id = $4::uuid)
       AND (
           (tree.task_id IS NULL AND atq.context->>'proposition_node_run' IS DISTINCT FROM 'true')
@@ -7507,12 +7536,15 @@ WITH due AS (
         SELECT 1
         FROM agent_task_queue failed
         JOIN agent_runtime wait_runtime ON wait_runtime.id=t.runtime_id
-        JOIN event_subscription subscription ON subscription.resource_key =
+        JOIN event_subscription subscription ON
+          CASE WHEN subscription.condition->>'kind'='quota.available' THEN
+            'quota:' || COALESCE($3::jsonb->>lower(subscription.condition->>'provider'), CASE lower(subscription.condition->>'provider') WHEN 'agy' THEN 'antigravity' ELSE lower(subscription.condition->>'provider') END)
+            ELSE subscription.resource_key END =
           CASE
             WHEN failed.failure_reason IN ('runtime_offline','runtime_recovery')
               THEN 'runtime:' || t.runtime_id::text
             WHEN failed.failure_reason IN ('agent_error.provider_quota_limit','agent_error.provider_capacity_or_rate_limit')
-              THEN 'quota:' || CASE lower(wait_runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(wait_runtime.provider) END
+              THEN 'quota:' || COALESCE($3::jsonb->>lower(wait_runtime.provider), CASE lower(wait_runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(wait_runtime.provider) END)
           END
         WHERE failed.id=COALESCE(t.retry_of_task_id,t.parent_task_id)
           AND (t.retry_of_task_id IS NOT NULL OR (t.attempt>1 AND t.parent_task_id IS NOT NULL))
@@ -7560,8 +7592,9 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 `
 
 type PromoteDueDeferredTasksForRuntimeParams struct {
-	RuntimeID        pgtype.UUID `json:"runtime_id"`
-	RuntimeStaleSecs float64     `json:"runtime_stale_secs"`
+	RuntimeID           pgtype.UUID `json:"runtime_id"`
+	RuntimeStaleSecs    float64     `json:"runtime_stale_secs"`
+	QuotaAccountMapping []byte      `json:"quota_account_mapping"`
 }
 
 // Promotion is fenced against the queued/dispatched slot for each
@@ -7580,7 +7613,7 @@ type PromoteDueDeferredTasksForRuntimeParams struct {
 // rerun simply goes first. Chat / quick-create rows (issue_id NULL) are outside
 // the index and bypass both fences.
 func (q *Queries) PromoteDueDeferredTasksForRuntime(ctx context.Context, arg PromoteDueDeferredTasksForRuntimeParams) ([]AgentTaskQueue, error) {
-	rows, err := q.db.Query(ctx, promoteDueDeferredTasksForRuntime, arg.RuntimeID, arg.RuntimeStaleSecs)
+	rows, err := q.db.Query(ctx, promoteDueDeferredTasksForRuntime, arg.RuntimeID, arg.RuntimeStaleSecs, arg.QuotaAccountMapping)
 	if err != nil {
 		return nil, err
 	}
@@ -7685,12 +7718,15 @@ WITH due AS (
         SELECT 1
         FROM agent_task_queue failed
         JOIN agent_runtime wait_runtime ON wait_runtime.id=t.runtime_id
-        JOIN event_subscription subscription ON subscription.resource_key =
+        JOIN event_subscription subscription ON
+          CASE WHEN subscription.condition->>'kind'='quota.available' THEN
+            'quota:' || COALESCE($3::jsonb->>lower(subscription.condition->>'provider'), CASE lower(subscription.condition->>'provider') WHEN 'agy' THEN 'antigravity' ELSE lower(subscription.condition->>'provider') END)
+            ELSE subscription.resource_key END =
           CASE
             WHEN failed.failure_reason IN ('runtime_offline','runtime_recovery')
               THEN 'runtime:' || t.runtime_id::text
             WHEN failed.failure_reason IN ('agent_error.provider_quota_limit','agent_error.provider_capacity_or_rate_limit')
-              THEN 'quota:' || CASE lower(wait_runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(wait_runtime.provider) END
+              THEN 'quota:' || COALESCE($3::jsonb->>lower(wait_runtime.provider), CASE lower(wait_runtime.provider) WHEN 'agy' THEN 'antigravity' ELSE lower(wait_runtime.provider) END)
           END
         WHERE failed.id=COALESCE(t.retry_of_task_id,t.parent_task_id)
           AND (t.retry_of_task_id IS NOT NULL OR (t.attempt>1 AND t.parent_task_id IS NOT NULL))
@@ -7738,15 +7774,16 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 `
 
 type PromoteDueDeferredTasksForRuntimesParams struct {
-	RuntimeIds       []pgtype.UUID `json:"runtime_ids"`
-	RuntimeStaleSecs float64       `json:"runtime_stale_secs"`
+	RuntimeIds          []pgtype.UUID `json:"runtime_ids"`
+	RuntimeStaleSecs    float64       `json:"runtime_stale_secs"`
+	QuotaAccountMapping []byte        `json:"quota_account_mapping"`
 }
 
 // Batch variant of PromoteDueDeferredTasksForRuntime (MUL-4257): promotes all
 // due deferred tasks across the runtime set in one UPDATE. Carries the same two
 // fences as the singular query; see its comment for why.
 func (q *Queries) PromoteDueDeferredTasksForRuntimes(ctx context.Context, arg PromoteDueDeferredTasksForRuntimesParams) ([]AgentTaskQueue, error) {
-	rows, err := q.db.Query(ctx, promoteDueDeferredTasksForRuntimes, arg.RuntimeIds, arg.RuntimeStaleSecs)
+	rows, err := q.db.Query(ctx, promoteDueDeferredTasksForRuntimes, arg.RuntimeIds, arg.RuntimeStaleSecs, arg.QuotaAccountMapping)
 	if err != nil {
 		return nil, err
 	}

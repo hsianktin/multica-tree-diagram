@@ -5,12 +5,17 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import { issueKeys } from "@multica/core/issues/queries";
 import { parseConversationMentions, parseMentions } from "@multica/core/issues/comment-trigger-outcomes";
+import { isNoteCommentContent } from "@multica/core/issues/comment-delivery";
 import type { CommentTriggerPreviewAgent, CommentTriggerOutcome } from "@multica/core/types";
 
 const COMMENT_TRIGGER_PREVIEW_DEBOUNCE_MS = 300;
-const NOTE_COMMAND_RE = /^\/note(?:$|\s)/i;
+
+// `idle`: nothing to ask (empty or `/note` draft). Only `ready` may be read as
+// "nobody will start" when both lists are empty.
+export type CommentTriggerPreviewStatus = "idle" | "loading" | "error" | "ready";
 
 export interface UseCommentTriggerPreviewResult {
+  status: CommentTriggerPreviewStatus;
   scheduleError?: string;
   agents: CommentTriggerPreviewAgent[];
   // Explicit @agent / @squad mentions that will NOT trigger if posted as-is
@@ -18,9 +23,7 @@ export interface UseCommentTriggerPreviewResult {
   blocked: CommentTriggerOutcome[];
 }
 
-export function isNoteCommentDraft(content: string): boolean {
-  return NOTE_COMMAND_RE.test(content.replace(/^[ \t\r\n]+/, ""));
-}
+export const isNoteCommentDraft = isNoteCommentContent;
 
 export function commentTriggerPreviewSignature(content: string): string {
   if (!content.trim() || isNoteCommentDraft(content)) return "empty";
@@ -96,7 +99,12 @@ export function useCommentTriggerPreview({
 
   const previewQuery = useQuery({
     queryKey: [...issueKeys.commentTriggerPreview(issueId), parentKey, editingKey, debouncedSignature],
-    queryFn: () => api.previewCommentTriggers(issueId, contentRef.current, parentId, editingCommentId),
+    queryFn: async () => {
+      const preview = await api.previewCommentTriggers(issueId, contentRef.current, parentId, editingCommentId);
+      // Fail rather than replace the last good answer with empty lists.
+      if (preview.unavailable) throw new Error("comment trigger preview unavailable");
+      return preview;
+    },
     enabled: signature !== "empty" && debouncedSignature !== "empty",
     retry: false,
     // The answer depends on live queue state (pending-task dedup), not just
@@ -104,6 +112,8 @@ export function useCommentTriggerPreview({
     // reappears — Infinity here once pinned a stale "nobody triggers"
     // snapshot taken while the agent was still queued.
     staleTime: 0,
+    // Access can be granted from another window without an event reaching this one.
+    refetchOnWindowFocus: true,
     // Keep the previous agent list only while the same composer context is
     // re-fetching. Crossing issue/parent/edit context must not display stale
     // chips from another composer.
@@ -113,13 +123,20 @@ export function useCommentTriggerPreview({
         : undefined,
   });
 
-  // Loading and errors intentionally surface as "no agents": the preview is
-  // an enhancement, and the composer renders nothing for an empty list.
-  if (signature === "empty" || debouncedSignature === "empty") {
-    return { agents: [], blocked: [] };
-  }
+  if (signature === "empty") return { status: "idle", agents: [], blocked: [] };
+  if (debouncedSignature === "empty") return { status: "loading", agents: [], blocked: [] };
+
+  // The previous lists stay on screen while they are rechecked, and after a
+  // failed recheck of the same draft. Any request in flight, including one for
+  // a changed permission or queue, means they may no longer hold.
+  const status = previewQuery.isFetching || previewQuery.isPending || signature !== debouncedSignature
+    ? "loading"
+    : previewQuery.isError
+      ? "error"
+      : "ready";
 
   return {
+    status,
     agents: previewQuery.data?.agents ?? [],
     scheduleError: previewQuery.data?.schedule_error,
     blocked: previewQuery.data?.blocked ?? [],

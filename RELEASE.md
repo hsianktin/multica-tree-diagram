@@ -19,6 +19,7 @@ across all workspaces on that server.
 ## Changes
 
 - Home groups activity by project, puts active work first and shows Compute jobs alongside running agent tasks when space allows. Live updates and a foreground refresh keep the timeline current. Sorting respects reduced motion.
+- Built-in roles for a research manager, development manager and node manager. Run `multica agent template list`, then `multica agent create --template NAME --runtime-id RUNTIME_ID`. Existing agents are not changed.
 - Compute appears directly after Chat. The embedded ChatGPT viewer, floating launcher and gateway proxy have been removed. Replace any separately installed gateway configuration as well. The included gateway returns HTTP 410 on old viewer URLs.
 - Pin ownership is per conversation (Issue, its Research node or Main Agent, or an individual Chat). Project Files remains the source for browsing mounted files, while `pin add` explicitly pins a relative path in a selected conversation. Agents can also publish multiple local files without a project directory. The result includes a link to the selected tab, and the sidebar has copy-link controls. Run the command again after editing to replace the same tabs in that conversation.
 - The shared pin dock animates opening and closing, preserves the conversation's reading position on wide displays and uses the application's Markdown styles and theme. The README and Getting Started guide introduce the tree-based Super Agent and show actual application screenshots captured with illustrative data.

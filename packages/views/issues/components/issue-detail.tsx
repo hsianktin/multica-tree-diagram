@@ -3162,6 +3162,7 @@ export function IssueDetail({ issueId, onDelete, onDone, defaultSidebarOpen = tr
           isHighlighted={highlightedId === item.id}
           currentUserId={user?.id}
           canModerate={canModerateComments}
+          agentAssigned={issue.assignee_type === "agent" || issue.assignee_type === "squad"}
           collapseRootId={item.collapseRootId}
           onCollapseThread={collapseThread}
           onJumpToComment={setPendingJumpId}

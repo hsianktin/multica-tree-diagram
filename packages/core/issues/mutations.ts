@@ -797,6 +797,8 @@ export function useCreateComment(issueId: string) {
       // task now dedupes follow-up triggers), so cached previews for this
       // issue are stale the moment the create lands.
       qc.invalidateQueries({ queryKey: issueKeys.commentTriggerPreview(issueId) });
+      qc.setQueryData(issueKeys.commentTriggerOutcomes(comment.id), comment.trigger_outcomes ?? []);
+      qc.invalidateQueries({ queryKey: issueKeys.tasks(issueId) });
     },
     // No onSettled invalidate. The `comment:created` WS broadcast keeps
     // the timeline cache fresh after a successful create, and reconnect
@@ -855,6 +857,8 @@ export function useUpdateComment(issueId: string) {
         invalidateIssueOwnerProjections(qc, wsId, issueId);
       }
       invalidateLastActivitySortedIssueLists(qc, wsId);
+      qc.setQueryData(issueKeys.commentTriggerOutcomes(comment.id), comment.trigger_outcomes ?? []);
+      qc.invalidateQueries({ queryKey: issueKeys.tasks(issueId) });
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });

@@ -9,7 +9,7 @@ export function useIssueRuns(issueId: string, enabled = true) {
   // a `["issues", "tasks"]` prefix-match — no local WS subscriptions
   // needed, and the cache stays fresh even when this component isn't
   // mounted (e.g. user cancels from agent-side, then navigates here).
-  const { data: tasks = [], isPending } = useQuery({
+  const { data: tasks = [], isPending, isFetching } = useQuery({
     queryKey: issueKeys.tasks(issueId),
     queryFn: () => api.listTasksByIssue(issueId),
     staleTime: 30_000,
@@ -33,5 +33,5 @@ export function useIssueRuns(issueId: string, enabled = true) {
     [tasks],
   );
 
-  return { tasks, activeTasks, isPending };
+  return { tasks, activeTasks, isPending, isFetching };
 }

@@ -246,7 +246,7 @@ grep -n 'func notifyParentOfChildDone'       internal/handler/issue_child_done.g
 - `server/cmd/multica/cmd_event.go` — subscribe, list, waiting, status, cancel, priority.
 - `server/internal/daemon/execenv/runtime_config_sections.go` — `AgentGuide("event", ...)`.
 - `server/internal/handler/event_waiting.go` — permission-scoped resource-wait projection and management, durable subscription interval history, and workspace invalidation hint.
-- `server/internal/handler/event_subscription.go` — authenticated destination and condition validation, idempotency and cancellation.
-- `server/internal/handler/event_dispatch.go` — bounded condition evaluation and atomic continuation enqueue.
+- `server/internal/handler/event_subscription.go` — authenticated destination and condition validation, project-manager and direct-parent delegation, persisted provenance, idempotency and cancellation.
+- `server/internal/handler/event_dispatch.go` — bounded condition evaluation, delegation revalidation, issue-assignee resolution under the issue lock for ordinary Compute terminal waits, and atomic continuation enqueue.
 - `server/internal/handler/event_compute_callback.go` — shared terminal Compute receipt.
 - `server/internal/daemon/offload.go` — ordinary Compute admission and callback delivery.

@@ -31,8 +31,10 @@ a pointer.
 
 | Fact | Source |
 | --- | --- |
-| `computeCommentAgentTriggers` is the shared comment trigger computation used by preview and enqueueing | `server/internal/handler/comment.go:1159-1195` |
+| `computeCommentAgentTriggers` is the shared comment trigger computation used by preview and enqueueing | `server/internal/handler/comment.go:2731` |
 | `computeMentionedAgentCommentTriggers` builds the mention trigger set; `enqueueCommentAgentTriggers` is the shared enqueue helper | `server/internal/handler/comment.go:1381-1467,1124-1157` |
+| Primary implicit assignee/manager routing records the visible target and dispatch reason | `server/internal/handler/comment.go:routePrimaryAssigneeComment`, `server/internal/handler/issue.go:assigneeFallbackAgent` |
+| CLI comment add reports returned dispatch status on stderr | `server/cmd/multica/cmd_issue.go:runIssueCommentAdd` |
 | Comment creation runs `triggerTasksForComment`, which computes triggers, applies suppressions, then enqueues | `server/internal/handler/comment.go:1069,1092-1098` |
 | Comment edit re-triggering also runs `triggerTasksForComment` after cancelling old tasks for the edited comment | `server/internal/handler/comment.go:1577-1594` |
 | `squad` branch: resolve squad in workspace, read `LeaderID`, add the leader trigger | `server/internal/handler/comment.go:1397-1435` |

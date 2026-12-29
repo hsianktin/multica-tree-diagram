@@ -2073,6 +2073,26 @@ func runIssueCommentAdd(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "Comment added to issue %s.\n", issueRef.Display)
+	if outcomes, ok := result["trigger_outcomes"].([]any); ok {
+		for _, item := range outcomes {
+			outcome, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			status, _ := outcome["status"].(string)
+			targetType, _ := outcome["target_type"].(string)
+			targetID, _ := outcome["target_id"].(string)
+			reason, _ := outcome["reason_code"].(string)
+			if status == "" {
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "Agent dispatch (%s %s): %s", targetType, targetID, status)
+			if reason != "" && reason != status {
+				fmt.Fprintf(os.Stderr, " (%s)", reason)
+			}
+			fmt.Fprintln(os.Stderr)
+		}
+	}
 
 	output, _ := cmd.Flags().GetString("output")
 	if output == "table" {

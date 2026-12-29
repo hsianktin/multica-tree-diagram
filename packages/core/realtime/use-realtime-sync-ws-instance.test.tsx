@@ -240,6 +240,23 @@ describe("useRealtimeSync — ws instance change", () => {
       queryKey: issueKeys.attachments("issue-1"),
     });
   });
+  it("rechecks open drafts when an agent's access or an issue's assignee changes", async () => {
+    const ws = createMockWs();
+    renderHook(() => useRealtimeSync(ws, stores), { wrapper: createWrapper(qc) });
+    const onAny = vi.mocked(ws.onAny).mock.calls[0]![0];
+    onAny({ type: "agent:updated", payload: {} } as never);
+    await vi.waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: issueKeys.commentTriggerPreviewAll(),
+    }));
+
+    const onIssue = vi.mocked(ws.on).mock.calls.find(([type]) => type === "issue:updated")![1];
+    const draft = { queryKey: issueKeys.commentTriggerPreview("issue-1") };
+    onIssue({ issue: { id: "issue-1" } } as never);
+    expect(invalidateSpy).not.toHaveBeenCalledWith(draft);
+    onIssue({ issue: { id: "issue-1" }, assignee_changed: true } as never);
+    expect(invalidateSpy).toHaveBeenCalledWith(draft);
+  });
+
   it("refreshes only the changed conversation's pins after a sidebar update", async () => {
     const ws = createMockWs();
     renderHook(() => useRealtimeSync(ws, stores), { wrapper: createWrapper(qc) });

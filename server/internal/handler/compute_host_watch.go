@@ -230,9 +230,7 @@ func (h *Handler) postComputeHostNotice(ctx context.Context, notice computeHostN
 		return fmt.Errorf("load agents: %w", err)
 	}
 	var supervisor *db.Agent
-	names := map[string]string{}
 	for i, a := range agents {
-		names[uuidToString(a.ID)] = a.Name
 		if a.Name == ComputeSupervisorAgentName && !a.ArchivedAt.Valid {
 			supervisor = &agents[i]
 		}
@@ -258,17 +256,8 @@ func (h *Handler) postComputeHostNotice(ctx context.Context, notice computeHostN
 
 	var mentions []string
 	if !notice.Online {
-		seen := map[string]bool{}
-		for _, job := range jobs {
-			if job.OwnerAgentID == "" || seen[job.OwnerAgentID] {
-				continue
-			}
-			seen[job.OwnerAgentID] = true
-			name := names[job.OwnerAgentID]
-			if name == "" {
-				name = job.OwnerAgentName
-			}
-			mentions = append(mentions, computeCallbackMention(name, job.OwnerAgentID))
+		if recipient, ok := h.computeNoticeRecipient(ctx, issue, task); ok {
+			mentions = append(mentions, computeCallbackMention(recipient.Name, uuidToString(recipient.ID)))
 		}
 	}
 	content := computeHostNoticeContent(notice, jobs, mentions)
@@ -298,8 +287,8 @@ func (h *Handler) postComputeHostNotice(ctx context.Context, notice computeHostN
 		"issue_status":        issue.Status,
 		"issue_revision":      created.IssueRevision,
 	})
-	if notice.Online {
-		// The reconnect note is a record, not a request: it wakes nobody.
+	if notice.Online || len(mentions) == 0 {
+		// A reconnect or an unavailable recipient leaves a record only.
 		return nil
 	}
 	originator := ""

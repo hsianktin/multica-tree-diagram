@@ -52,7 +52,6 @@ func TestResearchComputeCallbackHandsOffAfterReassignment(t *testing.T) {
 	s := newComputeCallbackScene(t)
 	dbfx.Agent(t, ComputeSupervisorAgentName, s.runtimeID)
 	next := dbfx.Agent(t, "New owner", s.runtimeID)
-	setIssueAssigneeDirect(t, s.childIssueID, "agent", next)
 
 	var response computeCallbackResponse
 	testutil.Call(t, testHandler.PostComputeCallback, computeCallbackReq(s.submitTaskID, map[string]any{
@@ -64,6 +63,7 @@ func TestResearchComputeCallbackHandsOffAfterReassignment(t *testing.T) {
 		t.Fatalf("new owner woke before the submitter finished: %d", n)
 	}
 	dbfx.Exec(t, "UPDATE agent_task_queue SET status='running', started_at=now() WHERE id=$1", callbackRun)
+	setIssueAssigneeDirect(t, s.childIssueID, "agent", next)
 	completeResearchFixture(t, testHandler, callbackRun)
 	completeResearchFixture(t, testHandler, callbackRun)
 	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue t JOIN comment c ON c.id=t.trigger_comment_id
@@ -77,7 +77,6 @@ func TestResearchComputeCallbackNotifiesMemberAssignee(t *testing.T) {
 	dbfx.Agent(t, ComputeSupervisorAgentName, s.runtimeID)
 	project := dbfx.Project(t, "Member-owned research", testutil.Cols{"mode": "research"})
 	dbfx.Exec(t, "UPDATE issue SET project_id=$1 WHERE id IN ($2,$3)", project, s.parentIssueID, s.childIssueID)
-	setIssueAssigneeDirect(t, s.childIssueID, "member", testUserID)
 
 	var response computeCallbackResponse
 	testutil.Call(t, testHandler.PostComputeCallback, computeCallbackReq(s.submitTaskID, map[string]any{
@@ -86,6 +85,7 @@ func TestResearchComputeCallbackNotifiesMemberAssignee(t *testing.T) {
 	var callbackRun string
 	dbfx.QueryRow(t, "SELECT id::text FROM agent_task_queue WHERE trigger_comment_id=$1 AND agent_id=$2", response.CommentID, s.workerID).Scan(&callbackRun)
 	dbfx.Exec(t, "UPDATE agent_task_queue SET status='running', started_at=now() WHERE id=$1", callbackRun)
+	setIssueAssigneeDirect(t, s.childIssueID, "member", testUserID)
 	completeResearchFixture(t, testHandler, callbackRun)
 	completeResearchFixture(t, testHandler, callbackRun)
 

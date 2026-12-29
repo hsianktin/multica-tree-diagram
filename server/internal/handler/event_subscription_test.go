@@ -324,3 +324,251 @@ func TestEventSubscriptionDirectChat(t *testing.T) {
 		t.Fatalf("missing chat input: %q, %v", message, err)
 	}
 }
+
+func TestEventDelegatedContinuation(t *testing.T) {
+	manager := newEventTestScene(t, "event manager")
+	worker := newEventTestScene(t, "event delegate")
+	project := dbfx.Project(t, "event project", testutil.Cols{"manager_agent_id": manager.agent, "manager_issue_id": manager.issue, "manager_assigned_by": testUserID})
+	eventTestSQL(t, "UPDATE issue SET project_id=$1 WHERE id IN ($2,$3)", project, manager.issue, worker.issue)
+	req := eventSubscribeRequest{IssueID: worker.issue, AgentID: worker.agent, Condition: eventCondition{Kind: "runtime.online", RuntimeID: worker.runtime}}
+	sub := subscribeEventTest(t, manager, req, 201)
+	id := uuidToString(sub.ID)
+	if uuidToString(sub.SourceTaskID) != manager.task || uuidToString(sub.AgentID) != worker.agent || uuidToString(sub.IssueID) != worker.issue {
+		t.Fatalf("wrong destination or provenance: %+v", sub)
+	}
+	for _, scene := range []eventTestScene{manager, worker} {
+		testutil.Call(t, testHandler.GetEventSubscription, withURLParam(scene.request("GET", "/api/events/"+id, nil), "subscriptionId", id)).Want(200)
+		var waits []AgentWaitingEvent
+		testutil.Call(t, testHandler.ListAgentWaitingEvents, scene.request("GET", "/api/events/waiting", nil)).Want(200).JSON(&waits)
+		found := false
+		for _, wait := range waits {
+			if wait.ID == id {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("delegated wait missing for %s", scene.agent)
+		}
+	}
+	// Both ends can manage only the scoped delegated wait.
+	managed := subscribeEventTest(t, manager, req, 201)
+	managedID := uuidToString(managed.ID)
+	testutil.Call(t, testHandler.ManageAgentWaitingEvent, withURLParam(manager.request("PATCH", "/api/events/waiting/"+managedID, map[string]string{"priority": "urgent"}), "subscriptionId", managedID)).Want(200)
+	if got := eventTestRead(t, managedID); got.Priority.Int32 != 4 {
+		t.Fatalf("priority not updated: %+v", got)
+	}
+	testutil.Call(t, testHandler.ManageAgentWaitingEvent, withURLParam(worker.request("DELETE", "/api/events/waiting/"+managedID, nil), "subscriptionId", managedID)).Want(200)
+	if got := eventTestRead(t, managedID); got.Status != "cancelled" {
+		t.Fatalf("target cancellation: %+v", got)
+	}
+	revoked := subscribeEventTest(t, manager, req, 201)
+	revokedManager := subscribeEventTest(t, manager, req, 201)
+	// The durable delegation survives pruning its registering task.
+	eventTestSQL(t, "DELETE FROM agent_task_queue WHERE id=$1", manager.task)
+	eventTestSQL(t, "UPDATE agent_task_queue SET status='completed' WHERE id=$1", worker.task)
+	eventTestSQL(t, "UPDATE agent_runtime SET last_seen_at=now()-interval '1 hour' WHERE id=$1", worker.runtime)
+	testHandler.SweepEventSubscriptions(context.Background())
+	if got := eventTestRead(t, id); got.Status != "waiting" {
+		t.Fatalf("stale runtime: %+v", got)
+	}
+	eventTestSQL(t, "UPDATE agent_runtime SET last_seen_at=now() WHERE id=$1", worker.runtime)
+	eventTestDue(t, id)
+	testHandler.SweepEventSubscriptions(context.Background())
+	testHandler.SweepEventSubscriptions(context.Background())
+	got := eventTestRead(t, id)
+	if got.Status != "queued" || !got.TaskID.Valid {
+		t.Fatalf("no target wake: %+v", got)
+	}
+	var count int
+	if err := testPool.QueryRow(context.Background(), "SELECT count(*) FROM agent_task_queue WHERE trigger_evidence_ref_id=$1 AND agent_id=$2 AND issue_id=$3", sub.ID, worker.agent, worker.issue).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("target wakes: %d %v", count, err)
+	}
+	eventTestSQL(t, "UPDATE project SET manager_agent_id=NULL,manager_issue_id=NULL,manager_assigned_by=NULL WHERE id=$1", project)
+	eventTestDue(t, uuidToString(revokedManager.ID))
+	testHandler.SweepEventSubscriptions(context.Background())
+	if got := eventTestRead(t, uuidToString(revokedManager.ID)); got.Status != "unavailable" {
+		t.Fatalf("revoked manager: %+v", got)
+	}
+	eventTestSQL(t, "UPDATE project SET manager_agent_id=$1,manager_issue_id=$2,manager_assigned_by=$3 WHERE id=$4", manager.agent, manager.issue, testUserID, project)
+	eventTestSQL(t, "UPDATE issue SET assignee_id=$1 WHERE id=$2", manager.agent, worker.issue)
+	eventTestDue(t, uuidToString(revoked.ID))
+	testHandler.SweepEventSubscriptions(context.Background())
+	if got := eventTestRead(t, uuidToString(revoked.ID)); got.Status != "unavailable" {
+		t.Fatalf("reassigned target: %+v", got)
+	}
+}
+
+func TestEventDelegatedMappedQuota(t *testing.T) {
+	t.Setenv("MULTICA_RUNTIME_QUOTA_ACCOUNTS", `{"freehand":"custom-2"}`)
+	manager := newEventTestScene(t, "mapped quota manager")
+	worker := newEventTestScene(t, "mapped quota worker")
+	eventTestSQL(t, "UPDATE issue SET parent_issue_id=$1 WHERE id=$2", manager.issue, worker.issue)
+	eventTestSQL(t, "UPDATE agent_runtime SET provider='freehand' WHERE id=$1", worker.runtime)
+	condition := eventCondition{Kind: "quota.available", Provider: "freehand", MinRemaining: 10}
+	req := eventSubscribeRequest{IssueID: worker.issue, AgentID: worker.agent, Condition: condition}
+	// A token's user cannot substitute for its originator when invoking a private agent.
+	eventTestSQL(t, "UPDATE agent_task_queue SET originator_user_id=NULL WHERE id=$1", manager.task)
+	subscribeEventTest(t, manager, req, 403)
+	eventTestSQL(t, "UPDATE agent_task_queue SET originator_user_id=$1 WHERE id=$2", testUserID, manager.task)
+	sub := subscribeEventTest(t, manager, req, 201)
+	id := uuidToString(sub.ID)
+	eventTestSQL(t, "UPDATE agent_task_queue SET status='completed' WHERE id=$1", worker.task)
+	now := time.Now()
+	for _, tc := range []struct {
+		age     time.Duration
+		windows string
+		ready   bool
+	}{
+		{0, `[{"remaining":0},{"remaining":100},{"remaining":83}]`, false},
+		{time.Hour, `[{"remaining":100},{"remaining":100},{"remaining":83}]`, false},
+		{0, `[{"remaining":100},{"remaining":100},{}]`, false},
+		{0, `[{"remaining":100},{"remaining":100},{"remaining":83}]`, true},
+	} {
+		raw := `{"configured":true,"source":"bridge","fetched_at":"` + now.Format(time.RFC3339) + `","accounts":[{"provider":"custom-2","read_at":"` + now.Add(-tc.age).Format(time.RFC3339) + `","windows":` + tc.windows + `}]}`
+		var snap agentquota.Response
+		if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+			t.Fatal(err)
+		}
+		quotas := map[string]agentquota.Response{testWorkspaceID: snap}
+		eventTestDue(t, id)
+		for range 2 {
+			if _, err := testHandler.sweepOneEvent(context.Background(), quotas); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := eventTestRead(t, id)
+		if (got.Status == "queued") != tc.ready {
+			t.Fatalf("quota %s age %v: %+v", tc.windows, tc.age, got)
+		}
+	}
+	var count int
+	if err := testPool.QueryRow(context.Background(), "SELECT count(*) FROM agent_task_queue WHERE trigger_evidence_ref_id=$1 AND agent_id=$2 AND issue_id=$3", sub.ID, worker.agent, worker.issue).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("target wakes: %d %v", count, err)
+	}
+}
+
+func TestEventComputeHandoffBeforeTerminalDispatch(t *testing.T) {
+	s := newEventTestScene(t, "compute handoff")
+	next := dbfx.Agent(t, "compute recipient", s.runtime)
+	dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE agent_id=$1", next)
+	eventTestSQL(t, "UPDATE agent_runtime SET daemon_id='event-compute-daemon' WHERE id=$1", s.runtime)
+	dbfx.Agent(t, ComputeSupervisorAgentName, s.runtime)
+	jobID := "00000000-0000-7000-8000-000000000003"
+	sub := subscribeEventTest(t, s, eventSubscribeRequest{Condition: eventCondition{Kind: "compute.finished", JobID: jobID}}, 201)
+	eventTestSQL(t, "UPDATE agent_task_queue SET status='completed' WHERE id=$1", s.task)
+	body := map[string]any{"daemon_id": "event-compute-daemon", "content": "completed computation", "wake_agent": true, "job_id": jobID, "terminal_state": "succeeded"}
+	var first, repeat computeCallbackResponse
+	testutil.Call(t, testHandler.PostComputeCallback, computeCallbackReq(s.task, body)).Want(201).JSON(&first)
+	eventTestSQL(t, "UPDATE issue SET assignee_id=$2 WHERE id=$1", s.issue, next)
+	testutil.Call(t, testHandler.PostComputeCallback, computeCallbackReq(s.task, body)).Want(201).JSON(&repeat)
+	if first.CommentID != repeat.CommentID {
+		t.Fatal("terminal callback replay created another comment")
+	}
+	testHandler.SweepEventSubscriptions(context.Background())
+	got := eventTestRead(t, uuidToString(sub.ID))
+	if got.Status != "queued" || !got.TaskID.Valid {
+		t.Fatalf("compute handoff was not queued: %+v", got)
+	}
+	var agent string
+	dbfx.QueryRow(t, "SELECT agent_id::text FROM agent_task_queue WHERE id=$1", got.TaskID).Scan(&agent)
+	if agent != next {
+		t.Fatalf("queued agent = %s, want current assignee %s", agent, next)
+	}
+	if count := dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND id<>$2", s.issue, s.task); count != 1 {
+		t.Fatalf("expected one continuation, got %d", count)
+	}
+}
+
+func TestEventComputeHandoffUnavailableDestination(t *testing.T) {
+	for _, state := range []string{"unassigned", "archived", "private", "closed", "member", "no-wake"} {
+		t.Run(state, func(t *testing.T) {
+			s := newEventTestScene(t, "compute "+state)
+			eventTestSQL(t, "UPDATE agent_runtime SET daemon_id='event-compute-daemon' WHERE id=$1", s.runtime)
+			dbfx.Agent(t, ComputeSupervisorAgentName, s.runtime)
+			eventTestSQL(t, "UPDATE agent_task_queue SET status='completed' WHERE id=$1", s.task)
+			switch state {
+			case "unassigned":
+				eventTestSQL(t, "UPDATE issue SET assignee_id=NULL, assignee_type=NULL WHERE id=$1", s.issue)
+			case "archived":
+				next := dbfx.Agent(t, "archived compute recipient", s.runtime)
+				eventTestSQL(t, "UPDATE agent SET archived_at=now() WHERE id=$1", next)
+				eventTestSQL(t, "UPDATE issue SET assignee_id=$2 WHERE id=$1", s.issue, next)
+			case "private":
+				user := dbfx.User(t, "private compute owner", "compute-private@example.test")
+				dbfx.Member(t, testWorkspaceID, user, "member")
+				next := dbfx.Agent(t, "private compute recipient", s.runtime, testutil.Cols{"owner_id": user})
+				eventTestSQL(t, "UPDATE issue SET assignee_id=$2 WHERE id=$1", s.issue, next)
+			case "member":
+				eventTestSQL(t, "UPDATE issue SET assignee_type='member', assignee_id=$2 WHERE id=$1", s.issue, testUserID)
+			case "closed":
+				eventTestSQL(t, "UPDATE issue SET status='done' WHERE id=$1", s.issue)
+			}
+			jobID := "compute-handoff-" + state
+			body := map[string]any{"daemon_id": "event-compute-daemon", "content": "completed computation", "wake_agent": state != "no-wake", "job_id": jobID, "terminal_state": "succeeded"}
+			var receipt computeCallbackResponse
+			testutil.Call(t, testHandler.PostComputeCallback, computeCallbackReq(s.task, body)).Want(201).JSON(&receipt)
+			testHandler.SweepEventSubscriptions(context.Background())
+			if receipt.CommentID == "" {
+				t.Fatal("terminal evidence was not persisted")
+			}
+			if count := dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND id<>$2", s.issue, s.task); count != 0 {
+				t.Fatalf("unexpected continuation: %d", count)
+			}
+			if state != "no-wake" {
+				var outcome string
+				dbfx.QueryRow(t, "SELECT status FROM event_subscription WHERE issue_id=$1 AND condition->>'job_id'=$2", s.issue, jobID).Scan(&outcome)
+				if outcome != "unavailable" {
+					t.Fatalf("missing durable unavailable decision: %s", outcome)
+				}
+				if count := dbfx.Count(t, "SELECT count(*) FROM comment WHERE issue_id=$1 AND research_wake_key=$2", s.issue, "compute:unavailable:"+jobID); count != 1 {
+					t.Fatalf("missing visible unavailable outcome: %d", count)
+				}
+				if state == "member" {
+					if count := dbfx.Count(t, "SELECT count(*) FROM inbox_item n JOIN comment c ON c.id::text=n.details->>'comment_id' WHERE n.issue_id=$1 AND n.recipient_id=$2 AND c.research_wake_key=$3", s.issue, testUserID, "compute:unavailable:"+jobID); count != 1 {
+						t.Fatalf("missing authorized member notification: %d", count)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestEventComputeHandoffQueuedWake(t *testing.T) {
+	for _, state := range []string{"queued", "deferred-retry"} {
+		t.Run(state, func(t *testing.T) {
+			s := newEventTestScene(t, "queued compute handoff "+state)
+			next := dbfx.Agent(t, "queued compute recipient", s.runtime)
+			dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE agent_id=$1", next)
+			eventTestSQL(t, "UPDATE agent_runtime SET daemon_id='event-compute-daemon' WHERE id=$1", s.runtime)
+			dbfx.Agent(t, ComputeSupervisorAgentName, s.runtime)
+			eventTestSQL(t, "UPDATE agent_task_queue SET status='completed' WHERE id=$1", s.task)
+			jobID := "queued-compute-handoff-" + state
+			body := map[string]any{"daemon_id": "event-compute-daemon", "content": "completed computation", "wake_agent": true, "job_id": jobID, "terminal_state": "succeeded"}
+			var receipt computeCallbackResponse
+			testutil.Call(t, testHandler.PostComputeCallback, computeCallbackReq(s.task, body)).Want(201).JSON(&receipt)
+			testHandler.SweepEventSubscriptions(context.Background())
+			var oldWake string
+			dbfx.QueryRow(t, "SELECT wake_task_id::text FROM compute_event WHERE workspace_id=$1 AND job_id=$2", testWorkspaceID, jobID).Scan(&oldWake)
+			retired := oldWake
+			if state == "deferred-retry" {
+				var evidenceRef string
+				dbfx.QueryRow(t, "SELECT trigger_evidence_ref_id::text FROM agent_task_queue WHERE id=$1", oldWake).Scan(&evidenceRef)
+				eventTestSQL(t, "UPDATE agent_task_queue SET status='failed' WHERE id=$1", oldWake)
+				retired = dbfx.Task(t, s.agent, testutil.Cols{"runtime_id": s.runtime, "issue_id": s.issue, "status": "deferred",
+					"fire_at": testutil.Raw("now()+interval '1 hour'"), "retry_of_task_id": oldWake, "attempt": 2,
+					"trigger_evidence_kind": "event_subscription", "trigger_evidence_ref_id": evidenceRef})
+			}
+			eventTestSQL(t, "UPDATE issue SET assignee_id=$2 WHERE id=$1", s.issue, next)
+			if claimed, err := testHandler.TaskService.ClaimTask(context.Background(), parseUUID(s.agent)); err != nil || claimed != nil {
+				t.Fatalf("former assignee claimed a stale compute wake: %+v, %v", claimed, err)
+			}
+			testHandler.SweepEventSubscriptions(context.Background())
+			var newWake, recipient, oldStatus string
+			dbfx.QueryRow(t, "SELECT e.wake_task_id::text,t.agent_id::text FROM compute_event e JOIN agent_task_queue t ON t.id=e.wake_task_id WHERE e.workspace_id=$1 AND e.job_id=$2", testWorkspaceID, jobID).Scan(&newWake, &recipient)
+			dbfx.QueryRow(t, "SELECT status FROM agent_task_queue WHERE id=$1", retired).Scan(&oldStatus)
+			if oldWake == newWake || recipient != next || oldStatus != "cancelled" {
+				t.Fatalf("old=%s/%s new=%s/%s", oldWake, oldStatus, newWake, recipient)
+			}
+		})
+	}
+}

@@ -53,8 +53,9 @@ shown in the job's status and on the Compute page; it posts no issue notice.
 Python:  open(os.environ["MULTICA_COMPUTE_PROGRESS"], "a").write(json.dumps({"done": i, "total": n}) + "\n")
 Julia:   open(ENV["MULTICA_COMPUTE_PROGRESS"], "a") do io; println(io, "{\"done\": $i, \"total\": $n}"); end
 
-Callbacks are posted on the issue by the compute-supervisor
-agent and mention the submitting agent by name.
+Callbacks are posted on the issue by the compute-supervisor agent.
+Ordinary issue terminal continuations resolve the current authorized issue
+assignee at dispatch. The submitting agent and task remain job provenance.
 
 Placement on another host: --host <name> runs the job on that host's daemon,
 --host auto on the fitting host with the most free cores. The workdir and
@@ -442,16 +443,18 @@ func computeGitProvenance(workdir string) (string, bool) {
 }
 
 type computeListJob struct {
-	ID             string `json:"id"`
-	Workload       string `json:"workload"`
-	Class          string `json:"class"`
-	Status         string `json:"status"`
-	OwnerIssueID   string `json:"owner_issue_id"`
-	OwnerAgentID   string `json:"owner_agent_id"`
-	OwnerAgentName string `json:"owner_agent_name"`
-	Hostname       string `json:"hostname"`
-	CancelPending  bool   `json:"cancel_pending"`
-	Progress       *struct {
+	ID                     string `json:"id"`
+	Workload               string `json:"workload"`
+	Class                  string `json:"class"`
+	Status                 string `json:"status"`
+	OwnerIssueID           string `json:"owner_issue_id"`
+	OwnerAgentID           string `json:"owner_agent_id"`
+	OwnerAgentName         string `json:"owner_agent_name"`
+	IssueAssigneeAgentName string `json:"issue_assignee_agent_name"`
+	IssueAssigneeAgentID   string `json:"issue_assignee_agent_id"`
+	Hostname               string `json:"hostname"`
+	CancelPending          bool   `json:"cancel_pending"`
+	Progress               *struct {
 		Done       float64  `json:"done"`
 		Total      float64  `json:"total"`
 		Unit       string   `json:"unit"`
@@ -507,7 +510,7 @@ func runComputeList(cmd *cobra.Command, _ []string) error {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return err
 	}
-	headers := []string{"JOB", "WORKLOAD", "CLASS", "STATUS", "PROGRESS", "ETA", "TREND", "CPU", "RSS", "HOST", "AGENT"}
+	headers := []string{"JOB", "WORKLOAD", "CLASS", "STATUS", "PROGRESS", "ETA", "TREND", "CPU", "RSS", "HOST", "SUBMITTER", "ISSUE ASSIGNEE"}
 	rows := make([][]string, 0, len(resp.Jobs))
 	for _, j := range resp.Jobs {
 		progress, eta, trend, cpu, rss, status, agent := j.display()
@@ -515,7 +518,11 @@ func runComputeList(cmd *cobra.Command, _ []string) error {
 		if len(id) > 8 {
 			id = id[:8]
 		}
-		rows = append(rows, []string{id, j.Workload, j.Class, status, progress, eta, trend, cpu, rss, j.Hostname, agent})
+		assignee := j.IssueAssigneeAgentName
+		if assignee == "" {
+			assignee = j.IssueAssigneeAgentID
+		}
+		rows = append(rows, []string{id, j.Workload, j.Class, status, progress, eta, trend, cpu, rss, j.Hostname, agent, assignee})
 	}
 	cli.PrintTable(os.Stdout, headers, rows)
 	return nil

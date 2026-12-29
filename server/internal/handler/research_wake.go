@@ -196,9 +196,9 @@ func (h *Handler) handoffTerminalComputeCallback(ctx context.Context, issue db.I
 		target, err := h.Queries.WithTx(tx).LockResearchWakeIssue(ctx, db.LockResearchWakeIssueParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID})
 		if err == nil {
 			agentID, ok := h.parentWakeAgentID(ctx, target)
-			if (ok && agentID != task.AgentID) || target.AssigneeType.String == "member" {
+			if (ok && agentID != task.AgentID && task.OriginatorUserID.Valid) || target.AssigneeType.String == "member" {
 				content := fmt.Sprintf("The previous compute submitter's follow-up run ended (%s) after the issue was reassigned. Review compute callback %s and take over any remaining work on this issue.", task.Status, callback.ID)
-				err = h.recordResearchWake(ctx, tx, target, target, service.NoticeRunEnded, "compute:"+callback.ID.String(), content, pgtype.UUID{}, task.AgentID)
+				err = h.recordResearchWake(ctx, tx, target, target, service.NoticeRunEnded, "compute:"+callback.ID.String(), content, task.OriginatorUserID, task.AgentID)
 				handedOff = true
 			}
 		}

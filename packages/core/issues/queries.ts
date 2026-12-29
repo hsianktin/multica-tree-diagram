@@ -166,6 +166,10 @@ export const issueKeys = {
   /** PREFIX for invalidation — the composer hook appends parent + content signature. */
   commentTriggerPreview: (issueId: string) =>
     [...issueKeys.commentTriggerPreviewAll(), issueId] as const,
+  /** Outcomes the server returned when this client saved the comment. Kept
+   *  outside the timeline, whose refetches would drop them. */
+  commentTriggerOutcomes: (commentId: string) =>
+    ["issues", "comment-trigger-outcomes", commentId] as const,
   /** Prefix across all issue-trigger previews (assign/status/create/batch).
    *  WS task lifecycle events invalidate here so the answer revalidates when an
    *  agent's queue state changes (the status source's pending dedup makes it

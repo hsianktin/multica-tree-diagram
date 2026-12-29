@@ -44,30 +44,32 @@ const (
 // nested objects as opaque JSON so daemon-side additions reach clients
 // without a server change; the fields it filters on are typed.
 type ComputeJob struct {
-	ID                string          `json:"id"`
-	Workload          string          `json:"workload"`
-	Class             string          `json:"class"`
-	Status            string          `json:"status"`
-	StatusText        string          `json:"status_text,omitempty"`
-	OwnerIssueID      string          `json:"owner_issue_id"`
-	OwnerAgentID      string          `json:"owner_agent_id"`
-	OwnerAgentName    string          `json:"owner_agent_name,omitempty"`
-	OwnerTaskID       string          `json:"owner_task_id,omitempty"`
-	CallbackWakeAgent *bool           `json:"callback_wake_agent,omitempty"`
-	CreatedAt         string          `json:"created_at"`
-	StartedAt         *string         `json:"started_at,omitempty"`
-	CompletedAt       *string         `json:"completed_at,omitempty"`
-	HeartbeatAt       *string         `json:"heartbeat_at,omitempty"`
-	Exit              json.RawMessage `json:"exit,omitempty"`
-	Progress          json.RawMessage `json:"progress,omitempty"`
-	Resources         json.RawMessage `json:"resources,omitempty"`
-	Prediction        json.RawMessage `json:"prediction,omitempty"`
-	Admission         json.RawMessage `json:"admission,omitempty"`
-	Actual            json.RawMessage `json:"actual,omitempty"`
-	CodeRevision      string          `json:"code_revision,omitempty"`
-	Dirty             bool            `json:"dirty,omitempty"`
-	Fingerprint       json.RawMessage `json:"fingerprint,omitempty"`
-	CancelPending     bool            `json:"cancel_pending,omitempty"`
+	ID                     string          `json:"id"`
+	Workload               string          `json:"workload"`
+	Class                  string          `json:"class"`
+	Status                 string          `json:"status"`
+	StatusText             string          `json:"status_text,omitempty"`
+	OwnerIssueID           string          `json:"owner_issue_id"`
+	OwnerAgentID           string          `json:"owner_agent_id"`
+	OwnerAgentName         string          `json:"owner_agent_name,omitempty"`
+	IssueAssigneeAgentID   string          `json:"issue_assignee_agent_id,omitempty"`
+	IssueAssigneeAgentName string          `json:"issue_assignee_agent_name,omitempty"`
+	OwnerTaskID            string          `json:"owner_task_id,omitempty"`
+	CallbackWakeAgent      *bool           `json:"callback_wake_agent,omitempty"`
+	CreatedAt              string          `json:"created_at"`
+	StartedAt              *string         `json:"started_at,omitempty"`
+	CompletedAt            *string         `json:"completed_at,omitempty"`
+	HeartbeatAt            *string         `json:"heartbeat_at,omitempty"`
+	Exit                   json.RawMessage `json:"exit,omitempty"`
+	Progress               json.RawMessage `json:"progress,omitempty"`
+	Resources              json.RawMessage `json:"resources,omitempty"`
+	Prediction             json.RawMessage `json:"prediction,omitempty"`
+	Admission              json.RawMessage `json:"admission,omitempty"`
+	Actual                 json.RawMessage `json:"actual,omitempty"`
+	CodeRevision           string          `json:"code_revision,omitempty"`
+	Dirty                  bool            `json:"dirty,omitempty"`
+	Fingerprint            json.RawMessage `json:"fingerprint,omitempty"`
+	CancelPending          bool            `json:"cancel_pending,omitempty"`
 	// Placement is set on jobs routed here by the server (DEMO1-1185): where
 	// the shared workdir was staged and how the copy-back went.
 	Placement *computeJobPlacement `json:"placement,omitempty"`
@@ -582,6 +584,8 @@ func (h *Handler) scopeComputeJobs(r *http.Request, workspaceID, projectID pgtyp
 		job.ProjectID, job.ProjectTitle = optionalUUIDString(scope.ProjectID), scope.ProjectTitle.String
 		job.NodeID, job.NodeTitle = optionalUUIDString(scope.NodeID), scope.NodeTitle.String
 		job.IssueTitle = scope.Title
+		job.IssueAssigneeAgentID = optionalUUIDString(scope.IssueAssigneeAgentID)
+		job.IssueAssigneeAgentName = scope.IssueAssigneeAgentName.String
 		filtered = append(filtered, job)
 	}
 	return filtered, nil
@@ -622,9 +626,47 @@ func (h *Handler) CancelCompute(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.workspaceMember(w, r, workspaceID); !ok {
 		return
 	}
+	jobID := chi.URLParam(r, "jobId")
+	if r.Header.Get("X-Actor-Source") == "task_token" {
+		ws, _, task, ok := h.eventActor(w, r)
+		if !ok {
+			return
+		}
+		if !task.IssueID.Valid {
+			writeError(w, http.StatusForbidden, "current issue assignee required")
+			return
+		}
+		tx, err := h.TxStarter.Begin(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "cannot check compute control authority")
+			return
+		}
+		defer tx.Rollback(r.Context())
+		if _, err = tx.Exec(r.Context(), "SELECT id FROM issue WHERE id=$1 AND workspace_id=$2 FOR SHARE", task.IssueID, ws); err != nil {
+			writeError(w, http.StatusInternalServerError, "cannot lock compute conversation")
+			return
+		}
+		issue, err := h.Queries.WithTx(tx).GetIssueInWorkspace(r.Context(), db.GetIssueInWorkspaceParams{ID: task.IssueID, WorkspaceID: ws})
+		if err != nil || issue.AssigneeType.String != "agent" || issue.AssigneeID != task.AgentID {
+			writeError(w, http.StatusForbidden, "current issue assignee required")
+			return
+		}
+		_, jobs := h.computeStore().snapshot(workspaceID)
+		allowed := false
+		for _, job := range jobs {
+			if job.ID == jobID && job.OwnerIssueID == uuidToString(issue.ID) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			writeError(w, http.StatusNotFound, "job not found in current issue")
+			return
+		}
+	}
 	var job ComputeJob
 	var ok bool
-	h.trackComputeFront(workspaceID, func() { job, ok = h.computeStore().requestCancel(workspaceID, chi.URLParam(r, "jobId")) })
+	h.trackComputeFront(workspaceID, func() { job, ok = h.computeStore().requestCancel(workspaceID, jobID) })
 	if !ok {
 		if job.ID != "" {
 			writeError(w, http.StatusConflict, "job is not active")

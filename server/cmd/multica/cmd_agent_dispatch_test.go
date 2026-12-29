@@ -14,7 +14,7 @@ import (
 const dispatchSample = `{
   "window": {"days": 7},
   "agents": [
-    {"agent_id": "a1", "name": "claude-a", "runtime_provider": "claude", "runtime_status": "online",
+    {"agent_id": "a1", "name": "claude-a", "description": "Stochastic process specialist", "runtime_provider": "claude", "runtime_status": "online",
      "active": {"queued_runs": 1, "running_runs": 1, "issues": 1},
      "outcomes": {"completed_runs": 4, "failed_runs": 1, "cancelled_runs": 1, "completed_issues": 2, "failed_issues": 1, "finished_issues": 1},
      "allowance": {"sources": [{"source": "magpie", "account": "claude", "status": "available",
@@ -47,6 +47,8 @@ func TestPrintDispatchTableKeepsRunsIssuesAndUnknownAllowanceApart(t *testing.T)
 	out := buf.String()
 	for _, want := range []string{
 		"DONE 7d (RUNS/ISSUES)",
+		"claude-a: Stochastic process specialist",
+		"Choose by capability and task domain first.",
 		"4/2",
 		"claude 18% 7 days resets 2026-12-18T00:00:00Z",
 		"antigravity unconfigured",

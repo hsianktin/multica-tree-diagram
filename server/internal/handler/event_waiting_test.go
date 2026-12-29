@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
@@ -515,5 +516,49 @@ func TestQueuedWaitAgesOnlyAfterCompetingClaims(t *testing.T) {
 			t.Fatalf("claim %d: bypasses=%d err=%v", i, bypasses, err)
 		}
 		eventTestSQL(t, "UPDATE agent_task_queue SET status='completed',completed_at=now() WHERE id=$1", high)
+	}
+}
+
+func TestMappedQuotaWaitSharesRetryOrdering(t *testing.T) {
+	t.Setenv("MULTICA_RUNTIME_QUOTA_ACCOUNTS", `{"freehand":"codex"}`)
+	subScene := newEventTestScene(t, "mapped quota subscription")
+	retryScene := newEventTestScene(t, "mapped quota retry")
+	eventTestSQL(t, "UPDATE agent_runtime SET provider='freehand' WHERE id=$1", subScene.runtime)
+	sub := subscribeEventTest(t, subScene, eventSubscribeRequest{Condition: eventCondition{Kind: "quota.available", Provider: "freehand", MinRemaining: 10}, Priority: "urgent"}, 201)
+	if got := eventTestRead(t, uuidToString(sub.ID)); got.ResourceKey != "quota:codex" {
+		t.Fatalf("wrong account resource key: %s", got.ResourceKey)
+	}
+	eventTestSQL(t, "UPDATE agent_task_queue SET status='completed' WHERE id=$1", subScene.task)
+	eventTestSQL(t, "UPDATE agent_task_queue SET status='failed',failure_reason='agent_error.provider_quota_limit' WHERE id=$1", retryScene.task)
+	retry := dbfx.Task(t, retryScene.agent, testutil.Cols{"runtime_id": retryScene.runtime, "issue_id": retryScene.issue, "status": "deferred", "retry_of_task_id": retryScene.task, "priority": 1, "fire_at": testutil.Raw("now()-interval '1 minute'")})
+	promote := func() bool {
+		t.Helper()
+		tasks, err := testHandler.Queries.PromoteDueDeferredTasksForRuntime(context.Background(), db.PromoteDueDeferredTasksForRuntimeParams{RuntimeID: parseUUID(retryScene.runtime), RuntimeStaleSecs: 120, QuotaAccountMapping: agentquota.RuntimeAccountMappingsJSON()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, task := range tasks {
+			if uuidToString(task.ID) == retry {
+				return true
+			}
+		}
+		return false
+	}
+	if promote() {
+		t.Fatal("lower-priority retry passed a quota wait on its mapped account")
+	}
+	now := time.Now().Format(time.RFC3339)
+	var snapshot agentquota.Response
+	if err := json.Unmarshal([]byte(`{"configured":true,"source":"bridge","fetched_at":"`+now+`","accounts":[{"provider":"codex","read_at":"`+now+`","windows":[{"remaining":40}]}]}`), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testHandler.sweepOneEvent(context.Background(), map[string]agentquota.Response{testWorkspaceID: snapshot}); err != nil {
+		t.Fatal(err)
+	}
+	if got := eventTestRead(t, uuidToString(sub.ID)); got.Status != "queued" {
+		t.Fatalf("mapped subscription did not dispatch: %+v", got)
+	}
+	if !promote() {
+		t.Fatal("retry did not promote after mapped subscription")
 	}
 }

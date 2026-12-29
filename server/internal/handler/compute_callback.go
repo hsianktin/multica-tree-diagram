@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -57,9 +59,10 @@ type computeCallbackResponse struct {
 // delegation from that task (delegated_from_task_id) instead of as a direct
 // human action by the daemon's owner. That lineage is what lets delegated
 // failure recovery reach the submitter's own coordinator when the follow-up
-// run fails.
+// run fails. Receipt-backed terminal callbacks resolve the issue's current
+// authorized assignee at event dispatch while preserving that lineage.
 //
-// The caller must own the task's runtime: a daemon token's daemon id must
+// The caller must own the task's runtime or present a valid placement grant: a daemon token's daemon id must
 // match, and a member credential must both name the runtime's daemon and be
 // the runtime's owner.
 func (h *Handler) PostComputeCallback(w http.ResponseWriter, r *http.Request) {
@@ -117,14 +120,14 @@ func (h *Handler) PostComputeCallback(w http.ResponseWriter, r *http.Request) {
 	if owner, err := h.Queries.GetAgent(ctx, task.AgentID); err == nil && strings.TrimSpace(owner.Name) != "" {
 		ownerName = owner.Name
 	}
+	nodeScoped, err := h.Queries.IsPropositionNodeRun(ctx, task.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to verify callback conversation")
+		return
+	}
 	if req.TerminalState != "" {
 		if !terminalComputeEvent(req.TerminalState) || req.JobID == "" || len(req.JobID) > 128 {
 			writeError(w, http.StatusBadRequest, "invalid compute terminal event")
-			return
-		}
-		nodeScoped, err := h.Queries.IsPropositionNodeRun(ctx, task.ID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to verify callback conversation")
 			return
 		}
 		// A node task has a separate research conversation and dispatch
@@ -136,7 +139,14 @@ func (h *Handler) PostComputeCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	content := req.Content
 	if req.WakeAgent {
-		content = computeCallbackMention(ownerName, uuidToString(task.AgentID)) + " " + content
+		if nodeScoped {
+			content = computeCallbackMention(ownerName, uuidToString(task.AgentID)) + " " + content
+		} else if recipient, ok := h.computeNoticeRecipient(ctx, issue, task); ok {
+			content = computeCallbackMention(recipient.Name, uuidToString(recipient.ID)) + " " + content
+		} else {
+			req.WakeAgent = false
+			content += "\n\nNo authorized current issue assignee for compute continuation."
+		}
 	}
 
 	supervisorID := uuidToString(supervisor.ID)
@@ -173,7 +183,10 @@ func (h *Handler) PostComputeCallback(w http.ResponseWriter, r *http.Request) {
 	// lends none of its own.
 	originator := uuidToString(task.OriginatorUserID)
 	delegationAuthority := h.autopilotDelegationAuthority(ctx, issue, "agent", supervisorID, task)
-	outcomes := h.triggerTasksForComment(ctx, issue, comment, nil, "agent", supervisorID, originator, delegationAuthority, nil)
+	var outcomes []CommentTriggerOutcome
+	if req.WakeAgent {
+		outcomes = h.triggerTasksForComment(ctx, issue, comment, nil, "agent", supervisorID, originator, delegationAuthority, nil)
+	}
 	writeJSON(w, http.StatusCreated, computeCallbackResponse{
 		CommentID:       uuidToString(comment.ID),
 		AuthorAgentID:   supervisorID,
@@ -233,4 +246,22 @@ func (h *Handler) daemonOwnsTaskRuntime(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 	return true
+}
+
+// computeNoticeRecipient resolves informational callback recipients using the
+// original task's authority. Terminal continuations use the locked event path.
+func (h *Handler) computeNoticeRecipient(ctx context.Context, issue db.Issue, task db.AgentTaskQueue) (db.Agent, bool) {
+	if !task.ID.Valid || !task.OriginatorUserID.Valid || task.IssueID != issue.ID || issue.AssigneeType.String != "agent" || !issue.AssigneeID.Valid {
+		return db.Agent{}, false
+	}
+	status := issuestatus.Effective(ctx, h.Queries, issue.WorkspaceID, issue.Status)
+	if status == "done" || status == "cancelled" {
+		return db.Agent{}, false
+	}
+	if _, err := h.Queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{UserID: task.OriginatorUserID, WorkspaceID: issue.WorkspaceID}); err != nil {
+		return db.Agent{}, false
+	}
+	agent, err := h.Queries.GetAgent(ctx, issue.AssigneeID)
+	return agent, err == nil && agent.WorkspaceID == issue.WorkspaceID && !agent.ArchivedAt.Valid &&
+		h.canInvokeAgent(ctx, agent, "agent", uuidToString(task.AgentID), uuidToString(task.OriginatorUserID), uuidToString(issue.WorkspaceID))
 }

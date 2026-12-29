@@ -4054,3 +4054,36 @@ func TestIsTerminalChildIssue(t *testing.T) {
 		})
 	}
 }
+
+func TestRunIssueCommentAddReportsBlockedDispatchInTableMode(t *testing.T) {
+	const issueID = "00000000-0000-7000-8000-000000000001"
+	const agentID = "00000000-0000-7000-8000-000000000002"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/issues/"+issueID:
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": issueID, "identifier": "TST-1"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/issues/"+issueID+"/comments":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":               "comment-1",
+				"trigger_outcomes": []map[string]any{{"target_type": "agent", "target_id": agentID, "status": "blocked", "reason_code": "invocation_not_allowed"}},
+			})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setCLITestServerEnv(t, srv.URL)
+	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+	cmd := newIssueCommentAddTestCmd()
+	_ = cmd.Flags().Set("content", "Please continue")
+	_ = cmd.Flags().Set("output", "table")
+	stderr := captureStderr(t)
+	defer stderr.restore()
+	if err := runIssueCommentAdd(cmd, []string{issueID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stderr.read(); !strings.Contains(got, "Comment added") || !strings.Contains(got, "blocked (invocation_not_allowed)") {
+		t.Fatalf("stderr = %q, want saved and blocked status", got)
+	}
+}

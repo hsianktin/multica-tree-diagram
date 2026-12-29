@@ -1408,7 +1408,7 @@ export class ApiClient {
         ...(editingCommentId ? { editing_comment_id: editingCommentId } : {}),
       }),
     });
-    return parseWithFallback(raw, CommentTriggerPreviewSchema, { agents: [] }, {
+    return parseWithFallback(raw, CommentTriggerPreviewSchema, { agents: [], unavailable: true }, {
       endpoint: "POST /api/issues/:id/comments/trigger-preview",
     });
   }

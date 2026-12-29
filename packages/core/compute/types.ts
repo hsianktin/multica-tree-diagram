@@ -102,6 +102,8 @@ export interface ComputeJob {
   owner_issue_id: string;
   owner_agent_id: string;
   owner_agent_name?: string;
+  issue_assignee_agent_id?: string;
+  issue_assignee_agent_name?: string;
   created_at: string;
   started_at?: string;
   completed_at?: string;

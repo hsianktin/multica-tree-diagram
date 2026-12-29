@@ -85,6 +85,60 @@ func (q *Queries) CreateComputeHandoffInboxItem(ctx context.Context, arg CreateC
 	return i, err
 }
 
+const createComputeUnavailableInboxItem = `-- name: CreateComputeUnavailableInboxItem :one
+INSERT INTO inbox_item (id, workspace_id, recipient_type, recipient_id, type, severity,
+                        issue_id, title, body, actor_type, details)
+SELECT COALESCE($1::uuid, gen_random_uuid()), i.workspace_id, 'member',
+       m.user_id, 'new_comment', 'action_required', i.id, i.title, c.content, 'system',
+       jsonb_build_object('comment_id', c.id)
+FROM issue i
+JOIN member m ON m.workspace_id = i.workspace_id AND m.user_id = $2
+JOIN comment c ON c.workspace_id = i.workspace_id AND c.issue_id = i.id AND c.id = $3
+WHERE i.workspace_id = $4 AND i.id = $5
+  AND c.author_type = 'system' AND c.research_wake_key LIKE 'compute:unavailable:%'
+RETURNING id, workspace_id, recipient_type, recipient_id, type, severity, issue_id, title, body, read, archived, created_at, actor_type, actor_id, details
+`
+
+type CreateComputeUnavailableInboxItemParams struct {
+	ID          pgtype.UUID `json:"id"`
+	RecipientID pgtype.UUID `json:"recipient_id"`
+	CommentID   pgtype.UUID `json:"comment_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+}
+
+// A failed automatic continuation needs direct human attention even when the
+// issue belongs to a research project. Require a current workspace member and
+// a system-authored resolution comment on that same issue.
+func (q *Queries) CreateComputeUnavailableInboxItem(ctx context.Context, arg CreateComputeUnavailableInboxItemParams) (InboxItem, error) {
+	row := q.db.QueryRow(ctx, createComputeUnavailableInboxItem,
+		arg.ID,
+		arg.RecipientID,
+		arg.CommentID,
+		arg.WorkspaceID,
+		arg.IssueID,
+	)
+	var i InboxItem
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.RecipientType,
+		&i.RecipientID,
+		&i.Type,
+		&i.Severity,
+		&i.IssueID,
+		&i.Title,
+		&i.Body,
+		&i.Read,
+		&i.Archived,
+		&i.CreatedAt,
+		&i.ActorType,
+		&i.ActorID,
+		&i.Details,
+	)
+	return i, err
+}
+
 const getResearchManagerTurn = `-- name: GetResearchManagerTurn :one
 SELECT COALESCE(bool_or(t.status IN ('queued', 'dispatched', 'waiting_local_directory', 'running', 'deferred')), false)::boolean AS active,
        max(GREATEST(t.created_at, t.started_at, t.completed_at))::timestamptz AS last_turn_at,
@@ -178,6 +232,8 @@ SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.create
 JOIN agent_task_queue submitter ON submitter.id = c.source_task_id AND submitter.agent_id = $1 AND submitter.issue_id = c.issue_id
 WHERE c.issue_id = $2 AND c.workspace_id = $3
   AND c.id = ANY($4::uuid[])
+  -- Receipt-backed terminal delivery already owns conversation routing.
+  AND NOT EXISTS (SELECT 1 FROM compute_event e WHERE e.workspace_id = c.workspace_id AND e.callback_comment_id = c.id)
   AND (c.compute_callback OR (
       c.author_type = 'agent'
       AND c.content LIKE '[@%'

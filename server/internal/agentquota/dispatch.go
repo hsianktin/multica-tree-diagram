@@ -83,6 +83,9 @@ func (r Response) accountSource() string {
 func (r Response) runtimeQuotaSources(runtimeProvider string) []sourceRef {
 	source := r.accountSource()
 	provider := strings.ToLower(strings.TrimSpace(runtimeProvider))
+	if account := RuntimeAccountMappings()[provider]; account != "" {
+		return []sourceRef{{source, account}}
+	}
 	switch provider {
 	case "claude":
 		return []sourceRef{{source, "claude"}}

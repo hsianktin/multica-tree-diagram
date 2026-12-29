@@ -118,6 +118,8 @@ export const ComputeJobSchema = z.object({
   owner_issue_id: str,
   owner_agent_id: str,
   owner_agent_name: optStr,
+  issue_assignee_agent_id: optStr,
+  issue_assignee_agent_name: optStr,
   created_at: str,
   started_at: optStr,
   completed_at: optStr,

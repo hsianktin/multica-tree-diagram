@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 func findCommentOutcome(t *testing.T, outcomes []CommentTriggerOutcome, targetID string) CommentTriggerOutcome {
@@ -312,5 +314,186 @@ func TestCreateComment_SquadLeaderSelfMentionCompletedTaskDoesNotFakeSuccess(t *
 	}
 	if total != 1 {
 		t.Errorf("leader tasks = %d, want 1 (self-mention suppressed, no new task)", total)
+	}
+}
+
+// A saved ordinary comment on a private assignment must expose the same
+// admission decision in preview and create, without opening another run.
+func TestCreateComment_ImplicitAssigneePermissionAndDelivery(t *testing.T) {
+	agentID, ownerID, memberID := privateAgentTestFixture(t)
+	issueID := createCommentTriggerPreviewIssue(t, "Private assignment delivery", "agent", agentID)
+	path := "/api/issues/" + issueID + "/comments"
+	post := func(userID, content string, want DispatchStatus) CommentResponse {
+		t.Helper()
+		body := map[string]any{"content": content}
+		preview := testutil.Decode[CommentTriggerPreviewResponse](t, testHandler.PreviewCommentTriggers,
+			withURLParam(newRequestAs(userID, "POST", path+"/trigger-preview", body), "id", issueID), http.StatusOK)
+		if want == DispatchBlocked {
+			if len(preview.Agents) != 0 || len(preview.Blocked) != 1 ||
+				preview.Blocked[0].TargetID != agentID || preview.Blocked[0].ReasonCode != ReasonInvocationNotAllowed {
+				t.Errorf("denied preview = %+v", preview)
+			}
+		} else {
+			requirePreviewAgents(t, preview, agentID)
+			if len(preview.Blocked) != 0 {
+				t.Fatalf("allowed preview blocked = %+v", preview.Blocked)
+			}
+		}
+		resp := testutil.Decode[CommentResponse](t, testHandler.CreateComment,
+			withURLParam(newRequestAs(userID, "POST", path, body), "id", issueID), http.StatusCreated)
+		if resp.ID == "" || len(resp.TriggerOutcomes) != 1 {
+			t.Fatalf("saved comment outcome = %+v", resp)
+		}
+		outcome := resp.TriggerOutcomes[0]
+		if outcome.TargetType != "agent" || outcome.TargetID != agentID || outcome.Status != want ||
+			(want == DispatchBlocked && outcome.ReasonCode != ReasonInvocationNotAllowed) {
+			t.Fatalf("outcome = %+v, want %s", outcome, want)
+		}
+		return resp
+	}
+	post(memberID, "Please continue", DispatchBlocked)
+	post(memberID, fmt.Sprintf("[@Private](mention://agent/%s) please continue", agentID), DispatchBlocked)
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 0 {
+		t.Fatalf("denied comments queued %d tasks", got)
+	}
+	grant := map[string]any{
+		"permission_mode":    "public_to",
+		"invocation_targets": []map[string]any{{"target_type": "member", "target_id": memberID}},
+	}
+	update := func(actor string, status int) {
+		t.Helper()
+		req := withURLParam(newRequestAs(actor, "PUT", "/api/agents/"+agentID, grant), "id", agentID)
+		testutil.Call(t, testHandler.UpdateAgent, req).Want(status)
+	}
+	update(memberID, http.StatusForbidden)
+	post(memberID, "Still not permitted", DispatchBlocked)
+	post(ownerID, "Owner request", DispatchQueued)
+	post(memberID, "Cannot piggyback an owner task", DispatchBlocked)
+	update(ownerID, http.StatusOK)
+	folded := post(memberID, "Specifically authorized follow-up", DispatchCoalesced)
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 1 {
+		t.Fatalf("queued after merge = %d, want one", got)
+	}
+	var queuedTrigger string
+	dbfx.QueryRow(t, "SELECT trigger_comment_id::text FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'", issueID, agentID).Scan(&queuedTrigger)
+	if queuedTrigger != folded.ID {
+		t.Fatalf("merged trigger = %s, want %s", queuedTrigger, folded.ID)
+	}
+	dbfx.Exec(t, "UPDATE agent_task_queue SET status = 'dispatched' WHERE issue_id = $1 AND agent_id = $2", issueID, agentID)
+	post(testUserID, "Workspace owner cannot borrow the grant", DispatchBlocked)
+	post(memberID, "Follow-up while dispatched", DispatchDeferred)
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 0 {
+		t.Fatalf("dispatched follow-up queued %d tasks", got)
+	}
+	dbfx.Exec(t, "UPDATE agent_task_queue SET status = 'running' WHERE issue_id = $1 AND agent_id = $2", issueID, agentID)
+	post(memberID, "Follow-up while running", DispatchQueued)
+	post(memberID, fmt.Sprintf("[@Private](mention://agent/%s) another follow-up while running", agentID), DispatchCoalesced)
+	if got := countCommentTriggerTasksWithStatus(t, issueID, agentID, "running"); got != 1 {
+		t.Fatalf("running tasks = %d, want one", got)
+	}
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 1 {
+		t.Fatalf("queued successor tasks = %d, want one", got)
+	}
+	revoke := withURLParam(newRequestAs(ownerID, "PUT", "/api/agents/"+agentID, map[string]any{"permission_mode": "private"}), "id", agentID)
+	testutil.Call(t, testHandler.UpdateAgent, revoke).Want(http.StatusOK)
+	post(memberID, "Revoked member request", DispatchBlocked)
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 1 {
+		t.Fatalf("queued successor tasks after denial = %d, want one", got)
+	}
+	for _, content := range []string{
+		"/note internal context",
+		fmt.Sprintf("[@Member](mention://member/%s) question for you", ownerID),
+		"[@all](mention://all/all) human announcement",
+	} {
+		body := map[string]any{"content": content}
+		preview := testutil.Decode[CommentTriggerPreviewResponse](t, testHandler.PreviewCommentTriggers,
+			withURLParam(newRequestAs(memberID, "POST", path+"/trigger-preview", body), "id", issueID), http.StatusOK)
+		resp := testutil.Decode[CommentResponse](t, testHandler.CreateComment,
+			withURLParam(newRequestAs(memberID, "POST", path, body), "id", issueID), http.StatusCreated)
+		if len(preview.Agents) != 0 || len(preview.Blocked) != 0 || len(resp.TriggerOutcomes) != 0 {
+			t.Fatalf("non-routing comment %q: preview=%+v, outcomes=%+v", content, preview, resp.TriggerOutcomes)
+		}
+	}
+}
+
+func TestCreateComment_ImplicitManagerPermission(t *testing.T) {
+	agentID, ownerID, memberID := privateAgentTestFixture(t)
+	projectID := dbfx.Project(t, "Private manager delivery")
+	issueID := createCommentTriggerPreviewIssue(t, "Private manager issue", "agent", agentID)
+	dbfx.Exec(t, "UPDATE issue SET project_id = $1 WHERE id = $2", projectID, issueID)
+	dbfx.Exec(t, "UPDATE project SET manager_issue_id = $1, manager_agent_id = $2 WHERE id = $3", issueID, agentID, projectID)
+	for _, mode := range []string{"development", "research"} {
+		dbfx.Exec(t, "UPDATE project SET mode = $1 WHERE id = $2", mode, projectID)
+		path := "/api/issues/" + issueID + "/comments"
+		body := map[string]any{"content": "Can you continue?"}
+		preview := testutil.Decode[CommentTriggerPreviewResponse](t, testHandler.PreviewCommentTriggers,
+			withURLParam(newRequestAs(memberID, "POST", path+"/trigger-preview", body), "id", issueID), http.StatusOK)
+		if len(preview.Agents) != 0 || len(preview.Blocked) != 1 || preview.Blocked[0].TargetID != agentID ||
+			preview.Blocked[0].ReasonCode != ReasonInvocationNotAllowed {
+			t.Fatalf("%s manager preview = %+v", mode, preview)
+		}
+		resp := testutil.Decode[CommentResponse](t, testHandler.CreateComment,
+			withURLParam(newRequestAs(memberID, "POST", path, body), "id", issueID), http.StatusCreated)
+		if len(resp.TriggerOutcomes) != 1 || resp.TriggerOutcomes[0] != preview.Blocked[0] {
+			t.Fatalf("%s manager create outcome = %+v, preview = %+v", mode, resp.TriggerOutcomes, preview.Blocked)
+		}
+		allowed := testutil.Decode[CommentTriggerPreviewResponse](t, testHandler.PreviewCommentTriggers,
+			withURLParam(newRequestAs(ownerID, "POST", path+"/trigger-preview", body), "id", issueID), http.StatusOK)
+		requirePreviewAgents(t, allowed, agentID)
+	}
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 0 {
+		t.Fatalf("denied manager comments queued %d tasks", got)
+	}
+}
+
+func TestCompleteTask_PrivateAssigneeCommentReconciliation(t *testing.T) {
+	agentID, ownerID, memberID := privateAgentTestFixture(t)
+	issueID := createCommentTriggerPreviewIssue(t, "Private assignment reconciliation", "agent", agentID)
+	path := "/api/issues/" + issueID + "/comments"
+	post := func(userID, content string, want DispatchStatus) string {
+		t.Helper()
+		resp := testutil.Decode[CommentResponse](t, testHandler.CreateComment,
+			withURLParam(newRequestAs(userID, "POST", path, map[string]any{"content": content}), "id", issueID), http.StatusCreated)
+		if len(resp.TriggerOutcomes) != 1 || resp.TriggerOutcomes[0].Status != want {
+			t.Fatalf("comment %q outcomes = %+v, want %s", content, resp.TriggerOutcomes, want)
+		}
+		return resp.ID
+	}
+	start := func(status string) string {
+		t.Helper()
+		var taskID string
+		dbfx.QueryRow(t, "SELECT id::text FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'", issueID, agentID).Scan(&taskID)
+		dbfx.Exec(t, "UPDATE agent_task_queue SET status = $1, dispatched_at = now(), delivered_comment_ids = ARRAY[trigger_comment_id] WHERE id = $2", status, taskID)
+		return taskID
+	}
+	complete := func(taskID string) {
+		t.Helper()
+		dbfx.Exec(t, "UPDATE agent_task_queue SET status = 'running', started_at = now() WHERE id = $1", taskID)
+		if w := completeTaskViaHandler(t, taskID, "done"); w.Code != http.StatusOK {
+			t.Fatalf("complete task: %d %s", w.Code, w.Body.String())
+		}
+	}
+	post(ownerID, "Owner's work", DispatchQueued)
+	task := start("running")
+	post(memberID, "Unpermitted follow-up", DispatchBlocked)
+	complete(task)
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 0 {
+		t.Fatalf("unauthorized comment reconciled into %d tasks", got)
+	}
+
+	grant := map[string]any{"permission_mode": "public_to", "invocation_targets": []map[string]any{{"target_type": "member", "target_id": memberID}}}
+	testutil.Call(t, testHandler.UpdateAgent, withURLParam(newRequestAs(ownerID, "PUT", "/api/agents/"+agentID, grant), "id", agentID)).Want(http.StatusOK)
+	post(ownerID, "New work after grant", DispatchQueued)
+	task = start("dispatched")
+	allowed := post(memberID, "Allowed dispatch-window follow-up", DispatchDeferred)
+	post(testUserID, "Unpermitted workspace owner follow-up", DispatchBlocked)
+	complete(task)
+	if got := countQueuedCommentTriggerTasks(t, issueID, agentID); got != 1 {
+		t.Fatalf("reconciled successor count = %d, want one", got)
+	}
+	var trigger string
+	dbfx.QueryRow(t, "SELECT trigger_comment_id::text FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'", issueID, agentID).Scan(&trigger)
+	if trigger != allowed {
+		t.Fatalf("successor trigger = %s, want granted comment %s", trigger, allowed)
 	}
 }

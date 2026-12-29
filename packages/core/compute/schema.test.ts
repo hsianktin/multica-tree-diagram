@@ -20,7 +20,7 @@ describe("ComputeSnapshotSchema", () => {
           class: "test",
           status: "running",
           owner_issue_id: "i1", project_id: "p", project_title: "Plan", node_id: "n", node_title: "Estimate", issue_title: "Fit",
-          owner_agent_id: "a1",
+          owner_agent_id: "a1", issue_assignee_agent_id: "a2", issue_assignee_agent_name: "recipient",
           created_at: "2026-11-15T00:00:00Z",
           progress: { done: 5, total: 10, percent: 50, trend: "steady", rate_series: [{ t: "x", rate: 1 }] },
           resources: { cpu_util: 0.98, rss_bytes: 1024, series: [] },
@@ -31,6 +31,7 @@ describe("ComputeSnapshotSchema", () => {
     expect(out.hosts[0]?.host.cpus).toBe(12);
     expect(out.hosts[0]?.host.mem_total_bytes).toBe(0);
     expect(out.jobs[0]).toMatchObject({ project_id: "p", node_id: "n", node_title: "Estimate", issue_title: "Fit" });
+    expect(out.jobs[0]).toMatchObject({ owner_agent_id: "a1", issue_assignee_agent_id: "a2", issue_assignee_agent_name: "recipient" });
     expect(out.jobs[0]?.progress?.percent).toBe(50);
     expect(out.jobs[0]?.resources?.peak_rss_bytes).toBe(0);
     expect(out.jobs[0]?.cancel_pending).toBe(false);
@@ -39,12 +40,14 @@ describe("ComputeSnapshotSchema", () => {
   it("drops malformed entries instead of failing the response", () => {
     const out = parse({
       hosts: [{ hostname: "no daemon id" }, "garbage"],
-      jobs: [{ id: "" }, null, { id: "ok", node_id: 42, node_title: {}, progress: "bad", resources: 7, exit: [] }],
+      jobs: [{ id: "" }, null, { id: "ok", node_id: 42, node_title: {}, issue_assignee_agent_id: 42, issue_assignee_agent_name: {}, progress: "bad", resources: 7, exit: [] }],
     });
     expect(out.hosts).toHaveLength(0);
     expect(out.jobs.map((j) => j.id)).toEqual(["ok"]);
     expect(out.jobs[0]?.node_id).toBeUndefined();
     expect(out.jobs[0]?.node_title).toBeUndefined();
+    expect(out.jobs[0]?.issue_assignee_agent_id).toBeUndefined();
+    expect(out.jobs[0]?.issue_assignee_agent_name).toBeUndefined();
     expect(out.jobs[0]?.progress).toBeUndefined();
     expect(out.jobs[0]?.resources).toBeUndefined();
   });

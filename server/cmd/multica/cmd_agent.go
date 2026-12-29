@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/multica-ai/multica/server/internal/agenttemplate"
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/daemon"
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
@@ -134,6 +135,7 @@ func init() {
 	agentCmd.AddCommand(agentListCmd)
 	agentCmd.AddCommand(agentGetCmd)
 	agentCmd.AddCommand(agentCreateCmd)
+	agentCmd.AddCommand(newAgentTemplateCmd())
 	agentCmd.AddCommand(agentUpdateCmd)
 	agentCmd.AddCommand(agentArchiveCmd)
 	agentCmd.AddCommand(agentRestoreCmd)
@@ -157,7 +159,8 @@ func init() {
 	agentGetCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// agent create
-	agentCreateCmd.Flags().String("name", "", "Agent name (required)")
+	agentCreateCmd.Flags().String("name", "", "Agent name (required unless --template is set)")
+	agentCreateCmd.Flags().String("template", "", "Start from a built-in role: "+agenttemplate.Names()+". Fills the name, description and instructions; the matching flags override them. Preview with 'multica agent template show <name>'.")
 	agentCreateCmd.Flags().String("description", "", "Agent description")
 	agentCreateCmd.Flags().String("instructions", "", "Agent instructions")
 	agentCreateCmd.Flags().String("runtime-id", "", "Runtime ID (required)")
@@ -634,7 +637,14 @@ func runAgentCreate(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	template, err := agentTemplateFromFlag(cmd)
+	if err != nil {
+		return err
+	}
 	name, _ := cmd.Flags().GetString("name")
+	if name == "" {
+		name = template.Name
+	}
 	if name == "" {
 		return fmt.Errorf("--name is required")
 	}
@@ -646,6 +656,10 @@ func runAgentCreate(cmd *cobra.Command, _ []string) error {
 	body := map[string]any{
 		"name":       name,
 		"runtime_id": runtimeID,
+	}
+	if template.Name != "" {
+		body["description"] = template.Description
+		body["instructions"] = template.Instructions
 	}
 	if v, _ := cmd.Flags().GetString("description"); v != "" {
 		body["description"] = v

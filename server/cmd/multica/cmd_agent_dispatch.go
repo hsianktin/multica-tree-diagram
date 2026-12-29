@@ -20,7 +20,7 @@ var agentDispatchCmd = &cobra.Command{
 	Short: "Show each agent's active work, recent outcomes and allowance for choosing a worker",
 	Long: `Read-only view for choosing which agent takes an issue.
 
-For every agent you can see: active runs, runs that completed, failed or were
+For every agent you can see: its capability description, active runs, runs that completed, failed or were
 cancelled in the window, the distinct issues those runs touched, and the
 subscription allowance its runtime provider draws on. Repeated runs on one
 issue add runs, not issues. finished_issues counts issues whose status is now
@@ -29,6 +29,7 @@ reading is unknown, neither full nor exhausted ("unknown" is an account read
 without any metered remaining value); an available reading at 0% is
 exhausted. Agents on one account share one allowance.
 
+Choose by capability and task domain before workload or allowance.
 This command changes nothing. Assign through "multica issue assign" or
 "multica issue update" as usual.`,
 	RunE: runAgentDispatch,
@@ -61,6 +62,7 @@ type dispatchCLISource struct {
 type dispatchCLIAgent struct {
 	AgentID         string  `json:"agent_id"`
 	Name            string  `json:"name"`
+	Description     string  `json:"description"`
 	RuntimeProvider *string `json:"runtime_provider"`
 	RuntimeStatus   *string `json:"runtime_status"`
 	Active          struct {
@@ -155,6 +157,12 @@ func printDispatchTable(w io.Writer, view dispatchCLIView) {
 	}
 	cli.PrintTable(w, headers, rows)
 
+	for _, a := range view.Agents {
+		if description := strings.TrimSpace(a.Description); description != "" {
+			fmt.Fprintf(w, "%s: %s\n", a.Name, strings.Join(strings.Fields(description), " "))
+		}
+	}
+
 	var shared []string
 	for _, s := range view.Shared {
 		if len(s.AgentIDs) > 1 {
@@ -168,7 +176,7 @@ func printDispatchTable(w io.Writer, view dispatchCLIView) {
 	if len(shared) > 0 {
 		fmt.Fprintf(w, "\nShared allowance: %s\n", strings.Join(shared, "; "))
 	}
-	fmt.Fprintln(w, "Read-only: assign with `multica issue assign`. Unknown or stale allowance is neither full nor exhausted.")
+	fmt.Fprintln(w, "Choose by capability and task domain first. Read-only: assign with `multica issue assign`. Unknown or stale allowance is neither full nor exhausted.")
 }
 
 func formatDispatchAllowance(sources []dispatchCLISource) string {

@@ -151,6 +151,13 @@ multica agent create \
 
 Plaintext in command-line arguments ends up in shell history; stdin and permission-restricted files do not.
 
+To create a project coordinator, start from a built-in role: `research-manager`, `development-manager` or `node-manager`. The role fills the name, description and instructions, and the matching flags override them. The text is copied into the agent, so later edits are yours.
+
+```bash
+multica agent template show research-manager
+multica agent create --template research-manager --runtime-id <runtime-id>
+```
+
 When a similarly configured agent already exists, copy it directly:
 
 ```bash

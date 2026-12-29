@@ -741,25 +741,28 @@ type EventComputeHost struct {
 }
 
 type EventSubscription struct {
-	ID               pgtype.UUID        `json:"id"`
-	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
-	CreatorUserID    pgtype.UUID        `json:"creator_user_id"`
-	AgentID          pgtype.UUID        `json:"agent_id"`
-	IssueID          pgtype.UUID        `json:"issue_id"`
-	ChatSessionID    pgtype.UUID        `json:"chat_session_id"`
-	SourceTaskID     pgtype.UUID        `json:"source_task_id"`
-	Condition        []byte             `json:"condition"`
-	ResourceKey      string             `json:"resource_key"`
-	IdempotencyKey   pgtype.Text        `json:"idempotency_key"`
-	Status           string             `json:"status"`
-	Evidence         []byte             `json:"evidence"`
-	TaskID           pgtype.UUID        `json:"task_id"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	NextCheckAt      pgtype.Timestamptz `json:"next_check_at"`
-	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
-	FinishedAt       pgtype.Timestamptz `json:"finished_at"`
-	Priority         pgtype.Int4        `json:"priority"`
-	PriorityBypasses int32              `json:"priority_bypasses"`
+	ID                     pgtype.UUID        `json:"id"`
+	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
+	CreatorUserID          pgtype.UUID        `json:"creator_user_id"`
+	AgentID                pgtype.UUID        `json:"agent_id"`
+	IssueID                pgtype.UUID        `json:"issue_id"`
+	ChatSessionID          pgtype.UUID        `json:"chat_session_id"`
+	SourceTaskID           pgtype.UUID        `json:"source_task_id"`
+	Condition              []byte             `json:"condition"`
+	ResourceKey            string             `json:"resource_key"`
+	IdempotencyKey         pgtype.Text        `json:"idempotency_key"`
+	Status                 string             `json:"status"`
+	Evidence               []byte             `json:"evidence"`
+	TaskID                 pgtype.UUID        `json:"task_id"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	NextCheckAt            pgtype.Timestamptz `json:"next_check_at"`
+	ExpiresAt              pgtype.Timestamptz `json:"expires_at"`
+	FinishedAt             pgtype.Timestamptz `json:"finished_at"`
+	Priority               pgtype.Int4        `json:"priority"`
+	PriorityBypasses       int32              `json:"priority_bypasses"`
+	DelegationAgentID      pgtype.UUID        `json:"delegation_agent_id"`
+	DelegationIssueID      pgtype.UUID        `json:"delegation_issue_id"`
+	DelegationOriginatorID pgtype.UUID        `json:"delegation_originator_id"`
 }
 
 type Feedback struct {

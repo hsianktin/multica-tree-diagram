@@ -43,7 +43,11 @@ func (h *Handler) postTerminalComputeCallback(w http.ResponseWriter, r *http.Req
 	if !commentID.Valid {
 		content := req.Content
 		if req.WakeAgent {
-			content = computeCallbackMention(ownerName, uuidToString(task.AgentID)) + " " + content
+			if task.OriginatorUserID.Valid {
+				content += "\n\nContinuation will be evaluated against the issue's current authorized assignee."
+			} else {
+				content += "\n\nContinuation unavailable: original task lacks an authenticated originator."
+			}
 		}
 		created, err = q.CreateComment(ctx, db.CreateCommentParams{ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: "agent", AuthorID: supervisor.ID, Content: content, Type: "comment", SourceTaskID: task.ID, ComputeCallback: req.WakeAgent})
 		if err != nil {
@@ -55,20 +59,11 @@ func (h *Handler) postTerminalComputeCallback(w http.ResponseWriter, r *http.Req
 			writeError(w, 500, "cannot link callback comment")
 			return
 		}
-		if req.WakeAgent && !wakeID.Valid {
+		if req.WakeAgent && task.OriginatorUserID.Valid {
 			// Use an independent durable default wake intent, even when an
 			// agent cancels its explicit subscription or requests a different
 			// terminal outcome. Both intents resolve to the same queue row.
-			owner, err := q.GetAgent(ctx, task.AgentID)
-			if err != nil {
-				writeError(w, 500, "cannot load callback destination")
-				return
-			}
-			userID := task.OriginatorUserID
-			if !userID.Valid {
-				userID = owner.OwnerID
-			}
-			s := eventSubscription{ID: dbid.NewV7(), WorkspaceID: issue.WorkspaceID, CreatorUserID: userID, AgentID: task.AgentID, IssueID: issue.ID, SourceTaskID: task.ID, Condition: eventCondition{Kind: "compute.finished", JobID: req.JobID}, ResourceKey: "job:" + uuidToString(issue.WorkspaceID) + ":" + req.JobID}
+			s := eventSubscription{ID: dbid.NewV7(), WorkspaceID: issue.WorkspaceID, CreatorUserID: task.OriginatorUserID, AgentID: task.AgentID, IssueID: issue.ID, SourceTaskID: task.ID, Condition: eventCondition{Kind: "compute.finished", JobID: req.JobID, ExpectedOwnerTaskID: uuidToString(task.ID)}, ResourceKey: "job:" + uuidToString(issue.WorkspaceID) + ":" + req.JobID}
 			if _, err = insertEvent(ctx, tx, s); err != nil {
 				writeError(w, 500, "cannot persist callback wake")
 				return
@@ -85,8 +80,8 @@ func (h *Handler) postTerminalComputeCallback(w http.ResponseWriter, r *http.Req
 		h.publish(protocol.EventCommentCreated, uuidToString(issue.WorkspaceID), "agent", uuidToString(supervisor.ID), map[string]any{"comment": resp, "issue_title": issue.Title, "issue_revision": created.IssueRevision})
 	}
 	out := computeCallbackResponse{CommentID: uuidToString(commentID), AuthorAgentID: uuidToString(supervisor.ID), OwnerAgentName: ownerName}
-	if req.WakeAgent {
-		outcome := CommentTriggerOutcome{TargetType: "agent", TargetID: uuidToString(task.AgentID), Status: DispatchDeferred, ReasonCode: ReasonDeferred}
+	if req.WakeAgent && task.OriginatorUserID.Valid {
+		outcome := CommentTriggerOutcome{TargetType: "agent", TargetID: uuidToString(issue.AssigneeID), Status: DispatchDeferred, ReasonCode: ReasonDeferred}
 		if wakeID.Valid {
 			outcome.Status, outcome.ReasonCode = DispatchCoalesced, ReasonCoalesced
 		}

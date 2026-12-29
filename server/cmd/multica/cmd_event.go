@@ -7,12 +7,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var eventCmd = &cobra.Command{Use: "event", Short: "Register, inspect and cancel durable one-shot resource waits", Long: "Use event subscribe from an active issue or direct chat when work depends on a quota, runtime or Compute condition. Record the subscription ID and finish the turn; Multica queues a continuation in the same conversation when eligible. Capacity observations are advisory, not reservations. See multica guide event for exact conditions and examples."}
+var eventCmd = &cobra.Command{Use: "event", Short: "Register, inspect and cancel durable one-shot resource waits", Long: "Use event subscribe from an active issue or direct chat when work depends on a quota, runtime or Compute condition. Record the subscription ID and finish the turn; Multica queues a continuation in the destination conversation when eligible. Capacity observations are advisory, not reservations. See multica guide event for exact conditions and examples."}
 
 func init() {
 	eventCmd.GroupID = groupCore
 	rootCmd.AddCommand(eventCmd)
-	subscribe := &cobra.Command{Use: "subscribe <quota.available|runtime.online|compute.finished|compute.capacity>", Short: "Register a condition that can queue one continuation in the current conversation", Args: cobra.ExactArgs(1), RunE: runEventSubscribe}
+	subscribe := &cobra.Command{Use: "subscribe <quota.available|runtime.online|compute.finished|compute.capacity>", Short: "Register a condition that can queue one continuation in the destination conversation", Args: cobra.ExactArgs(1), RunE: runEventSubscribe}
 	f := subscribe.Flags()
 	f.String("provider", "", "Quota provider of destination agent")
 	f.Float64("min-remaining", 0, "Minimum remaining usable quota percentage")
@@ -22,9 +22,9 @@ func init() {
 	f.String("host", "", "Compute daemon ID or unambiguous hostname")
 	f.Float64("min-cores", 0, "Minimum advisory free CPU cores")
 	f.Int64("min-memory-bytes", 0, "Minimum advisory available memory bytes")
-	f.String("issue", "", "Destination issue (human credential)")
+	f.String("issue", "", "Destination issue ID/key (defaults to the task issue; authorized delegation supported)")
 	f.String("chat-session", "", "Destination chat session UUID (human credential)")
-	f.String("agent", "", "Destination agent UUID (human credential, issue only)")
+	f.String("agent", "", "Destination agent UUID (issue only; delegated target must be assigned)")
 	f.String("priority", "", "Priority: urgent, high, medium, low or none")
 	f.String("expires-at", "", "Expiry in RFC3339")
 	f.String("idempotency-key", "", "Key for safe registration retry")

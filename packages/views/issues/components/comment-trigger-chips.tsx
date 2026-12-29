@@ -1,10 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Clock3, TriangleAlert } from "lucide-react";
+import { useState } from "react";
+import { Clock3 } from "lucide-react";
 import type { CommentTriggerPreviewAgent, CommentTriggerOutcome } from "@multica/core/types";
 import { useAgentPresenceDetail } from "@multica/core/agents";
-import { mentionLabelsByTarget } from "@multica/core/issues/comment-trigger-outcomes";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import { ActorAvatar as ActorAvatarBase } from "@multica/ui/components/common/actor-avatar";
 import { AVATAR_SIZE_PX } from "@multica/ui/lib/avatar-size";
@@ -18,7 +17,8 @@ import { cn } from "@multica/ui/lib/utils";
 import { AgentStatusDot } from "../../common/actor-avatar";
 import { useT } from "../../i18n";
 import { scheduledInputTime } from "./scheduled-input-time";
-import { blockedReasonLabel, blockedShortReasonLabel } from "../blocked-trigger-copy";
+import type { CommentTriggerPreviewStatus } from "../hooks/use-comment-trigger-preview";
+import { BlockedTriggerChip } from "./blocked-trigger-chip";
 
 // One agent renders in full ("Walt will start working", avatar + presence
 // dot, click toggles). Several agents collapse to an overlapping avatar
@@ -34,11 +34,15 @@ const AVATAR_SIZE = AVATAR_SIZE_PX.xs;
 const MAX_STACK_HEADS = 4;
 
 interface CommentTriggerChipsProps {
+  /** Whether the lists below answer the current draft. Without it, empty lists
+   *  render nothing. */
+  status?: CommentTriggerPreviewStatus;
   scheduleError?: string;
   agents: CommentTriggerPreviewAgent[];
-  // Explicit @agent / @squad mentions that will NOT trigger if posted as-is
-  // (MUL-4525 §2). Each renders as a named warning chip so the user sees WHICH
-  // target won't run and why, not a silent no-op after sending.
+  // Targets that will NOT trigger if posted as-is (MUL-4525 §2): explicit
+  // mentions, or the assignee an ordinary comment would go to. Each renders as a
+  // named warning chip so the user sees WHICH target won't run and why, not a
+  // silent no-op after sending.
   blocked?: CommentTriggerOutcome[];
   // The draft markdown, used only to label each blocked target with the name the
   // user typed in its mention markup. The server omits blocked target names
@@ -128,6 +132,7 @@ function TriggerAgentTooltipBody({
 }
 
 export function CommentTriggerChips({
+  status,
   scheduleError,
   agents,
   blocked = [],
@@ -136,14 +141,31 @@ export function CommentTriggerChips({
   onToggle,
 }: CommentTriggerChipsProps) {
   const { t } = useT("issues");
-  // Blocked outcomes carry no name (enumeration-safety); recover the label the
-  // user typed from their own draft so each chip can say which target it is.
-  const blockedLabels = useMemo(() => mentionLabelsByTarget(draftContent), [draftContent]);
-
-  // Loading and errors render nothing: the preview is an enhancement, and
-  // any interim chrome here reads as composer noise.
   if (scheduleError) return <span role="alert" className="text-micro text-destructive">{scheduleError}</span>;
-  if (agents.length === 0 && blocked.length === 0) return null;
+  // An empty list only means "nobody will start" once the check has answered,
+  // and a filled one only holds until something changes.
+  const listed = agents.length > 0 || blocked.length > 0;
+  const outdated = listed && (status === "loading" || status === "error");
+  let note: string | null = null;
+  if (status === "error") note = t(($) => $.comment.trigger_preview_failed);
+  else if (status === "loading") {
+    note = listed
+      ? t(($) => $.comment.trigger_preview_rechecking)
+      : t(($) => $.comment.trigger_preview_checking);
+  } else if (status === "ready" && !listed) note = t(($) => $.comment.trigger_no_agent);
+  const noteLine = note ? (
+    <span
+      role="status"
+      title={note}
+      className={cn(
+        "flex h-6 min-w-16 animate-in fade-in items-center px-1.5 text-micro text-muted-foreground",
+        listed && status === "loading" && "shrink-0",
+      )}
+    >
+      <span className="truncate">{note}</span>
+    </span>
+  ) : null;
+  if (!listed) return noteLine;
 
   const allowed =
     agents.length === 1 ? (
@@ -162,66 +184,26 @@ export function CommentTriggerChips({
       />
     ) : null;
 
-  if (blocked.length === 0) return allowed;
-
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {allowed}
-      {blocked.map((outcome) => (
-        <BlockedTriggerChip
-          key={`${outcome.target_type}:${outcome.target_id}`}
-          outcome={outcome}
-          label={blockedLabels.get(`${outcome.target_type}:${outcome.target_id}`)}
-          t={t}
-        />
-      ))}
+    // One layout for every status: a recheck must not remount the chips and
+    // close an open menu. The note keeps its own column, because wrapping would
+    // cover the draft above.
+    <div className="flex min-w-0 items-center gap-1.5">
+      <div
+        aria-busy={status === "loading" || undefined}
+        className={cn("flex min-w-0 flex-wrap items-center gap-1.5 transition-opacity", outdated && "opacity-60")}
+      >
+        {allowed}
+        {blocked.map((outcome) => (
+          <BlockedTriggerChip
+            key={`${outcome.target_type}:${outcome.target_id}`}
+            outcome={outcome}
+            content={draftContent}
+          />
+        ))}
+      </div>
+      {noteLine}
     </div>
-  );
-}
-
-// One blocked mention: named like an allowed chip ("Go"), but with an error
-// indicator and a short reason ("Not found or no permission") instead of "will
-// start", so a refused @mention reads as a clear, specific error rather than a
-// vague count.
-function BlockedTriggerChip({
-  outcome,
-  label,
-  t,
-}: {
-  outcome: CommentTriggerOutcome;
-  label?: string;
-  t: IssuesT;
-}) {
-  const shortReason = blockedShortReasonLabel(outcome.reason_code, t);
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            className="inline-flex h-6 min-w-0 max-w-full animate-in fade-in items-center gap-1.5 rounded-md px-1.5 text-micro font-medium text-destructive"
-            aria-label={
-              label
-                ? t(($) => $.comment.trigger_blocked_chip_aria, { name: label, reason: shortReason })
-                : shortReason
-            }
-          >
-            <TriangleAlert className="size-3 shrink-0" />
-            {label ? (
-              <span className="inline-flex min-w-0 items-center gap-1">
-                <span className="truncate">{label}</span>
-                <span className="shrink-0">·</span>
-                <span className="shrink-0">{shortReason}</span>
-              </span>
-            ) : (
-              <span className="truncate">{shortReason}</span>
-            )}
-          </span>
-        }
-      />
-      <TooltipContent side="top" className="max-w-72 text-caption">
-        {blockedReasonLabel(outcome.reason_code, t)}
-      </TooltipContent>
-    </Tooltip>
   );
 }
 

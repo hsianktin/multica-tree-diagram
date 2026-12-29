@@ -120,6 +120,8 @@ SELECT c.* FROM comment c
 JOIN agent_task_queue submitter ON submitter.id = c.source_task_id AND submitter.agent_id = @agent_id AND submitter.issue_id = c.issue_id
 WHERE c.issue_id = @issue_id AND c.workspace_id = @workspace_id
   AND c.id = ANY(@comment_ids::uuid[])
+  -- Receipt-backed terminal delivery already owns conversation routing.
+  AND NOT EXISTS (SELECT 1 FROM compute_event e WHERE e.workspace_id = c.workspace_id AND e.callback_comment_id = c.id)
   AND (c.compute_callback OR (
       c.author_type = 'agent'
       AND c.content LIKE '[@%'
@@ -142,4 +144,20 @@ FROM issue i
 JOIN member m ON m.workspace_id = i.workspace_id AND m.user_id = i.assignee_id
 JOIN comment c ON c.workspace_id = i.workspace_id AND c.issue_id = i.id AND c.id = @comment_id
 WHERE i.workspace_id = @workspace_id AND i.id = @issue_id AND i.assignee_type = 'member'
+RETURNING *;
+
+-- name: CreateComputeUnavailableInboxItem :one
+-- A failed automatic continuation needs direct human attention even when the
+-- issue belongs to a research project. Require a current workspace member and
+-- a system-authored resolution comment on that same issue.
+INSERT INTO inbox_item (id, workspace_id, recipient_type, recipient_id, type, severity,
+                        issue_id, title, body, actor_type, details)
+SELECT COALESCE(sqlc.narg('id')::uuid, gen_random_uuid()), i.workspace_id, 'member',
+       m.user_id, 'new_comment', 'action_required', i.id, i.title, c.content, 'system',
+       jsonb_build_object('comment_id', c.id)
+FROM issue i
+JOIN member m ON m.workspace_id = i.workspace_id AND m.user_id = @recipient_id
+JOIN comment c ON c.workspace_id = i.workspace_id AND c.issue_id = i.id AND c.id = @comment_id
+WHERE i.workspace_id = @workspace_id AND i.id = @issue_id
+  AND c.author_type = 'system' AND c.research_wake_key LIKE 'compute:unavailable:%'
 RETURNING *;

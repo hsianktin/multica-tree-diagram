@@ -961,11 +961,11 @@ describe("ApiClient schema fallback", () => {
   });
 
   describe("previewCommentTriggers", () => {
-    it("returns an empty agent list when the response is malformed", async () => {
+    it("marks a malformed response unavailable instead of reporting no agents", async () => {
       stubFetchJson({ agents: "not-an-array" });
       const client = new ApiClient("https://api.example.test");
       const preview = await client.previewCommentTriggers("issue-1", "hello");
-      expect(preview).toEqual({ agents: [] });
+      expect(preview).toEqual({ agents: [], unavailable: true });
     });
   });
 

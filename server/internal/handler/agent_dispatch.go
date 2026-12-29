@@ -71,6 +71,7 @@ type DispatchAllowance struct {
 type DispatchAgent struct {
 	AgentID         string            `json:"agent_id"`
 	Name            string            `json:"name"`
+	Description     string            `json:"description"`
 	Status          string            `json:"status"`
 	RuntimeID       *string           `json:"runtime_id"`
 	RuntimeProvider *string           `json:"runtime_provider"`
@@ -216,7 +217,7 @@ func (h *Handler) buildDispatchView(r *http.Request, workspaceID, role string, n
 		Shared:      []DispatchSharedSource{},
 		Quota:       quota,
 		Notes: []string{
-			"Read-only. Assign through the normal issue path; the choice stays with the manager.",
+			"Read-only. Choose workers by description and task domain before comparing workload or allowance. Assign through the normal issue path; the choice stays with the manager.",
 			"Runs and issues are counted separately: repeated runs on one issue add runs, not issues.",
 			"finished_issues are issues with a completed run in the window whose status is now done or in_review.",
 			"Allowance is matched from the runtime provider and shared by every agent on that account; a status other than available means the reading is unknown, neither full nor exhausted; an available reading at 0 remaining is exhausted; a stale reading at 0 says only what was left at read_at, so the current allowance is unknown.",
@@ -232,6 +233,7 @@ func (h *Handler) buildDispatchView(r *http.Request, workspaceID, role string, n
 		item := DispatchAgent{
 			AgentID:       agentID,
 			Name:          a.Name,
+			Description:   a.Description,
 			Status:        a.Status,
 			Model:         textToPtr(a.Model),
 			MaxConcurrent: a.MaxConcurrentTasks,

@@ -270,3 +270,15 @@ func TestResponseUnmarshalWirePreservesAntigravityGapStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeQuotaAccountMapping(t *testing.T) {
+	t.Setenv("MULTICA_RUNTIME_QUOTA_ACCOUNTS", `{"freehand":"custom-2"}`)
+	q := dispatchFixture()
+	source := q.Providers["magpie"]
+	source.accounts = append(source.accounts, Account{Provider: "custom-2", Windows: []Window{{Name: "5 hours", Remaining: 0}, {Name: "7 days", Remaining: 100}, {Name: "Month", Remaining: 83}}})
+	q.Providers["magpie"] = source
+	got := q.AllowanceFor("freehand")
+	if len(got) != 1 || got[0].Account != "custom-2" || got[0].Tightest == nil || *got[0].Tightest.Remaining != 0 || RuntimeResourceKey("freehand") != "quota:custom-2" {
+		t.Fatalf("mapped allowance: %+v", got)
+	}
+}

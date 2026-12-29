@@ -15,11 +15,13 @@ func TestEventCLIRequests(t *testing.T) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		if r.Method == "POST" {
 			var body struct {
+				IssueID        string         `json:"issue_id"`
+				AgentID        string         `json:"agent_id"`
 				Condition      map[string]any `json:"condition"`
 				Priority       string         `json:"priority"`
 				IdempotencyKey string         `json:"idempotency_key"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Condition["kind"] != "compute.capacity" || body.Condition["host"] != "test-daemon" || body.Condition["min_cores"] != float64(2) || body.Condition["min_memory_bytes"] != float64(4096) || body.IdempotencyKey != "once" || body.Priority != "high" {
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Condition["kind"] != "compute.capacity" || body.Condition["host"] != "test-daemon" || body.Condition["min_cores"] != float64(2) || body.Condition["min_memory_bytes"] != float64(4096) || body.IdempotencyKey != "once" || body.Priority != "high" || body.IssueID != "PROJECT-42" || body.AgentID != "target-agent" {
 				t.Errorf("wrong subscribe request %+v (%v)", body, err)
 			}
 		}
@@ -37,7 +39,7 @@ func TestEventCLIRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	flags := subscribe.Flags()
-	for name, value := range map[string]string{"host": "test-daemon", "min-cores": "2", "min-memory-bytes": "4096", "idempotency-key": "once", "priority": "high"} {
+	for name, value := range map[string]string{"issue": "PROJECT-42", "agent": "target-agent", "host": "test-daemon", "min-cores": "2", "min-memory-bytes": "4096", "idempotency-key": "once", "priority": "high"} {
 		if err := flags.Set(name, value); err != nil {
 			t.Fatal(err)
 		}

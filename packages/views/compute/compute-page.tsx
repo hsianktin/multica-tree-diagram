@@ -300,6 +300,9 @@ function JobRow({ job, wsId, selected }: { job: ComputeJob; wsId: string; select
           </>
         )}
         <Metric label={t(($) => $.compute.agent)}>{job.owner_agent_name || job.owner_agent_id.slice(0, 8)}</Metric>
+        {job.issue_assignee_agent_id && (
+          <Metric label={t(($) => $.compute.issue_assignee)}>{job.issue_assignee_agent_name || job.issue_assignee_agent_id.slice(0, 8)}</Metric>
+        )}
         <Metric label={t(($) => $.compute.host)}>{job.hostname || "—"}</Metric>
         <Metric label={t(($) => $.compute.issue)}>
           {job.owner_issue_id ? (

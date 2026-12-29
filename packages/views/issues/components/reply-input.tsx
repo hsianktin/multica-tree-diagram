@@ -129,12 +129,14 @@ function ReplyInput({
   }, [issueId, parentId]);
 
   useEffect(() => {
+    // Keep skip choices until a recheck confirms who the draft would start.
+    if (triggerPreview.status === "loading" || triggerPreview.status === "error") return;
     const visible = new Set(triggerPreview.agents.map((agent) => agent.id));
     setSuppressedAgentIds((prev) => {
       const next = new Set([...prev].filter((id) => visible.has(id)));
       return next.size === prev.size ? prev : next;
     });
-  }, [triggerPreview.agents]);
+  }, [triggerPreview.agents, triggerPreview.status]);
 
   const toggleSuppressedAgent = useCallback((agentId: string) => {
     setSuppressedAgentIds((prev) => {
@@ -186,9 +188,7 @@ function ReplyInput({
       const activeIds = pendingAttachments
         .filter((a) => contentReferencesAttachment(content, a))
         .map((a) => a.id);
-      const suppressAgentIds = triggerPreview.agents
-        .filter((agent) => suppressedAgentIds.has(agent.id))
-        .map((agent) => agent.id);
+      const suppressAgentIds = [...suppressedAgentIds];
       return onSubmit(
         content,
         activeIds.length > 0 ? activeIds : undefined,
@@ -298,6 +298,7 @@ function ReplyInput({
         )}
         <div className="absolute bottom-0 left-0 right-24 min-w-0">
           <CommentTriggerChips
+            status={triggerPreview.status}
             agents={triggerPreview.agents}
           scheduleError={triggerPreview.scheduleError}
             blocked={triggerPreview.blocked}

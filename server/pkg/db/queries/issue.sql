@@ -86,8 +86,10 @@ WHERE id = $1 AND workspace_id = $2;
 -- Resolve trusted labels in one workspace-scoped batch, even for jobs
 -- surviving a worker restart, project move or a new node binding.
 SELECT i.id, i.title, p.id AS project_id, p.title AS project_title,
-       n.id AS node_id, n.title AS node_title
+       n.id AS node_id, n.title AS node_title,
+       a.id AS issue_assignee_agent_id, a.name AS issue_assignee_agent_name
 FROM issue i
+LEFT JOIN agent a ON i.assignee_type = 'agent' AND a.id = i.assignee_id AND a.workspace_id = i.workspace_id AND a.archived_at IS NULL
 LEFT JOIN project p ON p.id = i.project_id AND p.workspace_id = i.workspace_id
 LEFT JOIN research_issue_binding b ON b.issue_id = i.id AND b.workspace_id = i.workspace_id AND b.project_id = p.id
 LEFT JOIN proposition_nodes n ON n.id = b.node_id AND n.workspace_id = b.workspace_id AND n.project_id = b.project_id

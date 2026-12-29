@@ -70,19 +70,18 @@ type CommentResponse struct {
 	// pulls the folded comments back with `comment list --full`.
 	ThreadResolved *bool `json:"thread_resolved,omitempty"`
 	FoldedCount    *int  `json:"folded_count,omitempty"`
-	// TriggerOutcomes is the per-target result of every EXPLICIT @agent / @squad
-	// mention in this comment (MUL-4525 §2). It is additive and populated only on
-	// create/edit responses: old clients ignore it. A saved comment whose mention
+	// TriggerOutcomes is the per-target result of each explicit mention or primary
+	// implicit assignee route. It is additive and populated only on create/edit
+	// responses: old clients ignore it. A saved comment whose target
 	// was blocked (no invoke permission, target unavailable, runtime offline) now
 	// reports that here instead of silently dropping the trigger, so the client
 	// can show "comment posted, but N targets were not triggered".
 	TriggerOutcomes []CommentTriggerOutcome `json:"trigger_outcomes,omitempty"`
 }
 
-// CommentTriggerOutcome is the per-target result of an explicit @agent / @squad
-// mention (MUL-4525 §2). target_id is the id the user mentioned — the agent id,
-// or the SQUAD id for a squad mention — so the client correlates it back to the
-// mention it rendered without the server echoing a private target's name/owner.
+// CommentTriggerOutcome is the per-target result of an explicit mention or
+// primary implicit assignee route. target_id identifies the mentioned or
+// visible assigned target without echoing a private target's name or owner.
 // reason_code is the stable, enumeration-safe admission reason.
 type CommentTriggerOutcome struct {
 	TargetType string             `json:"target_type"` // "agent" | "squad" | "issue" | "project" | "node"
@@ -1501,8 +1500,8 @@ type CommentTriggerPreviewRequest struct {
 type CommentTriggerPreviewResponse struct {
 	ScheduleError string                        `json:"schedule_error,omitempty"`
 	Agents        []CommentTriggerAgentResponse `json:"agents"`
-	// Blocked lists explicit @agent / @squad mentions that will NOT trigger if
-	// this comment is posted as-is (MUL-4525 §2). Additive: old clients ignore
+	// Blocked lists explicit mentions and primary implicit assignees that will
+	// not trigger if the comment is posted as-is. Additive: old clients ignore
 	// it. It lets the composer warn before sending instead of the user only
 	// discovering the silent no-op afterwards.
 	Blocked []CommentTriggerOutcome `json:"blocked,omitempty"`
@@ -2031,7 +2030,7 @@ func isNoteComment(content string) bool {
 }
 
 // triggerTasksForComment resolves and enqueues the comment's agent triggers and
-// returns the per-target outcomes for explicit @agent / @squad mentions
+// returns the per-target outcomes for explicit mentions and primary implicit assignees
 // (MUL-4525 §2): blocked mentions from resolution plus queued / coalesced /
 // deferred / blocked from enqueue. UI-suppressed triggers (the user unchecked
 // them) are removed before enqueue and produce no outcome.
@@ -2306,7 +2305,7 @@ func (h *Handler) resolveCommentTriggerEnqueue(ctx context.Context, issue db.Iss
 	return DispatchBlocked, ReasonInternalError
 }
 
-// commentTriggerOutcomes maps each explicit mention target to its final outcome
+// commentTriggerOutcomes maps each routing target to its final outcome
 // (MUL-4525 §2): a target that resolved to an executing agent takes that agent's
 // enqueue status, so several mentions coalescing into one run each still get
 // their own outcome; a terminal target (blocked / self-suppressed) carries its
@@ -2341,8 +2340,8 @@ func commentTriggerOutcomes(targets []commentMentionTarget, enqueued map[string]
 	return outcomes
 }
 
-// commentBlockedTargetOutcomes is the composer-preview projection: the explicit
-// mentions that will NOT trigger if the comment is posted as-is (MUL-4525 §2). A
+// commentBlockedTargetOutcomes is the composer-preview projection: the
+// targets that will NOT trigger if the comment is posted as-is (MUL-4525 §2). A
 // resolvable/executing target instead appears in the preview `agents` list, so
 // only terminal blocked targets surface here.
 func commentBlockedTargetOutcomes(targets []commentMentionTarget) []CommentTriggerOutcome {
@@ -2768,9 +2767,7 @@ func (h *Handler) computeImmediateCommentAgentTriggers(ctx context.Context, issu
 	}
 	if managerErr == nil && project.Mode != "research" {
 		if actorType == "member" {
-			if trigger, ok := h.routeAssigneeFallback(ctx, issue, actorType, actorID, opts); ok {
-				return []commentAgentTrigger{trigger}, nil
-			}
+			return h.routePrimaryAssigneeComment(ctx, issue, actorType, actorID, opts)
 		}
 		// A relayed message that arrived during a manager run is replayed from
 		// its stored copy when that run ends.
@@ -2815,9 +2812,7 @@ func (h *Handler) computeImmediateCommentAgentTriggers(ctx context.Context, issu
 		if actorType == "member" && project.ManagerAgentID.Valid {
 			issue.AssigneeID = project.ManagerAgentID
 			issue.AssigneeType = pgtype.Text{String: "agent", Valid: true}
-			if trigger, ok := h.routeAssigneeFallback(ctx, issue, actorType, actorID, opts); ok {
-				return []commentAgentTrigger{trigger}, nil
-			}
+			return h.routePrimaryAssigneeComment(ctx, issue, actorType, actorID, opts)
 		}
 		return nil, nil
 	}
@@ -2881,10 +2876,7 @@ func (h *Handler) computeImmediateCommentAgentTriggers(ctx context.Context, issu
 		}
 	}
 
-	if trigger, ok := h.routeAssigneeFallback(ctx, issue, actorType, actorID, opts); ok {
-		return []commentAgentTrigger{trigger}, nil
-	}
-	return nil, nil
+	return h.routePrimaryAssigneeComment(ctx, issue, actorType, actorID, opts)
 }
 
 func hasAgentOrSquadMention(mentions []util.Mention) bool {
@@ -3053,51 +3045,77 @@ func (h *Handler) routeConversationContinuationToAgent(ctx context.Context, issu
 	return trigger, true
 }
 
-func (h *Handler) routeAssigneeFallback(ctx context.Context, issue db.Issue, authorType, authorID string, opts commentTriggerComputeOptions) (commentAgentTrigger, bool) {
+// routePrimaryAssigneeComment reports the visible assignment's admission and
+// enqueue outcome. Escalation candidates are not primary delivery targets.
+func (h *Handler) routePrimaryAssigneeComment(ctx context.Context, issue db.Issue, authorType, authorID string, opts commentTriggerComputeOptions) ([]commentAgentTrigger, []commentMentionTarget) {
 	if !issue.AssigneeType.Valid || !issue.AssigneeID.Valid {
-		return commentAgentTrigger{}, false
+		return nil, nil
 	}
-	switch issue.AssigneeType.String {
+	target := commentMentionTarget{TargetType: issue.AssigneeType.String, TargetID: uuidToString(issue.AssigneeID)}
+	var trigger commentAgentTrigger
+	var reason DispatchReasonCode
+	switch target.TargetType {
 	case "agent":
-		agent, hasPending, ok := h.assigneeFallbackAgent(ctx, issue, authorType, authorID, opts)
-		if !ok {
-			return commentAgentTrigger{}, false
-		}
-		return commentAgentTrigger{Agent: agent, Source: commentTriggerSourceIssueAssignee, AlreadyPending: hasPending}, true
+		agent, hasPending, blocked := h.assigneeFallbackAgent(ctx, issue, authorType, authorID, opts)
+		reason = blocked
+		trigger = commentAgentTrigger{Agent: agent, Source: commentTriggerSourceIssueAssignee, AlreadyPending: hasPending}
 	case "squad":
-		return h.routeAssignedSquadLeaderFallback(ctx, issue, authorType, authorID, opts)
+		trigger, reason = h.resolveAssignedSquadLeaderFallback(ctx, issue, authorType, authorID, opts)
 	default:
+		return nil, nil
+	}
+	if reason != "" {
+		target.Status = DispatchBlocked
+		target.ReasonCode = reason
+		return nil, []commentMentionTarget{target}
+	}
+	target.ExecAgentID = trigger.execKey()
+	return []commentAgentTrigger{trigger}, []commentMentionTarget{target}
+}
+
+func (h *Handler) routeAssigneeFallback(ctx context.Context, issue db.Issue, authorType, authorID string, opts commentTriggerComputeOptions) (commentAgentTrigger, bool) {
+	triggers, _ := h.routePrimaryAssigneeComment(ctx, issue, authorType, authorID, opts)
+	if len(triggers) == 0 {
 		return commentAgentTrigger{}, false
 	}
+	return triggers[0], true
 }
 
 func (h *Handler) routeAssignedSquadLeaderFallback(ctx context.Context, issue db.Issue, authorType, authorID string, opts commentTriggerComputeOptions) (commentAgentTrigger, bool) {
+	trigger, reason := h.resolveAssignedSquadLeaderFallback(ctx, issue, authorType, authorID, opts)
+	return trigger, reason == ""
+}
+
+func (h *Handler) resolveAssignedSquadLeaderFallback(ctx context.Context, issue db.Issue, authorType, authorID string, opts commentTriggerComputeOptions) (commentAgentTrigger, DispatchReasonCode) {
 	squad, err := h.Queries.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{
 		ID:          issue.AssigneeID,
 		WorkspaceID: issue.WorkspaceID,
 	})
 	if err != nil {
-		return commentAgentTrigger{}, false
+		return commentAgentTrigger{}, ReasonTargetUnavailable
 	}
 	if authorType == "agent" && authorID == uuidToString(squad.LeaderID) &&
 		h.shouldSuppressSquadLeaderSelfTrigger(ctx, issue.ID, squad.LeaderID, squad.ID) {
-		return commentAgentTrigger{}, false
+		return commentAgentTrigger{}, ReasonSelfTriggerSuppressed
 	}
 	agent, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{
 		ID:          squad.LeaderID,
 		WorkspaceID: issue.WorkspaceID,
 	})
-	if err != nil || !agent.RuntimeID.Valid || agent.ArchivedAt.Valid {
-		return commentAgentTrigger{}, false
+	if err != nil || !h.canInvokeAgent(ctx, agent, authorType, authorID, opts.effectiveInvoker(), uuidToString(issue.WorkspaceID)) {
+		return commentAgentTrigger{}, ReasonInvocationNotAllowed
 	}
-	if !h.canInvokeAgent(ctx, agent, authorType, authorID, opts.effectiveInvoker(), uuidToString(issue.WorkspaceID)) {
-		return commentAgentTrigger{}, false
+	if agent.ArchivedAt.Valid {
+		return commentAgentTrigger{}, ReasonTargetUnavailable
+	}
+	if !agent.RuntimeID.Valid {
+		return commentAgentTrigger{}, ReasonAgentRuntimeRequired
 	}
 	hasPending, err := h.hasPendingTaskForIssueAndAgent(ctx, issue.ID, squad.LeaderID, opts)
 	if err != nil {
-		return commentAgentTrigger{}, false
+		return commentAgentTrigger{}, ReasonInternalError
 	}
-	return commentAgentTrigger{Agent: agent, Source: commentTriggerSourceIssueAssignee, Squad: &squad, AlreadyPending: hasPending}, true
+	return commentAgentTrigger{Agent: agent, Source: commentTriggerSourceIssueAssignee, Squad: &squad, AlreadyPending: hasPending}, ""
 }
 
 func (h *Handler) hasPendingTaskForIssueAndAgent(ctx context.Context, issueID, agentID pgtype.UUID, opts commentTriggerComputeOptions) (bool, error) {

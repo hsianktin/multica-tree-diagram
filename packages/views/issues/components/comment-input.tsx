@@ -117,12 +117,14 @@ function CommentInput({ ref, issueId, onSubmit, onAccepted, onReply }: CommentIn
   }, [issueId, reply?.parentId]);
 
   useEffect(() => {
+    // Keep skip choices until a recheck confirms who the draft would start.
+    if (triggerPreview.status === "loading" || triggerPreview.status === "error") return;
     const visible = new Set(triggerPreview.agents.map((agent) => agent.id));
     setSuppressedAgentIds((prev) => {
       const next = new Set([...prev].filter((id) => visible.has(id)));
       return next.size === prev.size ? prev : next;
     });
-  }, [triggerPreview.agents]);
+  }, [triggerPreview.agents, triggerPreview.status]);
 
   const toggleSuppressedAgent = useCallback((agentId: string) => {
     setSuppressedAgentIds((prev) => {
@@ -177,9 +179,7 @@ function CommentInput({ ref, issueId, onSubmit, onAccepted, onReply }: CommentIn
       const activeIds = pendingAttachments
         .filter((a) => contentReferencesAttachment(content, a))
         .map((a) => a.id);
-      const suppressAgentIds = triggerPreview.agents
-        .filter((agent) => suppressedAgentIds.has(agent.id))
-        .map((agent) => agent.id);
+      const suppressAgentIds = [...suppressedAgentIds];
       const ids = activeIds.length > 0 ? activeIds : undefined;
       const suppress = suppressAgentIds.length > 0 ? suppressAgentIds : undefined;
       const sent = reply && onReply
@@ -332,6 +332,7 @@ function CommentInput({ ref, issueId, onSubmit, onAccepted, onReply }: CommentIn
       )}
       <div className="absolute bottom-1 left-2 right-28 min-w-0">
         <CommentTriggerChips
+          status={triggerPreview.status}
           agents={triggerPreview.agents}
           scheduleError={triggerPreview.scheduleError}
           blocked={triggerPreview.blocked}

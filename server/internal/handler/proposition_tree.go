@@ -1365,8 +1365,12 @@ func (h *Handler) CreatePropositionNodeRun(w http.ResponseWriter, r *http.Reques
 		writePropositionError(w, err)
 		return
 	}
-	if !open || node.IssueID != previousIssueID {
-		writeError(w, http.StatusConflict, "node is closed or its backing issue changed")
+	if node.IssueID != previousIssueID {
+		writeError(w, http.StatusConflict, "node backing issue changed; refresh and reuse its current issue")
+		return
+	}
+	if !open {
+		writeError(w, http.StatusConflict, "node is closed; use its existing conversation for follow-up, or reopen the same node and reuse its backing issue if its verdict needs reconsideration")
 		return
 	}
 	if useDefault {

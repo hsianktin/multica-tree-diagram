@@ -41,6 +41,8 @@ Agents reach a compute-only host with `multica compute submit --host <name>|auto
 
 On Linux, each compute job uses a child subreaper to collect detached workers on exit. Low space on a work or artifact volume can end the job with `disk_limit` before or during execution. The threshold is the smaller of 5 GiB and 5% of the volume. Check the callback and preserve partial traces before a new attempt.
 
+An issue-owned job keeps its original submitter, task and manifest when the issue is reassigned. Ordinary terminal callbacks follow the current authorized issue assignee at dispatch. The current assignee can inspect the local manifest and request cancellation through the local or remote control path; use the same job ID and preserve the original evidence. The Compute list distinguishes the submitting agent from the issue assignee.
+
 Test runs have no wall-time deadline unless `--max-wall <duration>` is supplied, whether run locally or placed. The daemon averages progress over longer intervals when advances are reported infrequently, and omits ETA while a job is stalled. A slowing or stalled trend is shown in `multica compute status` and on the Compute page but posts no issue notice and never stops a job; use `multica compute cancel <job-id>` to stop one manually.
 
 ## CLI

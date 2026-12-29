@@ -1085,6 +1085,7 @@ ID, condition, destination, status and, after dispatch, evidence and task ID.
 
 ```bash
 multica event subscribe quota.available --provider codex --min-remaining 10
+multica event subscribe quota.available --issue <issue-id-or-key> --agent <agent-uuid> --provider freehand --min-remaining 10
 multica event subscribe runtime.online --runtime-id <runtime-uuid>
 multica event subscribe compute.finished --job-id <job-id>
 multica event subscribe compute.finished --job-id <job-id> --terminal-state succeeded
@@ -1097,9 +1098,7 @@ multica event priority <event-id> high
 multica guide event
 ```
 
-- Task credentials bind the destination to the authenticated task's agent and
-  conversation. Human credentials can select an issue with `--issue <issue-id>
-  --agent <agent-uuid>`, or their own direct chat with `--chat-session <uuid>`.
+- Task credentials default to the authenticated task’s agent and conversation. An authorized project manager in its manager issue or the assignee of a direct parent issue can delegate to the assigned target agent with `--issue <issue-id-or-key> --agent <agent-uuid>`. Human credentials can select an issue or their own direct chat with `--chat-session <uuid>`.
   Research-node-specific conversations are outside this version.
 - Supply `--idempotency-key <key>` to retry an identical registration safely
   within the conversation and `--expires-at <RFC3339>` to bound the wait.

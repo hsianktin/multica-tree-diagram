@@ -1,4 +1,4 @@
-import type { CommentAuthorType, Reaction } from "./comment";
+import type { CommentAuthorType, CommentTriggerOutcome, Reaction } from "./comment";
 import type { Attachment } from "./attachment";
 
 export interface AssigneeFrequencyEntry {
@@ -30,6 +30,8 @@ export interface TimelineEntry {
   resolved_by_type?: CommentAuthorType | null;
   resolved_by_id?: string | null;
   source_task_id?: string | null;
+  /** Recorded dispatch outcomes, on servers that keep them. */
+  trigger_outcomes?: CommentTriggerOutcome[];
   /** Set by frontend coalescing when consecutive identical activities are merged. */
   coalesced_count?: number;
 }

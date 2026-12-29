@@ -21,11 +21,13 @@ func (g *gateTree) reopen(want int, ids ...string) {
 func TestPropositionReopenTen(t *testing.T) {
 	g := newGateTree(t, "Recheck ten results")
 	var ids []string
+	var originalIssues []string
 	for i := range 10 {
 		name := fmt.Sprintf("case %d", i)
 		issue := g.f.Issue(t, name, testutil.Cols{"project_id": g.project, "status": "done", "assignee_type": "agent", "assignee_id": g.agent})
 		g.branchFor(name, "root", "SUBSET", issue)
 		ids = append(ids, g.ids[name])
+		originalIssues = append(originalIssues, issue)
 		propositionRequest(t, "PATCH", g.base+"/nodes/"+g.ids[name]+"/status", testWorkspaceID, `{"status":"proved","evidence":"Initial estimate"}`, 200, nil)
 	}
 	g.conclude("root", "proved", 200)
@@ -63,8 +65,16 @@ func TestPropositionReopenTen(t *testing.T) {
 			t.Errorf("%s got %d, want %d", query, got, want)
 		}
 	}
-	if g.launch("case 0") == "" {
-		t.Fatal("reopened follow-up could not launch")
+	var launched struct {
+		Node   db.PropositionNode `json:"node"`
+		TaskID string             `json:"task_id"`
+	}
+	propositionRequest(t, "POST", g.base+"/nodes/"+ids[0]+"/runs", testWorkspaceID, fmt.Sprintf(`{"issue_id":%q}`, originalIssues[0]), 201, &launched)
+	if launched.TaskID == "" || launched.Node.ID.String() != ids[0] || launched.Node.IssueID.String() != originalIssues[0] {
+		t.Fatalf("reopened run did not reuse the original node and issue: %+v", launched)
+	}
+	if got := g.f.Count(t, "SELECT count(*) FROM issue WHERE project_id=$1", g.project); got != len(originalIssues) {
+		t.Fatalf("reopened run created a duplicate issue: got %d, want %d", got, len(originalIssues))
 	}
 }
 

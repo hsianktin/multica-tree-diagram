@@ -9,14 +9,22 @@ import (
 )
 
 // A successful turn can yield to durable compute. Its terminal callback, addressed
-// to the submitting agent, is the continuation; an implicit manager notice now
+// to the current issue assignee, is the continuation; an implicit manager notice now
 // would cause another agent turn while the work is still running.
 func (h *Handler) hasActiveComputeContinuation(ctx context.Context, q *db.Queries, issue db.Issue, task db.AgentTaskQueue) bool {
 	if task.Status != "completed" || !task.AgentID.Valid ||
 		!awaitingResearchHandoff(issuestatus.Effective(ctx, q, issue.WorkspaceID, issue.Status)) {
 		return false
 	}
-	ids := h.computeStore().continuationJobs(issue.WorkspaceID.String(), issue.ID.String(), task.AgentID.String())
+	agentID := task.AgentID.String()
+	nodeScoped, err := q.IsPropositionNodeRun(ctx, task.ID)
+	if err != nil {
+		return false
+	}
+	if !nodeScoped && issue.AssigneeType.String == "agent" && issue.AssigneeID == task.AgentID {
+		agentID = ""
+	}
+	ids := h.computeStore().continuationJobs(issue.WorkspaceID.String(), issue.ID.String(), agentID)
 	if len(ids) == 0 {
 		return false
 	}
@@ -37,7 +45,7 @@ func (s *ComputeStore) continuationJobs(workspaceID, issueID, agentID string) []
 	active := map[string]bool{}
 	terminal := map[string]bool{}
 	consider := func(job ComputeJob) {
-		if job.ID == "" || job.OwnerIssueID != issueID || job.OwnerAgentID != agentID {
+		if job.ID == "" || job.OwnerIssueID != issueID || (agentID != "" && job.OwnerAgentID != agentID) {
 			return
 		}
 		if terminalComputeEvent(job.Status) {

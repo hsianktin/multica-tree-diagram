@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -373,13 +374,18 @@ func TestSubmitComputePlacesJobAndGrantAuthorisesCallback(t *testing.T) {
 
 	// The lab-b daemon does not own the task's runtime: without the grant
 	// it is refused, with a forged one too, with the real one it posts.
-	cb := map[string]any{"daemon_id": "daemon-msa2", "content": "Durable computation `sim` succeeded.", "wake_agent": true}
+	cb := map[string]any{"daemon_id": "daemon-msa2", "content": "Durable computation `sim` succeeded.", "wake_agent": true, "terminal_state": "succeeded"}
 	testutil.Call(t, h.PostComputeCallback, computeCallbackReq(s.submitTaskID, cb)).Want(http.StatusForbidden)
 	cb["job_id"], cb["placement_grant"] = p.JobID, strings.Repeat("0", 64)
 	testutil.Call(t, h.PostComputeCallback, computeCallbackReq(s.submitTaskID, cb)).Want(http.StatusForbidden)
 	cb["placement_grant"], cb["daemon_id"] = p.Grant, "daemon-compute-cc"
 	testutil.Call(t, h.PostComputeCallback, computeCallbackReq(s.submitTaskID, cb)).Want(http.StatusForbidden)
 	cb["daemon_id"] = "daemon-msa2"
+	next := dbfx.Agent(t, "remote compute recipient", s.runtimeID)
+	dbfx.Cleanup(t, "DELETE FROM event_subscription WHERE issue_id=$1", s.childIssueID)
+	dbfx.Cleanup(t, "DELETE FROM compute_event WHERE owner_task_id=$1", s.submitTaskID)
+	setIssueAssigneeDirect(t, s.childIssueID, "agent", next)
+	eventTestSQL(t, "UPDATE agent_runtime SET last_seen_at=now() WHERE id=$1", s.runtimeID)
 	var out computeCallbackResponse
 	testutil.Call(t, h.PostComputeCallback, computeCallbackReq(s.submitTaskID, cb)).Want(http.StatusCreated).JSON(&out)
 	if out.OwnerAgentName != s.workerName {
@@ -389,5 +395,11 @@ func TestSubmitComputePlacesJobAndGrantAuthorisesCallback(t *testing.T) {
 	dbfx.QueryRow(t, `SELECT source_task_id::text FROM comment WHERE id = $1`, out.CommentID).Scan(&sourceTask)
 	if sourceTask != s.submitTaskID {
 		t.Fatalf("callback source task = %s", sourceTask)
+	}
+	h.SweepEventSubscriptions(context.Background())
+	var recipient string
+	dbfx.QueryRow(t, "SELECT t.agent_id::text FROM compute_event e JOIN agent_task_queue t ON t.id=e.wake_task_id WHERE e.job_id=$1 AND e.workspace_id=$2", p.JobID, testWorkspaceID).Scan(&recipient)
+	if recipient != next {
+		t.Fatalf("remote callback woke %s, want current assignee %s", recipient, next)
 	}
 }

@@ -1403,8 +1403,23 @@ func (d *Daemon) offloadHandler() http.HandlerFunc {
 		}
 		if len(parts) >= 1 && parts[0] != "" {
 			job, ok := d.offloads.get(parts[0])
-			if !ok || job.OwnerIssueID != active.IssueID {
+			if !ok || active.IssueID == "" || job.OwnerIssueID != active.IssueID ||
+				(job.OwnerWorkspaceID != "" && job.OwnerWorkspaceID != active.WorkspaceID) {
 				http.NotFound(w, r)
+				return
+			}
+			// The local active-task credential proves conversation identity.
+			// Check the live assignment with that credential before revealing
+			// the full manifest or acting on the supervisor's cancellation handle.
+			var issue struct {
+				ID           string `json:"id"`
+				AssigneeID   string `json:"assignee_id"`
+				AssigneeType string `json:"assignee_type"`
+			}
+			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if d.client == nil || d.client.getJSONWithToken(r.Context(), "/api/issues/"+url.PathEscape(active.IssueID), token, &issue) != nil ||
+				issue.ID != active.IssueID || issue.AssigneeType != "agent" || issue.AssigneeID != active.AgentID {
+				http.Error(w, "current issue assignee required", http.StatusForbidden)
 				return
 			}
 			if len(parts) == 1 && r.Method == http.MethodGet {

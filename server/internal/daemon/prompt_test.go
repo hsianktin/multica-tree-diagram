@@ -1985,7 +1985,7 @@ func TestResearchConsensusAndReportingByRole(t *testing.T) {
 				}
 			}
 			check(tc.checkPool, "multica project consensus list", "status, assumptions and source evidence", "avoid stale claims")
-			check(tc.report, "project tree reopen", "consensus create", "source node, evidence, assumptions and limits",
+			check(tc.report, "prefer reuse of existing nodes", "project tree reopen", "consensus create", "source node, evidence, assumptions and limits",
 				"latest status report", "write a progress report this turn", "status --base-version",
 				"Skip duplicate reports", "Informational questions alone require no writes")
 		})
@@ -2062,7 +2062,7 @@ func TestResearchChatMemoryAndIssueUpdates(t *testing.T) {
 	task.NodeID = ""
 	task.ProjectManager = &ProjectManagerData{ProjectID: "project"}
 	task.ResearchContext = &protocol.ResearchContext{MainQuestion: true}
-	check([]string{"revisioned project manager memory", "skip memory, history and project checks", "new open branch", "--relation SUBSET", "tree run --agent", current}, []string{update, "research.chat.", "propose a new tree", "Read it at the start"})
+	check([]string{"revisioned project manager memory", "skip memory, history and project checks", "prefer reuse of existing nodes", "genuinely distinct research question", "--relation SUBSET", "tree run --issue", current}, []string{update, "research.chat.", "propose a new tree", "Read it at the start"})
 	task.TriggerCommentID, task.TriggerCommentContent = "trigger", "Explain the decision"
 	check([]string{update, "--parent trigger", "manager memory put", "prior conclusions"}, []string{"research.chat.", "--tail 30"})
 	task.ProjectMode = "development"

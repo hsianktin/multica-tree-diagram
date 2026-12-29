@@ -805,6 +805,9 @@ export function useRealtimeSync(
           // per-squad members-status cache without refetching the static squad
           // list summary.
           invalidateSquadMemberStatusQueries(qc, wsId);
+          // Granting or revoking access arrives as an agent update and changes
+          // who an open draft would start.
+          qc.invalidateQueries({ queryKey: issueKeys.commentTriggerPreviewAll() });
         }
       },
       member: () => {
@@ -1138,6 +1141,10 @@ export function useRealtimeSync(
         });
         if (issue.status) {
           onInboxIssueStatusChanged(qc, wsId, issue.id, issue.status);
+        }
+        // A new assignee or status changes who an ordinary comment starts.
+        if (payload.assignee_changed || payload.status_changed) {
+          qc.invalidateQueries({ queryKey: issueKeys.commentTriggerPreview(issue.id) });
         }
       }
     });

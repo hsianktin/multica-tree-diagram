@@ -144,13 +144,18 @@ evaluated BEFORE the `@all` short-circuit.
 
 ## What does NOT happen (so the result doesn't surprise you)
 
-None of these start a fresh run, and none produce an error response — but they
-are three different things, and the response tells you which. A mention that
-never parsed is a truly silent no-op. One that parsed and was refused comes back
-in `trigger_outcomes` as `status: "blocked"` with a `reason_code`. One whose
-target is already busy comes back `coalesced` or `deferred`: no second run, but
-your comment IS folded into the task that is already running, so it still gets
-read. Read that array after posting — it is the only place any of this shows up.
+Saving a comment can succeed even when dispatch is blocked. A mention that
+never parsed has no outcome. One that parsed and was refused comes back in
+`trigger_outcomes` as `status: "blocked"` with a `reason_code`. An admitted
+comment reports `queued` when a fresh task or successor is queued,
+`coalesced` when it merges into a pending task, or `deferred` when dispatch
+is handled through deferred input or active-task reconciliation. Read that array
+after posting. It also covers ordinary member comments routed to the
+assigned agent or project manager. A blocked implicit route reports the visible
+assignment ID and reason code. These outcomes are returned on create/edit only;
+comment history does not establish delivery. The CLI prints reported dispatch
+statuses to stderr even in table mode. For a private agent, only its owner
+can grant targeted invocation access through agent settings.
 
 - **A name where a UUID belongs.** `mention://member/Alice` is dead. The id
   group accepts only hex+dashes or `all`; the non-hex letters in a typical name

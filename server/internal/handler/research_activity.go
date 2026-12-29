@@ -218,7 +218,7 @@ func researchStall(now time.Time, activity researchActivity, status string, subt
 				if finished.After(lastActivity) {
 					lastActivity = finished
 				}
-				if member.IssueID == activity.IssueID && !finished.IsZero() && now.Sub(finished) >= researchCallbackAfter &&
+				if (job.CallbackWakeAgent == nil || *job.CallbackWakeAgent) && member.IssueID == activity.IssueID && !finished.IsZero() && now.Sub(finished) >= researchCallbackAfter &&
 					member.LastRunAt.Time.Before(finished) && member.StatusChangedAt.Time.Before(finished) {
 					missed = latestStallEvidence(missed, finished, job.ID)
 				}

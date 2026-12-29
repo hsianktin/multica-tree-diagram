@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -219,6 +220,36 @@ func TestOffloadIssueHTTPFixture(t *testing.T) {
 	completed := waitOffload(t, d.offloads, submitted.ID, func(j *offloadJob) bool { return j.Status == "succeeded" && j.Callback.DeliveredAt != nil })
 	if completed.OwnerIssueID != "issue-http" || recorder.issue != "issue-http" {
 		t.Fatalf("owner/callback mismatch: job=%q callback=%q", completed.OwnerIssueID, recorder.issue)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/issues/issue-http" || r.Header.Get("Authorization") == "" {
+			t.Errorf("assignment check did not use the task credential: %s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"id":"issue-http","assignee_type":"agent","assignee_id":"agent-next"}`)
+	}))
+	defer server.Close()
+	d.client = NewClient(server.URL)
+	for _, tc := range []struct {
+		token, agent string
+		want         int
+	}{
+		{"old-task", "agent-http", http.StatusForbidden},
+		{"new-task", "agent-next", http.StatusOK},
+	} {
+		d.registerActiveRepoCheckoutTask(tc.token, activeRepoCheckoutTask{IssueID: "issue-http", AgentID: tc.agent, WorkspaceID: "ws-http", WorkDir: root})
+		req := httptest.NewRequest(http.MethodGet, "/offload/"+submitted.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		rec := httptest.NewRecorder()
+		d.offloadHandler().ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("manifest access for %s: %d, want %d", tc.agent, rec.Code, tc.want)
+		}
+		if tc.want == http.StatusOK {
+			var manifest offloadJob
+			if err := json.Unmarshal(rec.Body.Bytes(), &manifest); err != nil || manifest.OwnerAgentID != "agent-http" || len(manifest.Artifacts) == 0 || !slices.Equal(manifest.Artifacts, completed.Artifacts) {
+				t.Fatalf("handoff changed manifest provenance: %+v, %v", manifest, err)
+			}
+		}
 	}
 }
 

@@ -53,7 +53,7 @@ Two distinct text fields, often confused:
 
 ## CLI / API entry points
 
-Minimum create call (`--name` and `--runtime-id` are both required):
+Minimum create call (`--runtime-id` is required, and so is `--name` unless `--template` supplies it):
 
 ```bash
 multica agent create --name <name> --runtime-id <runtime-id> \
@@ -80,6 +80,18 @@ The body accepts more than the CLI exposes. `conversation_starters` has no
 `agent copy`. Setting it for a new agent means either calling `/api/agents`
 directly or telling the human to use the web UI; see below for where they
 will find it.
+
+## Starting from a built-in role
+
+`multica agent create --template <role> --runtime-id <runtime-id>` fills `name`,
+`description` and `instructions` from a role shipped in the CLI:
+`research-manager`, `development-manager` or `node-manager`. Explicit `--name`,
+`--description` and `--instructions` values win. The text is copied once, so a
+later release does not change existing agents. `multica agent template list` and
+`multica agent template show <role>` read the roles offline. Creating a manager
+does not assign it: an owner or admin runs `multica project manager set <project>
+<agent>`, and `multica project update <project> --default-node-manager <agent>`
+for Research nodes.
 
 ## Copying an agent
 

@@ -1044,8 +1044,10 @@ func (q *Queries) ListChildrenByParents(ctx context.Context, arg ListChildrenByP
 
 const listComputeIssueScopes = `-- name: ListComputeIssueScopes :many
 SELECT i.id, i.title, p.id AS project_id, p.title AS project_title,
-       n.id AS node_id, n.title AS node_title
+       n.id AS node_id, n.title AS node_title,
+       a.id AS issue_assignee_agent_id, a.name AS issue_assignee_agent_name
 FROM issue i
+LEFT JOIN agent a ON i.assignee_type = 'agent' AND a.id = i.assignee_id AND a.workspace_id = i.workspace_id AND a.archived_at IS NULL
 LEFT JOIN project p ON p.id = i.project_id AND p.workspace_id = i.workspace_id
 LEFT JOIN research_issue_binding b ON b.issue_id = i.id AND b.workspace_id = i.workspace_id AND b.project_id = p.id
 LEFT JOIN proposition_nodes n ON n.id = b.node_id AND n.workspace_id = b.workspace_id AND n.project_id = b.project_id
@@ -1058,12 +1060,14 @@ type ListComputeIssueScopesParams struct {
 }
 
 type ListComputeIssueScopesRow struct {
-	ID           pgtype.UUID `json:"id"`
-	Title        string      `json:"title"`
-	ProjectID    pgtype.UUID `json:"project_id"`
-	ProjectTitle pgtype.Text `json:"project_title"`
-	NodeID       pgtype.UUID `json:"node_id"`
-	NodeTitle    pgtype.Text `json:"node_title"`
+	ID                     pgtype.UUID `json:"id"`
+	Title                  string      `json:"title"`
+	ProjectID              pgtype.UUID `json:"project_id"`
+	ProjectTitle           pgtype.Text `json:"project_title"`
+	NodeID                 pgtype.UUID `json:"node_id"`
+	NodeTitle              pgtype.Text `json:"node_title"`
+	IssueAssigneeAgentID   pgtype.UUID `json:"issue_assignee_agent_id"`
+	IssueAssigneeAgentName pgtype.Text `json:"issue_assignee_agent_name"`
 }
 
 // Resolve trusted labels in one workspace-scoped batch, even for jobs
@@ -1084,6 +1088,8 @@ func (q *Queries) ListComputeIssueScopes(ctx context.Context, arg ListComputeIss
 			&i.ProjectTitle,
 			&i.NodeID,
 			&i.NodeTitle,
+			&i.IssueAssigneeAgentID,
+			&i.IssueAssigneeAgentName,
 		); err != nil {
 			return nil, err
 		}

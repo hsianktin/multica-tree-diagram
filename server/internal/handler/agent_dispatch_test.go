@@ -31,7 +31,7 @@ func TestAgentDispatchViewCountsRunsAndIssuesSeparately(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	rt := dbfx.Runtime(t, "dispatch-claude-rt", testutil.Cols{"provider": "claude"})
-	worker := dbfx.Agent(t, "dispatch-worker", rt)
+	worker := dbfx.Agent(t, "dispatch-worker", rt, testutil.Cols{"description": "Stochastic process specialist"})
 	peer := dbfx.Agent(t, "dispatch-peer", rt)
 	odd := dbfx.Agent(t, "dispatch-unmapped", dbfx.Runtime(t, "dispatch-other-rt"))
 
@@ -74,6 +74,9 @@ func TestAgentDispatchViewCountsRunsAndIssuesSeparately(t *testing.T) {
 	}
 
 	w := dispatchAgentByID(t, view, worker)
+	if w.Description != "Stochastic process specialist" {
+		t.Fatalf("description = %q", w.Description)
+	}
 	o := w.Outcomes
 	if o.CompletedRuns != 4 || o.CompletedIssues != 2 || o.FinishedIssues != 1 {
 		t.Fatalf("completed runs/issues/finished = %d/%d/%d, want 4/2/1", o.CompletedRuns, o.CompletedIssues, o.FinishedIssues)

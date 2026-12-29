@@ -103,7 +103,7 @@ func (h *Handler) readAgentWaitingEvents(ctx context.Context, executor dbExecuto
 	// to its creator. Retry reasons come from the actual failed parent attempt.
 	rows, err := executor.Query(ctx, `WITH waits AS (
         SELECT s.id,s.agent_id,s.issue_id,s.chat_session_id,s.condition,''::text AS retry_reason,
-            NULL::timestamptz AS fire_at,s.created_at,'subscription' AS source,COALESCE(s.priority,2) AS priority,s.creator_user_id AS owner,
+            NULL::timestamptz AS fire_at,s.created_at,'subscription' AS source,COALESCE(s.priority,2) AS priority,s.creator_user_id AS owner,s.delegation_agent_id,s.delegation_issue_id,
             CASE WHEN LEAST(s.finished_at, s.expires_at) <= $6 THEN LEAST(s.finished_at, s.expires_at) END AS ended_at
         FROM event_subscription s
         WHERE s.workspace_id=$1 AND s.created_at <= $6
@@ -113,7 +113,7 @@ func (h *Handler) readAgentWaitingEvents(ctx context.Context, executor dbExecuto
         UNION ALL
         SELECT t.id,t.agent_id,t.issue_id,t.chat_session_id,
             jsonb_build_object('kind',CASE WHEN t.status='waiting_local_directory' THEN 'directory' ELSE 'retry' END),
-            COALESCE(p.failure_reason,''),t.fire_at,CASE WHEN t.status='deferred' THEN t.created_at END,CASE WHEN t.status='deferred' THEN 'retry' ELSE 'directory' END,t.priority,COALESCE(t.originator_user_id,t.initiator_user_id),NULL::timestamptz
+            COALESCE(p.failure_reason,''),t.fire_at,CASE WHEN t.status='deferred' THEN t.created_at END,CASE WHEN t.status='deferred' THEN 'retry' ELSE 'directory' END,t.priority,COALESCE(t.originator_user_id,t.initiator_user_id),NULL::uuid,NULL::uuid,NULL::timestamptz
         FROM agent_task_queue t JOIN agent a ON a.id=t.agent_id AND a.workspace_id=$1
         LEFT JOIN agent_task_queue p ON p.id=COALESCE(t.retry_of_task_id,t.parent_task_id) AND p.agent_id=t.agent_id
         WHERE t.created_at <= $6 AND (t.status='waiting_local_directory' OR (t.status='deferred' AND (t.retry_of_task_id IS NOT NULL OR (t.attempt>1 AND t.parent_task_id IS NOT NULL))))
@@ -123,7 +123,8 @@ func (h *Handler) readAgentWaitingEvents(ctx context.Context, executor dbExecuto
     LEFT JOIN chat_session c ON c.id=w.chat_session_id AND c.workspace_id=$1 AND c.creator_id=$2 AND c.status<>'archived'
     LEFT JOIN event_compute_host host ON host.workspace_id=$1 AND host.daemon_id=w.condition->>'host' AND w.condition->>'kind'='compute.capacity'
     WHERE ((w.chat_session_id IS NULL AND i.id IS NOT NULL) OR c.id IS NOT NULL)
-      AND ($3::uuid IS NULL OR (w.agent_id=$3 AND w.issue_id IS NOT DISTINCT FROM $4 AND w.chat_session_id IS NOT DISTINCT FROM $5))
+      AND ($3::uuid IS NULL OR (w.agent_id=$3 AND w.issue_id IS NOT DISTINCT FROM $4 AND w.chat_session_id IS NOT DISTINCT FROM $5) OR (w.owner=$2 AND w.delegation_agent_id=$3 AND w.delegation_issue_id=$4))
+      AND ($3::uuid IS NULL OR w.delegation_agent_id IS NULL OR (i.assignee_type='agent' AND i.assignee_id=w.agent_id))
       AND ($8::uuid IS NULL OR COALESCE(i.project_id,c.project_id)=$8)
     ORDER BY w.created_at,w.id`, ws, user, task.AgentID, task.IssueID, task.ChatSessionID, asOf, since, projectFilter)
 	if err != nil {

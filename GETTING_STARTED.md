@@ -102,9 +102,19 @@ Keep the project brief focused on durable context. The Project Manager's revisio
 ### Build your first tree-based Super Agent
 
 1. Create a **Research** project and open **Tree**. Use a root question such as *Can the experiment reproduce the target error within 5%?*
-2. Assign a Project Manager from the project's properties. Give the manager an authorized goal and define how to accept results.
+2. Create the managers from the built-in roles, then assign the Project Manager from the project's properties or with the commands below. Give the manager an authorized goal and define how to accept results.
 3. Split the root into branches for implementation, independent reproduction and error analysis. Assign agents to the work; choose different providers or runtimes when helpful.
 4. Review the nodes' evidence and conclusions in **Consensus** and **Reports**. The tree tracks activity separately from scientific verdicts; the project time axis tracks task and compute activity.
+
+```sh
+multica --profile workspace-edition agent template list
+multica --profile workspace-edition agent create --template research-manager --runtime-id RUNTIME_ID
+multica --profile workspace-edition agent create --template node-manager --runtime-id RUNTIME_ID
+multica --profile workspace-edition project manager set PROJECT_ID research-manager
+multica --profile workspace-edition project update PROJECT_ID --default-node-manager node-manager
+```
+
+For a Development project, use `--template development-manager` and assign it with `project manager set`. Each role is a starting point copied into the new agent. Edit it on the agent's **Instructions** tab to add your team's agents, conventions and limits.
 
 ![Research tree example with demonstration node states](https://cdn.jsdelivr.net/gh/hsianktin/multica-tree-diagram@8aa648443763fb48192c1b29903bf0f0a583d554/docs/assets/workspace-edition/research-tree.png)
 
